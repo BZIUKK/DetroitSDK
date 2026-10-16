@@ -346,10 +346,13 @@ void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t own
   ++g_var_owner_version;
 }
 
-// Return-value harvest. The Lua C function we detour pushes its results above
-// the arguments and returns how many it pushed, so after the trampoline the
-// first result sits at `top - ret`. Logging what the *engine's own* read of a
-// variable returned is ground truth for anything we later read ourselves.
+// Return-value harvest. Lua 5.1 takes a C function's results from the top of the
+// stack, so after the trampoline the first result sits at `top - ret * 16` -
+// which is *not* where the 0.6.0/0.6.1 harvest looked (`base + nargs * 16`): this
+// engine's handler collapses the arguments instead of leaving them under the
+// results, so that rule never matched and nothing was ever harvested. Logging
+// what the engine's *own* read of a variable returned is ground truth for
+// anything we later read ourselves.
 constexpr int kMaxCppRets = 128;
 struct CppRet {
   char key[160];
@@ -761,59 +764,126 @@ void FormatResult(std::uintptr_t res, char* out, std::size_t cap) {
   }
 }
 
-int g_cpp_ret_diag = 0;  // one-shot: report the first result-bearing call
+int g_cpp_ret_diag = 0;    // one-shot: report the first call the harvest saw
+int g_cpp_stack_diag = 0;  // bounded: the first few real stack shapes
+constexpr int kMaxStackDiag = 8;
 
-void ProbeCppReturn(void* L, int nargs, int ret) {
+// What the harvest needs from *before* the call. The engine's handler collapses
+// the Lua stack, so afterwards the argument slots may be gone or overwritten by
+// results; the name has to be taken while the arguments are still the arguments.
+// Captured only on sampled calls.
+struct CppCallSnapshot {
+  std::uintptr_t svc;
+  char method[48];
+  char name[80];
+};
+
+void CaptureCppArgs(void* L, int nargs, CppCallSnapshot& out) {
+  out.svc = 0;
+  out.method[0] = '\0';
+  out.name[0] = '\0';
+  if (L == nullptr || nargs < 3) return;
+  const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t base = 0;
+  if (!SafeReadPtr(state + kLuaStateBaseOffset, base) || base == 0) return;
+  std::uint32_t tt = 0;
+  if (ReadTag(base, tt) && tt == kLuaTLightUserData) {
+    SafeReadPtr(base, out.svc);
+  }
+  ReadStringValue(base + kLuaTValueSize, out.method, sizeof(out.method) - 1);
+  for (int i = 2; i < nargs && i <= kMaxCppArgs; ++i) {
+    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * kLuaTValueSize;
+    if (!ReadTag(slot, tt)) break;
+    if (tt != kLuaTString) continue;
+    if (!ReadStringValue(slot, out.name, sizeof(out.name) - 1)) return;
+    break;
+  }
+}
+
+void AppendSlotText(char* out, std::size_t cap, std::size_t& used, int index,
+                    std::uintptr_t slot) {
+  char v[40];
+  FormatResult(slot, v, sizeof(v));
+  const int n = std::snprintf(out + used, cap - used, "%s[%d]=%s", (used != 0) ? " " : "",
+                              index, v);
+  if (n > 0) {
+    used += static_cast<std::size_t>(n);
+    if (used >= cap) used = cap - 1;
+  }
+}
+
+// One bounded look at the real stack after an engine variable call, so the
+// harvest rule is checked against the engine instead of assumed. `at/above` is
+// what the handler left of the arguments (the slots Lua no longer counts), and
+// `in-top` is what Lua will take as results: the top `ret` slots.
+void LogStackShape(const CppCallSnapshot& snap, int nargs, int ret,
+                   std::intptr_t slots, std::uintptr_t base) {
+  if (g_cpp_stack_diag >= kMaxStackDiag) return;
+  const int id = ++g_cpp_stack_diag;
+  char above[200];
+  char intop[200];
+  std::size_t ao = 0;
+  std::size_t to = 0;
+  above[0] = '\0';
+  intop[0] = '\0';
+  const int show = (nargs > 6) ? 6 : nargs;
+  for (int i = 0; i < show; ++i) {
+    AppendSlotText(above, sizeof(above), ao, i,
+                   base + static_cast<std::uintptr_t>(i) * kLuaTValueSize);
+  }
+  const int show_top = (slots > 6) ? 6 : static_cast<int>(slots);
+  for (int i = 0; i < show_top; ++i) {
+    AppendSlotText(intop, sizeof(intop), to, i,
+                   base + static_cast<std::uintptr_t>(i) * kLuaTValueSize);
+  }
+  LogInfo("cppstack[%d]: \"%s\" nargs=%d ret=%d slots=%lld", id, snap.method, nargs, ret,
+          static_cast<long long>(slots));
+  LogInfo("cppstack[%d]:   in-top   : %s", id, (intop[0] != '\0') ? intop : "(none)");
+  LogInfo("cppstack[%d]:   at/above : %s", id, above);
+}
+
+void ProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap) {
   if (L == nullptr) return;
+  if (nargs < 3 || nargs > kMaxCppArgs) return;  // not a variable-call shape
+  if (std::strstr(snap.method, "Variable") == nullptr) return;
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
   std::uintptr_t base = 0;
   if (!SafeReadPtr(state + kLuaStateTopOffset, top)) return;
   if (!SafeReadPtr(state + kLuaStateBaseOffset, base)) return;
-  if (top <= base) return;
-  if (nargs < 3 || nargs > kMaxCppArgs) return;  // not a variable-call shape
+  if (top < base) return;
 
-  // The first result the engine produced sits directly above the arguments it
-  // was given, if it produced one at all.
-  const std::uintptr_t result_slot =
-      base + static_cast<std::uintptr_t>(nargs) * kLuaTValueSize;
-  if (ret <= 0 || result_slot + kLuaTValueSize > top) {
-    if (g_cpp_ret_diag == 0) {
-      g_cpp_ret_diag = 1;
-      LogInfo("cppret: first call seen with nargs=%d but no result slot above it "
-              "(ret=%d, top-base=%lld); nothing to harvest",
-              nargs, ret,
-              static_cast<long long>(static_cast<std::intptr_t>(top - base)));
-    }
-    return;
-  }
+  // Lua 5.1 takes a C function's results from the *top* of the stack
+  // (`luaD_poscall(L, L->top - n)`), so the results are the top `ret` slots. The
+  // 0.6.2 session's one observation was nargs=3, ret=1, one slot above base: the
+  // engine had collapsed the arguments, so the result is that single slot - not
+  // one sitting above `nargs` untouched arguments, which is what the 0.6.0/0.6.1
+  // harvest assumed and why it never harvested anything.
+  const std::intptr_t slots =
+      static_cast<std::intptr_t>(top - base) / static_cast<std::intptr_t>(kLuaTValueSize);
+  const std::intptr_t first = slots - ret;  // index of the first result, from base
+  LogStackShape(snap, nargs, ret, slots, base);
   if (g_cpp_ret_diag == 0) {
     g_cpp_ret_diag = 1;
-    LogInfo("cppret: first result-bearing call: nargs=%d ret=%d", nargs, ret);
+    if (ret <= 0 || first < 0) {
+      LogInfo("cppret: first call seen by the harvest has no result below top "
+              "(nargs=%d ret=%d slots=%lld); nothing to harvest",
+              nargs, ret, static_cast<long long>(slots));
+    } else {
+      LogInfo("cppret: harvesting (nargs=%d ret=%d slots=%lld first-result=%lld)",
+              nargs, ret, static_cast<long long>(slots), static_cast<long long>(first));
+    }
   }
+  if (ret <= 0 || first < 0) return;
 
-  char method[48] = {0};
-  if (!ReadStringValue(base + lua::kTValueSize, method, 40)) return;
-  if (std::strstr(method, "Variable") == nullptr) return;
-
-  char name[80] = {0};
-  for (int i = 2; i < nargs; ++i) {
-    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * lua::kTValueSize;
-    std::uint32_t tt = 0;
-    if (!ReadTag(slot, tt)) break;
-    if (tt != kLuaTString) continue;
-    if (!ReadStringValue(slot, name, 72)) return;
-    break;
-  }
+  const std::uintptr_t result_slot =
+      base + static_cast<std::uintptr_t>(first) * kLuaTValueSize;
+  const std::uintptr_t svc = snap.svc;
+  const char* method = snap.method;
+  const char* name = snap.name;
   if (name[0] == '\0') return;
   if (std::strncmp(name, "_Luna_", 6) == 0) return;
   if (LooksLikeGuid(name)) return;
-
-  std::uintptr_t svc = 0;
-  std::uint32_t tt0 = 0;
-  if (ReadTag(base, tt0) && tt0 == kLuaTLightUserData) {
-    SafeReadPtr(base, svc);
-  }
 
   char value[48] = {0};
   FormatResult(result_slot, value, sizeof(value));
@@ -924,33 +994,38 @@ extern "C" int DetourSendEvent(void* L) {
 // if the call-through faults.
 extern "C" int DetourCppCall(void* L) {
   const std::uint64_t n = g_cpp_call_count.fetch_add(1, std::memory_order_relaxed);
+  const bool sample_window = (n & kVarSampleMask) == 0;
   if ((n & kCppSampleMask) == 0) {
     ProbeCppCall(L);
   }
-  if ((n & kVarSampleMask) == 0) {
+  if (sample_window) {
     ProbeVarName(L);
   }
   // DBH bridge: inject the namespace on the first call, then dispatch the
   // per-frame tick. Safe here because we are inside a Lua C function on the
   // Lua thread.
   LuaBridgeOnCppCall(L);
-  // The argument count has to be taken *before* the call: afterwards the
-  // engine's results sit above the arguments, and what `CppCall` returns cannot
-  // be used to recover the argument count (the 0.6.0 harvest assumed the return
-  // value was the result count, and produced no line in any session because of
-  // it). Reading `top - base` here is exactly what the census does, so the two
-  // agree by construction.
+  // The argument count has to be taken *before* the call. Afterwards the engine
+  // has collapsed the stack: in the 0.6.2 sessions a call that went in with three
+  // arguments (svc, "Method", name) came back with a single slot above `base`,
+  // holding the result. Reading `top - base` here is exactly what the census
+  // does, so the two agree by construction.
   const int nargs = CppCallArgCount(L);
   // Record what we are about to call: if it faults inside the engine, the
   // guard's handler logs this name next to the dump's RIP, which is the only
   // way to identify the call (its arguments are in the Lua heap, not the dump).
   NoteCrashCall(L, nargs);
+  // Same sample window as ProbeVarName, so the two ground-truth lines line up.
+  // The arguments go with it: the handler may overwrite or drop their slots.
+  CppCallSnapshot snap{};
+  if (sample_window) {
+    CaptureCppArgs(L, nargs, snap);
+  }
   auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
   const int ret = fn(L);
-  // Sample the *engine's own* variable reads after the call has produced them
-  // (same sample window as ProbeVarName, so the two line up).
-  if ((n & kVarSampleMask) == 0) {
-    ProbeCppReturn(L, nargs, ret);
+  // Sample the *engine's own* variable reads after the call has produced them.
+  if (sample_window) {
+    ProbeCppReturn(L, nargs, ret, snap);
   }
   return ret;
 }

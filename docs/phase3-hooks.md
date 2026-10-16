@@ -1628,3 +1628,98 @@ outside DBHook logs the last cppcall.` immediately before `hooks: N hook(s)
 installed.`; then, if a fault arrives, the `crash:` line. For a fault the engine's
 own script drove, that line names the game's call - which is the answer 22.6(2)
 was after.
+
+---
+
+## 23. A clean 11-minute run, and the harvest bug behind the missing ground truth (2026-10-17 01:03)
+
+### 23.1 Observation
+
+Session `01:03:12` - `01:14:03` (pid 4276): 11 minutes, frames `0 -> 37822` at a
+steady ~59 fps, **`faults=0` and no minidump written at all** - including the
+chapter load that killed the 00:36 session of §22. So that crash is not
+deterministic, which is itself the most useful thing this run says about it.
+
+The 0.6.2 breadcrumb armed (`guard: crash breadcrumb armed - a fault outside
+DBHook logs the last cppcall.`) and never had a reason to fire: a
+diagnostics-only build that changes nothing when nothing goes wrong.
+
+The owner gate of §21 behaved exactly as designed:
+
+```
+01:03:31  owner handout svc=0x83460760 name="SceneStart" owner=0xe28a06f8
+01:03:31  VAR: SceneStart = true   [0x83460760 GetVariableBool]
+01:03:46  VAR: SceneStart = false
+01:04:27  cppvar: owner for "SceneStart" is 2100 frames old (ttl 1800); read refused
+01:04:27  VAR: SceneStart = unresolved (unknown variable (no live observed owner))
+01:13:47  owner handout svc=0x83460760 name="TSDone" owner=0xe28a06f8
+01:13:47  VAR: TSDone = true
+01:14:03  variable-owner table published: 9 binding(s) of 11 recorded, version 12,
+          ttl 1800 frames, overflow 0, refused 1 old / 0 dead
+```
+
+One stale owner was refused - the exact §21 case, now a log line instead of a
+crash - and every other read agreed with the engine's own. The mods ran to the
+end: `heartbeat: frame=37800 ticks=37800`, `GS: live.Difficulty = 2`,
+`live.Storyboard = userdata: 000000008530C4D0`, `Actors = 1`, `Characters = 1`.
+
+Two counters are worth remembering because they stayed flat in *both* sessions:
+`script=0` in every `frame-watch` line (the script-event hook sees no gameplay
+traffic at all - §19), and `frameEvents` = the frame number (one frame event per
+frame, as expected).
+
+### 23.2 The ground truth we were still missing: the harvest never ran
+
+The previous session's one-shot line was the whole story:
+
+```
+cppret: first call seen with nargs=3 but no result slot above it
+        (ret=1, top-base=16); nothing to harvest
+```
+
+`top - base = 16` bytes is **one** Lua slot, while the call had gone in with
+three arguments. The harvest looked for the result at `base + nargs * 16` - "the
+arguments stay on the stack, the results go above them" - but this engine's
+handler *collapses* the stack, so nothing was there, and because the diagnostic
+is a one-shot it gave up permanently on its first attempt. That single line
+explains why §20/§21 have no `cppret[...]` evidence in any session.
+
+The assumption was wrong about Lua as well. In 5.1 a C function's results are
+taken from the *top* of the stack - `luaD_poscall(L, L->top - n)` - so they are
+the top `ret` slots, whatever the function did to the arguments. The comment
+above the harvest already said this ("the first result sits at `top - ret`"); the
+code below it did something else.
+
+### 23.3 The fix (DBH 0.6.3)
+
+* Results are the top `ret` slots, so the first result is at `top - ret * 16`.
+  For the observed `ret=1, top-base=16` that is the single slot above `base`, and
+  the harvest reads it instead of bailing.
+* The arguments are captured *before* the call (`CaptureCppArgs`, on the same
+  1-in-4 window as `ProbeVarName`), because the handler may overwrite or drop
+  those slots: the name now comes from the snapshot, the value from the result.
+* A bounded diagnostic (`cppstack[1..8]`) logs the real shape of the first eight
+  variable-shaped calls - method, `nargs`, `ret`, the slots inside `top`, and the
+  slots at/above them - so the rule can be checked against the engine instead of
+  trusted. If `ret` turns out not to be a result count at all, it will show as the
+  "value" reading back the variable name.
+
+Deployed as `DBHook.dll`
+`D24263043339D8CC146A4D23CD46BECBBC442E29DCE961EF74E93595A405D400`
+(`DBH.version = '0.6.3'`).
+
+### 23.4 What the next session should show
+
+```
+cppret: harvesting (nargs=4 ret=1 slots=1 first-result=0)
+cppstack[1]: "GetVariableBool" nargs=4 ret=1 slots=1
+cppstack[1]:   in-top   : [0]=bool true
+cppstack[1]:   at/above : [0]=lud 0x83460760 [1]="GetVariableBool" [2]="SceneStart" [3]=lud 0x...
+cppret[1]: svc=0x83460760 "GetVariableBool" = SceneStart -> true
+```
+
+The `cppstack` block is the one that matters: it either confirms the rule (result
+in `in-top`, arguments still legible above it) or shows where the result really
+lives. With the harvest working, `DBH` gains a way to check any read of ours
+against what the engine itself saw for the same name in the same frame - the
+prerequisite for `DBH.Settings` over the verified getters.
