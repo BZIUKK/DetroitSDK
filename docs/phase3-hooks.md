@@ -470,3 +470,48 @@ Key addresses (RVA, version-keyed or Lua-ABI constants):
 | `CppCall` real body | `0x54A030` | `(manager, L)`, dispatcher |
 | `lua_tolstring` | `0x6B2FE0` | string args; used to pin layout |
 | Lua ABI constants | — | `top=+0x10 base=+0x18 TValue=16 tt=+8 TString.len=+0x10 TString.data=+0x18` |
+
+### 13.5 `CppCall` method surface (live run, 2026-10-16)
+
+Second play session (~5 min, 19:05–19:10). The decoder populated and the
+heartbeat held ~59 fps with `faults=0` — the 1-in-16 sampler is free.
+
+**Argument shape.** Every captured call is:
+
+```
+<lightuserdata> | "MethodName" | <args…>
+```
+
+i.e. `CppCall(service, "Method", …)`. The first argument is a **raw pointer**
+(`LUA_TLIGHTUSERDATA`, rendered `<t2>`) — the target service/object; the second
+is the **method name**; the rest are arguments (`<t3>` = number, `<t1>` =
+boolean, `<t2>` = another lightuserdata/object handle, strings shown inline).
+
+**Coverage.** The distinct-signature table saturated (400 distinct, then 7,423
+"new but uncaptured") because the signature includes argument *values* (UUIDs,
+object ids), which are unique per object. Within the 400 captured, **49 distinct
+methods** were seen; the true method count is a little higher.
+
+**Method families** (gameplay variable / object / script-event layer):
+
+| Family | Methods |
+|---|---|
+| Variables (instance) | `GetVariable{Int,Bool,Float,String,ComInstance,GameObject}`, `SetVariable{Int,Bool,Float,String,ComInstance,GameObject}`, `AddVariable{Int,String,Float}`, `HasVariable`, `OutputVariables` |
+| Variables (global) | `GetGlobalVariableInt`, `SetGlobalVariableInt`, `HasGlobalVariable` |
+| Objects | `RegisterObject`, `UnregisterObject`, `RegisterObjectMapping`, `InstantiateObjectPack`, `ActivateObject`, `DeactivateObject`, `Activate`, `Deactivate`, `GetObjectID`, `GetRootController`, `GetCI` |
+| Script events | `RegisterScriptEventOverride`, `UnregisterScriptEventOverride`, `FirstScriptEventOverride`, `NextScriptEventOverride`, `GetCurrentScriptEventOverrideFunction`, `GetCurrentScriptEventOverrideObjectContext` |
+| Control | `Start`, `Stop`, `Evaluate`, `DispatchMessage`, `CallFunctionAdvanced`, `CallFunctionWithVariables`, `SetEntry`, `Initialize` |
+
+Example named arguments seen: `Initialize` → `"CUSA00717_00"` (PS4 content id) +
+a 40-hex digest; `SetVariableBool "LockFrameRate"`; `AddVariableInt
+"iKeyBinding_Cross_Choice"` / `"iKeyBinding_Square_Choice"`; `AddVariableInt
+"iDifficultySet"`; `SetVariableString … "Reload last Checkpoint"` / `"Savegame"`.
+Script-object globals are namespaced `_Luna_gobjs_<uuid>` / `_Luna_goCpt_<uuid>`;
+script-event overrides read like `<uuid>::On` / `<uuid>::Cl` and QDR object
+refs `QDR.<uuid>`.
+
+**Next refinement.** Re-key the census on **(service pointer, method, arg-type
+pattern)** — drop argument *values* — so the surface becomes complete and
+bounded, the service objects can be grouped (methods per pointer), and the
+per-call `lua_State*` can be attributed. That turns this from "a sample" into the
+full API inventory that shapes `DBH.*`.
