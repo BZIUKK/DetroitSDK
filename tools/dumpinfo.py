@@ -10,8 +10,8 @@ import sys
 MODULE_LIST = 4
 EXCEPTION = 6
 THREAD_LIST = 3
-MEMORY_LIST = 9
-MEMORY64_LIST = 5
+MEMORY_LIST = 5  # MINIDUMP_MEMORY_LIST
+MEMORY64_LIST = 9  # MINIDUMP_MEMORY64_LIST
 
 
 class Dump:
@@ -49,7 +49,12 @@ class Dump:
         (addr,) = self.u("Q", rva + 24)
         (nparams,) = self.u("I", rva + 32)
         info = self.u("15Q", rva + 40)
-        return tid, code, flags, addr, nparams, info
+        # MINIDUMP_EXCEPTION_STREAM carries its own ThreadContext *after* the
+        # 152-byte ExceptionRecord. That is the context at the fault; the copy in
+        # the thread list is whatever the handler was doing when it wrote the
+        # dump, which is a different frame entirely.
+        (ctx_size, ctx_rva) = self.u("II", rva + 160)
+        return tid, code, flags, addr, nparams, info, ctx_rva, ctx_size
 
     def threads(self):
         size, rva = self.streams[THREAD_LIST]
@@ -88,11 +93,17 @@ def module_for(mods, addr):
     return None, None
 
 
+def tag_of(mods, v):
+    """'  -> module + 0xoff' when v points into a loaded image, else ''."""
+    n, o = module_for(mods, v)
+    return f"  -> {n.split(chr(92))[-1]} + 0x{o:x}" if n else ""
+
+
 def main():
     path = sys.argv[1]
     d = Dump(path)
     mods = d.module_list()
-    tid, code, flags, addr, nparams, info = d.exception()
+    tid, code, flags, addr, nparams, info, ctx_rva, ctx_size = d.exception()
 
     print(f"dump      : {path}")
     print(f"streams   : {sorted(d.streams)}")
@@ -124,10 +135,16 @@ def main():
         return
     start, size, srva, crva, csize = strike
 
-    ctx = d.context(crva, csize)
+    # The exception stream's own context is the faulting one; the thread list's
+    # is the crash handler's, so only fall back to it.
+    ctx = d.context(ctx_rva, ctx_size)
+    ctx_kind = "exception stream (at the fault)"
+    if ctx is None:
+        ctx = d.context(crva, csize)
+        ctx_kind = "thread list (crash handler - NOT the fault)"
     print()
     if ctx:
-        print("registers (ghidra-style args: rcx, rdx, r8, r9):")
+        print(f"registers - {ctx_kind} (args: rcx, rdx, r8, r9):")
         for r in ("Rip", "Rsp", "Rbp", "Rax", "Rbx", "Rcx", "Rdx", "Rsi", "Rdi",
                   "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"):
             v = ctx[r]
@@ -137,42 +154,55 @@ def main():
     else:
         print("(no thread context in dump)")
 
-    # Proper-ish walk: start at RSP and step upward, printing every qword that
-    # points into a known module. The window below RSP holds spilled args and
-    # locals, so print it raw too for the first 32 slots.
+    # Raw spill window: the first 0x100 bytes below the fault hold its
+    # arguments/locals.
     rsp = ctx["Rsp"] if ctx else None
     if rsp is None or not (start <= rsp <= start + size):
         print("RSP not inside captured stack; falling back to whole-stack scan")
         rsp = start
 
-    base_rva = srva + (rsp - start)
     print()
-    print(f"stack window at RSP=0x{rsp:x} (addresses ascending = outward):")
-    for i in range(0, 0x400, 8):
+    print(f"raw window at RSP=0x{rsp:x}:")
+    base_rva = srva + (rsp - start)
+    for i in range(0, 0x100, 16):
         off = base_rva + i
-        if off + 8 > srva + size:
+        if off + 16 > srva + size:
             break
-        (v,) = struct.unpack_from("<Q", d.b, off)
-        n, o = module_for(mods, v)
-        tag = ""
-        if n:
-            tag = f"  -> {n.split(chr(92))[-1]} + 0x{o:x}"
-        if i < 0x100 or tag:
-            print(f"  [rsp+0x{i:03x}] 0x{rsp + i:016x}: 0x{v:016x}{tag}")
+        (a, b) = struct.unpack_from("<QQ", d.b, off)
+        ta = tag_of(mods, a)
+        tb = tag_of(mods, b)
+        print(f"  [rsp+0x{i:03x}] 0x{a:016x}{ta}")
+        print(f"            0x{b:016x}{tb}")
+
+    # Walk outward. Every qword that lands in a module is either a return address
+    # or a code/string pointer spilled in a local; the ordered list is the call
+    # chain, innermost first, which is what says who called what.
+    print()
+    print("live stack, RSP outward (module pointers in address order = call chain):")
+    seen = 0
+    end = start + size
+    a = rsp
+    while a + 8 <= end:
+        (v,) = struct.unpack_from("<Q", d.b, srva + (a - start))
+        t = tag_of(mods, v)
+        if t:
+            print(f"  rsp+0x{a - rsp:05x}  0x{a:016x}: 0x{v:016x}{t}")
+            seen += 1
+        a += 8
+    if seen == 0:
+        print("  (none)")
 
     print()
-    print("qwords in the whole stack that point into the game exe / our dll:")
+    print("whole stack (includes pre-fault leftovers below RSP):")
     mem = d.b[srva:srva + size]
     seen = 0
     for i in range(0, len(mem) - 8, 8):
         (v,) = struct.unpack_from("<Q", mem, i)
-        if v < 0x10000:
-            continue
         n, o = module_for(mods, v)
-        if n and ("DetroitBecomeHuman" in n or "DBHook" in n or "DXGI_Helper" in n):
+        if n and ("DetroitBecomeHuman" in n or "DBHook" in n):
             print(f"  [0x{start + i:x}] {n.split(chr(92))[-1]} + 0x{o:x}")
             seen += 1
-            if seen > 80:
+            if seen > 120:
                 break
     if seen == 0:
         print("  (none)")

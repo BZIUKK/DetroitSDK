@@ -1433,3 +1433,151 @@ That line settles the question on the next session rather than leaving it open.
   is on that stack.
 * `exe + 0x46ed18` and `exe + 0x4775c3` should be recorded in the version DB so a
   future dump localises faster.
+
+---
+
+## 22. The 00:36:49 crash: an engine null handle under a script-driven `CppCall` (2026-10-17)
+
+### 22.1 Observation
+
+Session `00:36:07` - `00:36:49` (pid 15324, Lua/main thread `18760`, ~59 fps,
+`faults=0`). The game booted to the menu, the user selected a chapter, and the
+process died while the chapter loaded. `DBHook.log` ends mid-stream right after a
+burst of chapter-load script traffic. The dump is
+
+```
+2d929bb9-2978-4f95-8cb9-0152d46c2cdc.dmp
+EXCEPTION : code=0xc0000005  addr=DetroitBecomeHuman.exe + 0xb1d044  thread=18760
+AV        : read at 0x0
+```
+
+This one is **not** the owner bug of §21: the new gate refused nothing
+(`variable-owner table published: 3 binding(s) of 3 recorded, ... refused 0 old /
+0 dead`), the single handout of the session (`TSDone -> 0xe28606f8`) read back
+correctly (`VAR: TSDone = true`), and no mod callback was running at the time
+(last mod activity `heartbeat: frame=2100` at `00:36:46.582`; the next 300-frame
+sweep was still ~2.4 s away).
+
+### 22.2 Tool fix: the fault context, and a memory reader
+
+`tools/dumpinfo.py` had been reading the thread-list `ThreadContext`, which is the
+*crash handler's* frame, not the fault's. It now reads the
+`MINIDUMP_EXCEPTION_STREAM`'s own `ThreadContext` (descriptor at +160, RVA at
++164), and the stream constants were corrected
+(`MemoryListStream = 5`, `Memory64ListStream = 9`). With the right context the
+registers line up with the disassembly exactly - `Rsp = 0x216fbaec10` is inside
+the faulting frame, `Rbp = 0x216fbaeca9` is a local pointer in that same frame,
+and `[rsp+0x50]` holds `0x10000004b`, the value the function stored into it.
+
+`tools/dumpmem.py` (new) lists the ranges a dump captured
+(`list`) and hex-dumps one of them (`read <addr> <len>`). For this dump that is
+202 ranges / 209 980 bytes: the thread stacks plus the page holding the faulting
+code - **no Lua heap**, so the arguments of the faulting call cannot be read
+back from the dump.
+
+### 22.3 The fault
+
+`exe + 0xb1d044` is in the engine's Lua/script-binding path: the function reads
+the same `0x142a14978` "luna VM manager" global that `lua_pcall` uses.
+
+```
+mov  %rdi,0x6f(%rbp)      ; the argument is saved into a stack local
+lea  0x6f(%rbp),%rdx
+lea -0x69(%rbp),%rcx
+call 0x14055e900          ; resolve helper, writes its result through rdx
+mov  0x6f(%rbp),%rax      ; reload the local
+mov  (%rax),%ecx          ; <-- fault: the helper left it 0
+shr  $0x1d,%ecx           ; QD tagged-handle check (bit 29)
+test $0x1,%cl
+```
+
+A resolve step returned null and the caller dereferenced it without a null check.
+The neighbouring dumps are the same family:
+
+| dump | fault | reading |
+|---|---|---|
+| 22:53:39 / 22:54:14 | read `0x400000003d` at `exe + 0x46ed18` | dereferences a *raw tagged* handle (`rdi = 0x4000000015`) instead of untagging it first; reached via a `cmp %rbp,%rbp; je` no-op branch |
+| 00:01:14 | read `0x0` at `exe + 0x4775c3` | `mov (%rcx,%rdx,8),%rcx; mov (%rcx),%eax` - a null element in a pointer table; thread 7200, *not* the Lua thread, with no DBHook and no Lua frames |
+| 00:36:49 | read `0x0` at `exe + 0xb1d044` | this section |
+
+So the engine has several latent null/tagged-handle derefs, at least one of which
+(`0x4775c3`) is reachable with DBHook nowhere on the stack.
+
+### 22.4 The call chain
+
+The live stack, read outward from RSP (module-tagged pointers in address order),
+is one coherent chain:
+
+```
+fault                     exe + 0xb1d044
+  (this frame's locals)
+[rsp+0x098]  DBHook.dll + 0x938e    return past `call *g_cpp_call_trampoline`
+                                    inside DetourCppCall
+[rsp+0x0f8]  exe + 0x6b6cce ...     script-VM frames; 0x6b6cce is the instruction
+                                    after the VM's `call *0x20(%rax)` at
+                                    0x6b6ccb, i.e. the call into the hooked
+                                    CppCall entry
+[rsp+0x4b8]  exe + 0x6b4630/0x6b46f0  lua_pcall internals
+[rsp+0x538]  exe + 0x54a42a          return past `call 0x1406b4640` (lua_pcall) at
+                                     0x54a425, in the CppCall handler body
+  ...        engine frames (0x444a8b, 0x478fd4, 0x599b83, ...)
+```
+
+Read as a sequence:
+
+1. an outer `CppCall` runs a Lua function of its own (`call lua_pcall` at
+   `0x54a425` - the handler invokes script code as part of dispatch);
+2. that script calls `CppCall` again, into the hooked entry (`anchor 0x549E90`);
+3. our `DetourCppCall` runs (return slot `0x938e` is the trampoline call), the
+   engine body continues, and
+4. dispatch tail-jumps (`jmp *%rcx` sites exist at `0x54a555`, `0x54a794`,
+   `0x54a94b` in that function) to code at `0xb1d044`, which faults.
+
+The decisive detail is that there is **no return address below `rsp+0x98`**: the
+faulting function was tail-dispatched out of the handler, so its return address
+is still our detour's `0x938e`. And the innermost DBHook frame is the detour's
+own trampoline call - not our `Tick`/publish path, which is what the 00:07 stack
+of §21 showed.
+
+### 22.5 Why this is not (visibly) ours
+
+* Our detour does not write to the engine or the Lua state. `ProbeCppCall` and
+  `ProbeVarName` only `SafeReadPtr`/`ReadTag`/`ReadStringValue` from `L`; the
+  writes are to DBHook's own tables and the log.
+* The ABI is preserved: the detour saves/restores the registers it uses, keeps
+  `rsp % 16 == 0` before each call, and forwards the trampoline's `eax` return.
+* The owner gate refused nothing in this session.
+* No mod callback was executing, and all four mods are read-only and
+  `local`-scoped (checked: no mod assigns a non-local global).
+* The census (1-in-16) did catch `cppcall[59]: <nil> "GetCI"` 116 ms before the
+  fault - the game passing a **nil receiver** to a method the engine then
+  resolves. Slot 0 carrying the nil tag means the game really did call
+  `CppCall(nil, "GetCI", ...)`. That is a plausible trigger for a
+  resolve-then-deref crash, but it is a *sample*: the census does not prove it
+  was the faulting call.
+
+### 22.6 What would settle it
+
+The crash cannot be attributed from the dump alone, because the arguments of the
+faulting call live in the Lua heap, which this dump does not capture. Two tests,
+in order of cost:
+
+1. Re-run the same chapter with the mods disabled (`DBH_NO_MODS=1` env var, or
+   `mods\disabled`). If it dies the same way, no mod is involved. Re-running with
+   `DBHook.dll` not loaded at all (rename it, and `DXGI_Helper.dll` back to its
+   original) separates "engine" from "engine + DBHook".
+2. Make the next crash self-describing: record the last `CppCall`
+   (service handle, method string, argument count, frame number) on every call
+   and log it from the guard's vectored handler when a fault arrives whose RIP is
+   *not* inside DBHook. That names the faulting call instead of leaving it to
+   stack archaeology. Cheap: it is a few stores per call plus one log line.
+
+### 22.7 Follow-ups
+
+* Implement the crash breadcrumb of 22.6(2), then re-run and read the log.
+* Record `exe + 0xb1d044`, `0x54a42a`, `0x46ed18` and `0x4775c3` in the version
+  DB so the next dump localises immediately.
+* The Phase 5 guard extension (§21.12) remains valid and orthogonal: a fault
+  inside a *mod-issued* `CppCall` should be recovered and returned to Lua as an
+  error rather than killing the process. It would not have caught this fault,
+  which the game's own script drove.

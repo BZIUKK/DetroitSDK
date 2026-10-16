@@ -242,7 +242,10 @@ surface is documented in §15/§16 and `docs/lua-api-surface.md`. The named-vari
 read path runs on owners the engine itself passed (§20). The 00:07 crash was that
 path reusing a *stale* owner after the scene changed; §21 documents the dump
 evidence, the freshness + liveness gate that fixes it, and the fact that the
-`cppret` acceptance harness produced no output. Next session verifies 0.6.1.)_
+`cppret` acceptance harness produced no output. 0.6.1 has since run live: the gate
+published 3/3 bindings and refused 0, and the session ended in an *unrelated*
+engine-side fault - §22 documents that dump, the call chain, and why it is not
+ours.)_
 
 1. **Verify 0.6.1 live.** Expect `lua_bridge: owner handout ...` lines, `VAR:`
    values that agree with the engine's own reads, `unresolved (nil)` (not a crash)
@@ -261,10 +264,21 @@ evidence, the freshness + liveness gate that fixes it, and the fact that the
    mod's names), add hot-reload for `mods/*.lua`, and keep the loader
    single-threaded. Boot-crash quarantine and the `mods\disabled` kill switches are
    already in (S18.3).
-4. **Classify the two 22:53/22:54 dumps.** Read `0x400000003d` at `exe + 0x46ed18`
-   with a CppCall-region frame on the stack - the same dump treatment as §21 may
-   settle whether they are ours. Record `exe + 0x46ed18` and `exe + 0x4775c3` in
-   the version DB so a future dump localises faster.
+4. **The 00:36:49 chapter-load crash (S22) - engine-side, not the gate.** The
+   injection point, the detour and the guard's blind spot are settled in §22.3
+   and the chain is read in §22.4: the game's own script drives it
+   (`CppCall` -> `lua_pcall` -> script -> `CppCall` -> tail dispatch -> null
+   deref at `exe + 0xb1d044`), with the owner gate refusing nothing and no mod
+   callback running. Three steps:
+   a. **Crash breadcrumb.** Record the last `CppCall` (service handle, method
+      string, arg count, frame) on every call, and log it from the guard's VEH
+      when a fault arrives whose RIP is outside DBHook. That names the faulting
+      call; the Lua heap is not in these dumps, so it cannot be recovered after
+      the fact.
+   b. **Re-run the same chapter mods-off** (`DBH_NO_MODS=1`, then with
+      `DBHook.dll` not loaded at all) to separate "engine" from "engine + DBHook".
+   c. Record `exe + 0xb1d044`, `0x54a42a`, `0x46ed18`, `0x4775c3` in the version
+      DB so the next dump localises immediately.
 5. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
    `DBH.Class(name)`, `DBH.Settings` (the 19 ownerless `GS_3D_ENGINE` getters
    already read real values), and a live-state helper.
