@@ -942,10 +942,67 @@ and the `...F8` component instances) move with ASLR, so only 17 of 146 receivers
 repeated between runs. **Class resolution must therefore happen inside the run**
 (`mods/classmap.lua`), never from a stored address.
 
-New surfaces seen this run, pending a name from the map: `0x83B95CA0`
-(`AddVariableInt(str,num)` with *no* owner argument, plus `AddVariableBool`/
-`SetVariableInt` — a second, ownerless variable container), `0x83461DE0`
-(`Evaluate(str,lud)` x13 — a script expression evaluator), `0x8346E2C0`
-(`CallFunction`/`CallFunctionAdvanced` — the script function registry),
-`0x8589E970` (camera/difficulty settings), `0x859E0170` (`RegisterObjectMapping`,
-`GetObjectID`, `ActivateObjectMappings`).
+Resolved from the class map on the next run: `0x83B95CA0` = **`GS_GLOBAL_VARIABLES`**
+(the ownerless container holding `iKeyBinding_*`, `iDifficultySet`, `iControllerType`,
+`bIs*`), `0x83461DE0` = **`GC_SCRIPT_EXPRESSIONS`** (`Evaluate(str,lud)`),
+`0x8346E2C0` = **`GC_GUI_2D`** (the `CallFunction`/`CallFunctionWithVariables`
+registry - the class name does not describe what it does), `0x8589E970` =
+**`GS_GAME_CONFIG`**, `0x859E0170` = **`GS_INPUT`**, `0x859E0020` =
+**`MESSAGE_SERVICE`**, `0x85A20020` = **`GS_GUI`**, `0x80268780` = `GS_REPLAY`,
+`0x83465080` = `GC_FIND_LAST_MODIFIED_SAVE_CONTROLLER`. `GS_3D_ENGINE` turned out to
+carry 19 zero-argument getters (`GetDisplayMode`, `GetBrightness`,
+`GetResolutionScaling`, `GetCASSharpen`, `GetModelQuality`, `GetVolumetricLighting`,
+`GetBloom`, `StartBenchmark`, ...).
+
+## 18. Incident: a probe killed the game, and the safety net against a repeat (2026-10-16)
+
+### 18.1 What happened
+
+The owner-matrix probe called `GC_VARIABLE_CONTAINER:HasVariable("LockFrameRate",
+<the container handle>)`. The census pattern is `HasVariable(str,lud)`: the `lud` is
+the **owner game object** the variable hangs off, and the probe passed a *service*
+handle in that slot. The engine dereferenced it as an object and the process died
+about four seconds into startup, immediately after the section header:
+
+```
+22:54:14.571 [lua] DA: === GC_VARIABLE_CONTAINER: owner matrix ===
+<end of log>
+```
+
+`pcall` cannot catch this: an access violation inside an engine call is not a Lua
+error. Everything before it in that run had worked, including the bridge and both
+other mods.
+
+### 18.2 The rule for probes
+
+Only call an engine method with an arity the census has **observed the game itself
+use**, and never invent a value for a slot that carries a `lud`. Those positions are
+*object* handles, not handles we may borrow. The variable probe now records the
+owner pointer (`owner=0x...`) for every variable call, so real owners can be read
+from the class map instead of guessed.
+
+### 18.3 The safety net
+
+A crashing mod must not be able to make the game unstartable, so the loader now
+carries three independent escapes:
+
+| mechanism | effect |
+|---|---|
+| `mods\.dbh_state` (automatic) | stamped with the mod being run, `ok` once all have loaded. A stamp that is not `ok` on the next launch means that mod killed the previous session; it is skipped and logged. Delete the file to clear. |
+| `mods\disabled` (file) or `DBH_NO_MODS` (env var) | no mods load at all |
+| `mods\<name>.lua.off` | that mod alone is skipped (the loader globs `*.lua`) |
+
+This is detection-at-boot, not sandboxing: a mod that faults mid-game still takes
+the game down. Phase 5's per-mod `setfenv` will isolate *state*, not crashes.
+
+### 18.4 What the crashed run still proved
+
+Before it died, the probe established two more things:
+
+* The handles resolve as expected: `QDScript.GS_GLOBAL_VARIABLES[""]` =
+  `0x83B95CA0`, `GC_VARIABLE_CONTAINER[""]` = `0x83460760`,
+  `GC_SCRIPT_CONTEXT[""]` = `0x83461B10`, `GS_3D_ENGINE[""]` = `0x802683F0`.
+* `GS_GLOBAL_VARIABLES:GetVariableInt(name)` - the owner-less reader - returned
+  **nil for every name**, including `iControllerType` and `bStress`, which the census
+  shows being *set* on that container. So the plain `GetVariableInt` on that service
+  is not the reading door either; the owner recorded by the probe is the next clue.

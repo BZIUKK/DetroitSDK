@@ -243,12 +243,22 @@ surface is documented in §15/§16 and `docs/lua-api-surface.md`.)_
 1. **Phase 5 - hardening.** Give each mod its own environment via `setfenv` (a mod
    currently runs in the game's globals and can stomp `DBH._mods` or another
    mod's names), add hot-reload for `mods/*.lua`, and keep the loader
-   single-threaded.
-2. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
-   `DBH.Class(name)`, `DBH.Log`/`DBH.OnFrame`, and a live-state helper - names
-   only where we have confirmed them.
-3. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
+   single-threaded. Boot-crash quarantine and the `mods\disabled` kill switches are
+   already in (S18.3).
+2. **Close out variable access.** `GS_GLOBAL_VARIABLES:GetVariableInt(name)` and
+   `LibGameManager`'s variable methods are both dead ends (nil / constants - S17.1,
+   S18.4). The probe now records the owner object for every variable call
+   (`owner=0x...`), so the next run identifies the real owners from the map and the
+   read path can be attempted with a genuine object. If that lands,
+   `DBH.GetVariable(name)` is a five-line wrapper over `CppCall`.
+   _(Do not guess an argument for a `lud` slot again - S18.2.)_
+3. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
+   `DBH.Class(name)`, `DBH.Log`/`DBH.OnFrame`, `DBH.Settings` (the 19 ownerless
+   `GS_3D_ENGINE` getters already read real values), and a live-state helper.
+4. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
    RVAs in the version DB so the Lua surface and the binary are cross-referenced;
    strengthen the three non-unique signatures (registrar, accessor, `SendEvent`).
-4. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
+   `QDT` (634 type descriptors with `New`/`NewPlaced`/`_MT`) is the documented entry
+   point for the object model.
+5. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
    relocates (ASLR) - always `module_base + RVA`.
