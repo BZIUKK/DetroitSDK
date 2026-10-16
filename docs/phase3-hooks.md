@@ -815,3 +815,64 @@ plumbing. (Pass 2 listed 80 of the 168; pass 3 lists all.)
 
 Net effect: `DBH` is a *convenience* namespace, not the API. Mods already have
 the game's own script API because they run in the game's global environment.
+
+## 16. Phase 4 closed: live game-state reads (2026-10-16)
+
+`mods/gamestate.lua` reads real engine state every 300 frames, and
+`mods/classmap.lua` resolves engine addresses to class names. Together with
+`DBH.OnFrame`, the Phase 4 exit criterion is met.
+
+### 16.1 Results
+
+One session of chapter play: 16,983 frames (~59 fps), `tasks` 2,445,573,
+`cpp` 1,220,334, `scriptEvents` 0, **`faults=0`**, no errors.
+
+```
+hello from the mod sandbox (DBH 0.5.0)
+GS: GetName = GameManager        GS: GetType = 4216
+GS: KernelVersion = 8.0.4 SP52   <- matches the version-DB entry
+GS: Difficulty = 2
+GS: state difficulty=2 ... containers=0 actors=1 characters=1
+```
+
+### 16.2 Bug found and fixed
+
+`DBH.OnFrame` kept a single callback (`DBH._tick = fn`), so the second mod to
+load silently replaced the first (`hello.lua` overwrote `gamestate.lua`, which is
+why the first attempt produced no `GS: state` lines at all). `OnFrame` now
+appends to a list; the tick runs each callback in its own `pcall` and reports a
+failing one **once per session** rather than once per frame. `DBH.version` -> 0.5.0.
+
+### 16.3 The census receivers now have names
+
+`mods/classmap.lua` maps `QDScript.<CLASS>[""]` -> address at runtime (all 2,872
+classes carry a singleton, all distinct). Joining that map with the census's
+`svc=0x...` lines names the previously anonymous pointers:
+
+| receiver | class |
+|---|---|
+| `GetVariable*`, `SetVariable*`, `AddVariable*` | `GC_VARIABLE_CONTAINER` |
+| `Get/SetGlobalVariableInt`, `HasGlobalVariable` | `GAME_ENGINE_SERVICE` |
+| `Register/UnregisterScriptEventOverride` | `GAME_ENGINE_SERVICE` |
+| `First/NextScriptEventOverride`, `InstantiateObjectPack` | `GC_SCRIPT_CONTEXT` |
+| `GetRootController` | `GC_ROOT_CONTROLLER` |
+| `DispatchMessage` | `MESSAGE_SERVICE` |
+| `SetDisplayMode`, `SetHDR`, `SetVSync`, `SetShadowQuality`, ... | `GS_3D_ENGINE` |
+
+74 methods across 29 named classes in that run (the rest of the receivers are
+`GO_<hash>` object instances). The full tables - 40 engine C functions, 168
+`QDR.GameManager` methods, and the class/method map - are in
+`docs/lua-api-surface.md`.
+
+### 16.4 Consequences
+
+* Mods reach the engine through the game's own API (`QDR.GameManager`,
+  `QDScript.<CLASS>[""]`), not through `CppCall`. The bridge's job is to *get Lua
+  running*; past that the engine API is simply there.
+* `CppCall` remains the reliable bootstrap point and the fallback tick source.
+* Notable surfaces now known: the **script debugger**
+  (`AddBreakpoint`/`ForceBreak`/`GetBreakpointInfo`), **file I/O**
+  (`ReadBufferFromFile`/`WriteBufferToFile`), the **graphics settings** API
+  (`GS_3D_ENGINE`: display mode/resolution, HDR, VSync, shadow/particle/texture
+  quality, FPS limit), `GS_TELEMETRY`, and the GUI classes (`GC_GUI_2D/3D`,
+  `GS_GUI`).

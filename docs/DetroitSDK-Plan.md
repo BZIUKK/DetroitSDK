@@ -1,6 +1,6 @@
 # Detroit: Become Human — SDK / Script Hook — Project Plan
 
-Status: v0.6 (Phases 0-3 done - hook framework live; Phase 4 DBH Lua bridge verified live)
+Status: v0.7 (Phases 0-4 done - hook framework + Lua bridge verified live; Phase 4 closed on live game-state reads)
 Date: 2026-10-16
 Target: Detroit: Become Human, **Steam** (single build), x64, offline single-player only
 
@@ -191,12 +191,12 @@ Three eventual products, but **built hook-first**:
 - [x] Expose a `DBH` namespace to Lua: `DBH.Log`, `DBH.OnFrame`, `DBH.version`.
       Injected from the `CppCall` detour via a Lua chunk (`lua_load` + `lua_pcall`);
       verified live — see `docs/phase3-hooks.md` §14.6.
-- [ ] Load and run `mods/*.lua` with `pcall` isolation; support hot-reload; single-threaded locking
-      around the game VM.
-      _(loader + `pcall` isolation verified live — §14.4/§14.6; frame event decoupled from
-      `CppCall` — §14.7; hot-reload and formal locking still pending.)_
-- [ ] **Exit:** sample Lua mod reads a game value and reacts to a game event.
-      _(reacts to a per-frame event done; reading an engine value still to add.)_
+- [x] Load and run `mods/*.lua` with `pcall` isolation; multiple mods get their own
+      frame callback (`DBH.OnFrame` is a list since 0.5.0 - §16.2).
+      _(hot-reload and formal locking still pending.)_
+- [x] **Exit:** sample Lua mod reads a game value and reacts to a game event.
+      _(met 2026-10-16: `GS: state` reads difficulty/storyboard/containers per
+      frame - §16.)_
 
 ### Phase 5 — Hardening, tooling, distribution
 - Mod isolation, structured logging, crash tolerance, version/DRM checks.
@@ -236,19 +236,19 @@ Three eventual products, but **built hook-first**:
 
 ## 7. Immediate next actions
 
-_(Phases 0–3 complete and verified live. Phase 4: `CppCall` surface mapped
-(§13.6), the `DBH` Lua bridge + mod loader verified live (§14.6), and the frame
-event decoupled from `CppCall` (§14.7).)_
+_(Phases 0-4 complete and verified live. The Lua bridge is proven end to end, the
+frame event is decoupled from `CppCall`, and mods read real game state; the API
+surface is documented in §15/§16 and `docs/lua-api-surface.md`.)_
 
-1. **Add engine accessors to `DBH`.** The bridge is proven; next it needs to
-   *read* the game. First slice: expose the variable layer the scripts use
-   themselves — `DBH.GetVariable{Int,Float,Bool,String}(name)` — by invoking the
-   `CppCall` receiver `0x83460760` (`GetVariable*`, §13.6) from our Lua C
-   function. That also satisfies the Phase 4 exit ("reads a game value") and is
-   the smallest useful primitive for mods.
-2. **Hot-reload + locking** for `mods/*.lua` (§14.7 note), then Phase 5.
-3. **Recon in parallel.** Enumerate the `CppCall` / `GAME_ENGINE_SERVICE`
-   (`FUN_140490a10`) method surface; strengthen the three non-unique signatures
-   (registrar, accessor, `SendEvent`).
+1. **Phase 5 - hardening.** Give each mod its own environment via `setfenv` (a mod
+   currently runs in the game's globals and can stomp `DBH._mods` or another
+   mod's names), add hot-reload for `mods/*.lua`, and keep the loader
+   single-threaded.
+2. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
+   `DBH.Class(name)`, `DBH.Log`/`DBH.OnFrame`, and a live-state helper - names
+   only where we have confirmed them.
+3. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
+   RVAs in the version DB so the Lua surface and the binary are cross-referenced;
+   strengthen the three non-unique signatures (registrar, accessor, `SendEvent`).
 4. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
-   relocates (ASLR) — always `module_base + RVA`.
+   relocates (ASLR) - always `module_base + RVA`.
