@@ -1,35 +1,33 @@
--- DBH mod: exercise the engine API the way the game's own scripts do.
+-- DBH mod: find the working path to engine state (read-only).
 --
--- Finding from the previous run: QDScript.<CLASS>[""] entries are *bare* handles
--- (getmetatable == nil), so `handle:Method()` does not work on them. The game's
--- scripts call CppCall(handle, "Method", ...) directly, and the CppCall census
--- gives us the argument shapes, e.g.
---     CppCall(QDScript.GS_3D_ENGINE[""], "GetFrameRateLimit")
---     CppCall(QDScript.GC_VARIABLE_CONTAINER[""], "GetVariableInt", name, owner)
--- QDR.GameManager is the one engine proxy that *does* carry a metatable (168
--- methods), so named variable access should go through it.
+-- Context from the census, which gives us the real arities:
+--   GS_GLOBAL_VARIABLES (0x83B95CA0)  AddVariableInt(str,num) SetVariableInt(str,num)
+--                                     SetVariableBool(str,bool) GetVariableInt(..)
+--                                     -> holds iKeyBinding_*, iDifficultySet, iControllerType, bIs*
+--   GC_VARIABLE_CONTAINER (0x83460760) Get/Set*Variable*(str,[value,]lud)  HasVariable(str,lud)
+--                                     -> script-context store (LockFrameRate, TSDone, iCount)
+--   GS_3D_ENGINE (0x802683F0)          every Get* is zero-argument
 --
--- Everything is pcall-guarded and read-only.
+-- Last run: QDR.GameManager:GetVariableInt(name) returned 7777 for *every* name
+-- and GetVariableFloat returned 666.00299 - i.e. constants, so that proxy's
+-- variable methods are stubs. This checks the direct paths and the owner
+-- argument.
 
 local say = DBH.Log
-
-local function svc(name)
+local function qd(name)
   local c = QDScript and QDScript[name]
   if type(c) ~= "table" then return nil end
   return c[""]
 end
 
--- Raw engine call. Returns value, or nil + error text.
-local function raw(handle, method, ...)
-  if handle == nil then return nil, "no handle" end
+local function try(label, handle, method, ...)
+  if handle == nil then return say("DA: " .. label .. " -> no handle") end
   local ok, v = pcall(CppCall, handle, method, ...)
-  if not ok then return nil, tostring(v) end
-  return v
-end
-
-local function report(label, v, err)
-  if err then return say("DA: " .. label .. " ERR " .. err) end
-  return say("DA: " .. label .. " = " .. tostring(v) .. " [" .. type(v) .. "]")
+  if ok then
+    say("DA: " .. label .. " -> " .. tostring(v) .. " [" .. type(v) .. "]")
+  else
+    say("DA: " .. label .. " -> ERR " .. tostring(v))
+  end
 end
 
 local function sortedKeys(t)
@@ -39,104 +37,86 @@ local function sortedKeys(t)
   return ks
 end
 
--- Getter names the census observed called with no arguments, so this matches
--- exactly what the scripts do.
-local GETTERS = {
-  { "GS_3D_ENGINE", {
-      "GetFrameRateLimit", "GetVSync", "GetShadowQuality", "GetMotionBlurQuality",
-      "GetParticleQuality", "GetTextureFiltering", "GetAmbientOcclusion",
-      "GetDepthOfField", "GetDisplayQuality", "GetTextureQuality",
-  } },
-}
+local GV, VC, SC, G3D = qd("GS_GLOBAL_VARIABLES"), qd("GC_VARIABLE_CONTAINER"),
+                         qd("GC_SCRIPT_CONTEXT"), qd("GS_3D_ENGINE")
+local GM = (type(QDR) == "table") and QDR.GameManager or nil
 
--- Human-readable variable names the census captured.
-local VARS = {
-  "iDifficultySet", "LockFrameRate", "TSDone",
-  "iKeyBinding_Cross", "iKeyBinding_Square", "iKeyBinding_L1", "iKeyBinding_R1",
-  "iKeyBinding_Move_Forward", "iKeyBinding_Move_Left", "iKeybinding_Switch_Cam",
-}
+local NAMES = { "iDifficultySet", "iControllerType", "iKeyBinding_Cross",
+                "bIsCircleAndCrossInverted", "bIsDeviant", "bStress",
+                "DBH_NO_SUCH_VARIABLE" }
 
-local function doGetters()
-  say("DA: --- zero-arg getters via CppCall ---")
-  for _, grp in ipairs(GETTERS) do
-    local handle = svc(grp[1])
-    if handle == nil then
-      say("DA: no handle for " .. grp[1])
-    else
-      for _, m in ipairs(grp[2]) do
-        local v, e = raw(handle, m)
-        report(grp[1] .. ":" .. m, v, e)
-      end
-    end
+local function globals()
+  say("DA: === GS_GLOBAL_VARIABLES: GetVariableInt ===")
+  for _, n in ipairs(NAMES) do
+    try("GV.GetVariableInt(" .. n .. ")", GV, "GetVariableInt", n)
+    try("GV.GetVariableInt(" .. n .. ",gv)", GV, "GetVariableInt", n, GV)
   end
 end
 
-local function doVars(proxy, label)
-  say("DA: --- named variables via " .. label .. " ---")
-  local methods = {
-    "HasVariable", "GetVariableInt", "GetVariableBool", "GetVariableString",
-    "GetVariableFloat", "HasGlobalVariable", "GetGlobalVariableInt",
+local function container()
+  say("DA: === GC_VARIABLE_CONTAINER: owner matrix ===")
+  local owners = {
+    { "vc", VC }, { "sc", SC }, { "gv", GV }, { "gm", GM },
   }
-  for _, n in ipairs(VARS) do
-    local parts = {}
-    for _, m in ipairs(methods) do
-      local ok, v = pcall(function() return proxy[m](proxy, n) end)
-      parts[#parts + 1] = m .. "=" .. (ok and tostring(v) or "ERR")
+  local names = { "LockFrameRate", "TSDone", "iCount", "DBH_NO_SUCH_VARIABLE" }
+  for _, o in ipairs(owners) do
+    for _, n in ipairs(names) do
+      local tag = "VC owner=" .. o[1] .. " " .. n
+      try(tag .. " HasVariable", VC, "HasVariable", n, o[2])
+      try(tag .. " GetVariableBool", VC, "GetVariableBool", n, o[2])
     end
-    say("DA: VAR " .. n .. "  " .. table.concat(parts, "  "))
   end
 end
 
-local function doTypeDescriptors()
-  local ok, err = pcall(function()
-    say("DA: --- QDT type descriptors ---")
-    if type(QDT) ~= "table" then return say("DA: QDT=" .. type(QDT)) end
-    local ks = sortedKeys(QDT)
-    say("DA: QDT entries=" .. #ks)
-    local lim = #ks
-    if lim > 5 then lim = 5 end
-    for i = 1, lim do
-      local k = ks[i]
-      local v = QDT[k]
-      local line = "DA: QDT[" .. tostring(k) .. "]=" .. type(v)
-      if type(v) == "table" then
-        local fields = {}
-        for kk in pairs(v) do
-          fields[#fields + 1] = tostring(kk) .. ":" .. type(v[kk])
-        end
-        table.sort(fields)
-        line = line .. " { " .. table.concat(fields, ", ") .. " }"
-      end
-      say(line)
-    end
-  end)
-  if not ok then say("DA: QDT dump ERR " .. tostring(err)) end
+local function gfx()
+  say("DA: === GS_3D_ENGINE getters ===")
+  local getters = {
+    "GetFrameRateLimit", "GetVSync", "GetShadowQuality", "GetMotionBlurQuality",
+    "GetParticleQuality", "GetTextureFiltering", "GetAmbientOcclusion",
+    "GetDepthOfField", "GetDisplayQuality", "GetTextureQuality", "GetDisplayMode",
+    "GetBrightness", "GetResolutionScaling", "GetCASSharpen", "GetModelQuality",
+    "GetVolumetricLighting", "GetBloom", "GetSubSurfaceScattering",
+    "GetScreenSpaceReflection",
+  }
+  for _, m in ipairs(getters) do
+    try("G3D." .. m .. "()", G3D, m)
+  end
 end
 
-local function doRoots()
-  local ok, err = pcall(function()
-    say("DA: --- roots ---")
-    if type(QDR) ~= "table" then return say("DA: QDR=" .. type(QDR)) end
-    say("DA: QDR keys: " .. table.concat(sortedKeys(QDR), ", "))
-    local luna = QDR.Luna
-    if type(luna) == "table" then
-      say("DA: QDR.Luna: " .. table.concat(sortedKeys(luna), ", "))
-    else
-      say("DA: QDR.Luna=" .. type(luna))
+local function qdt()
+  say("DA: === QDT inventory ===")
+  if type(QDT) ~= "table" then return say("DA: QDT=" .. type(QDT)) end
+  local ks = sortedKeys(QDT)
+  say("DA: QDT entries=" .. #ks)
+  for i = 1, #ks do
+    say("DA: QDTKEY " .. tostring(ks[i]))
+  end
+  for i = 1, 3 do
+    local k = ks[i]
+    local d = QDT[k]
+    if type(d) == "table" then
+      -- These are plain Lua functions on the descriptor, not engine calls.
+      if type(d.GetType) == "function" then
+        local ok, v = pcall(function() return d.GetType() end)
+        say("DA: QDT." .. k .. ".GetType() -> " .. (ok and tostring(v) or ("ERR " .. tostring(v))))
+      end
+      if type(d.GetIdFromName) == "function" then
+        local ok, v = pcall(function() return d.GetIdFromName(k) end)
+        say("DA: QDT." .. k .. ".GetIdFromName(self) -> " .. (ok and tostring(v) or ("ERR " .. tostring(v))))
+      end
     end
-  end)
-  if not ok then say("DA: roots ERR " .. tostring(err)) end
+  end
 end
 
 local function main()
-  say("DA: === deep api begin ===")
-  doRoots()
-  doGetters()
-  if type(QDR) == "table" and QDR.GameManager ~= nil then
-    doVars(QDR.GameManager, "GameManager")
-  end
-  doTypeDescriptors()
-  say("DA: === deep api end ===")
+  say("DA: === probe begin ===")
+  say("DA: handles gv=" .. tostring(GV) .. " vc=" .. tostring(VC) ..
+      " sc=" .. tostring(SC) .. " g3d=" .. tostring(G3D))
+  globals()
+  container()
+  gfx()
+  qdt()
+  say("DA: === probe end ===")
 end
 
 local ok, err = pcall(main)
