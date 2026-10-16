@@ -193,8 +193,8 @@ Three eventual products, but **built hook-first**:
       verified live — see `docs/phase3-hooks.md` §14.6.
 - [ ] Load and run `mods/*.lua` with `pcall` isolation; support hot-reload; single-threaded locking
       around the game VM.
-      _(loader + `pcall` isolation done and verified live — §14.4/§14.6; hot-reload and a
-      dedicated frame source pending.)_
+      _(loader + `pcall` isolation verified live — §14.4/§14.6; frame event decoupled from
+      `CppCall` — §14.7; hot-reload and formal locking still pending.)_
 - [ ] **Exit:** sample Lua mod reads a game value and reacts to a game event.
       _(reacts to a per-frame event done; reading an engine value still to add.)_
 
@@ -237,7 +237,8 @@ Three eventual products, but **built hook-first**:
 ## 7. Immediate next actions
 
 _(Phases 0–3 complete and verified live. Phase 4: `CppCall` surface mapped
-(§13.6) and the `DBH` Lua bridge + mod loader verified live (§14.6).)_
+(§13.6), the `DBH` Lua bridge + mod loader verified live (§14.6), and the frame
+event decoupled from `CppCall` (§14.7).)_
 
 1. **Add engine accessors to `DBH`.** The bridge is proven; next it needs to
    *read* the game. First slice: expose the variable layer the scripts use
@@ -245,8 +246,7 @@ _(Phases 0–3 complete and verified live. Phase 4: `CppCall` surface mapped
    `CppCall` receiver `0x83460760` (`GetVariable*`, §13.6) from our Lua C
    function. That also satisfies the Phase 4 exit ("reads a game value") and is
    the smallest useful primitive for mods.
-2. **Decouple the frame event** from `CppCall` (a dedicated frame source), so
-   `DBH.OnFrame` keeps ticking when scripts are idle (§14.6 note).
+2. **Hot-reload + locking** for `mods/*.lua` (§14.7 note), then Phase 5.
 3. **Recon in parallel.** Enumerate the `CppCall` / `GAME_ENGINE_SERVICE`
    (`FUN_140490a10`) method surface; strengthen the three non-unique signatures
    (registrar, accessor, `SendEvent`).

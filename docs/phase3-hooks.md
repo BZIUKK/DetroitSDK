@@ -692,3 +692,29 @@ Two notes for the next slice:
   dependency.
 * **Load-once mods.** `mods/*.lua` run once at bootstrap; hot-reload is not yet
   wired.
+
+### 14.7 Frame source decoupled (2026-10-16)
+
+`DBH.OnFrame` no longer rides `CppCall`. The tick now runs from the frame
+dispatcher (`DetourFrameDispatcher`, §13.1), which fires every frame regardless
+of script activity. Bootstrap still happens on the first `CppCall`; the frame
+dispatcher then takes over, with the `CppCall` path kept as a fallback until the
+frame source proves it runs on the Lua thread.
+
+One launch, ~5 min (`20:34:34`–`20:39:35`), 17,550 frames (~59 fps), `faults=0`:
+
+```
+lua_bridge: DBH namespace injected (lua_State=0x84da0020, thread=18172)
+lua_bridge: frame-event source online (thread 18172).
+[lua] heartbeat: frame=300 ticks=300
+[lua] heartbeat: frame=600 ticks=600
+...
+[lua] heartbeat: frame=17400 ticks=17400
+```
+
+`ticks == frame` exactly — the callback now fires on **every** frame (was ~72%),
+including spans where `cpp` is flat. The thread guard did not trip; no bridge
+errors; no frame-rate cost.
+
+The tick lives under the existing frame-dispatcher hook bit (`mask & 0x1`);
+clearing it reverts to the `CppCall` cadence with no rebuild.
