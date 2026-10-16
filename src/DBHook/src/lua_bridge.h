@@ -21,8 +21,15 @@ namespace dbh {
 // ResolveRuntime, before any CppCall can fire.
 void LuaBridgeInit(const Runtime& rt, HMODULE self);
 
-// Entry point from the CppCall detour. `L` is the live `lua_State*`.
+// Entry point from the CppCall detour. `L` is the live `lua_State*`. Used to
+// bootstrap the namespace the first time and (only as a fallback) to tick when
+// the frame-event source is unavailable.
 void LuaBridgeOnCppCall(void* L);
+
+// Entry point from the frame dispatcher. `frame` is the current frame counter;
+// the tick runs at most once per distinct frame, on the Lua thread, using the
+// state captured at bootstrap. Independent of script activity.
+void LuaBridgeOnFrame(std::uint64_t frame);
 
 // True once the `DBH` namespace has been injected.
 bool LuaBridgeReady();

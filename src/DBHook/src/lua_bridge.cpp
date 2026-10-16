@@ -57,6 +57,14 @@ bool g_bootstrapped = false;
 std::uint64_t g_last_tick_frame = 0;
 int g_in_tick = 0;
 
+// Captured at bootstrap: the VM we injected into, and the thread that owns it.
+void* g_main_state = nullptr;
+DWORD g_lua_thread = 0;
+// Set to 1 the first time a frame tick runs on the Lua thread; until then the
+// CppCall path keeps ticking (fallback cadence).
+int g_frame_tick_active = 0;
+int g_thread_warned = 0;
+
 // --- lua_State stack helpers (Lua 5.1 ABI) ---------------------------------
 
 int LuaGetTop(void* L) {
@@ -248,18 +256,51 @@ void LuaBridgeOnCppCall(void* L) {
   if (!g_bootstrapped) {
     g_bootstrapped = true;  // set first so a failure does not retry every call
     if (Bootstrap(L)) {
-      LogInfo("lua_bridge: DBH namespace injected (lua_State=0x%llx)",
-              static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(L)));
+      g_main_state = L;
+      g_lua_thread = GetCurrentThreadId();
+      LogInfo("lua_bridge: DBH namespace injected (lua_State=0x%llx, thread=%lu)",
+              static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(L)),
+              static_cast<unsigned long>(g_lua_thread));
       LoadMods(L);
+      g_last_tick_frame = HookFrameCount();
     }
-    g_last_tick_frame = HookFrameCount();
     return;
   }
 
-  const std::uint64_t frame = HookFrameCount();
+  // Fallback: keep ticking from the CppCall cadence until the frame dispatcher
+  // proves it can tick on the Lua thread (see LuaBridgeOnFrame).
+  if (g_frame_tick_active == 0) {
+    const std::uint64_t frame = HookFrameCount();
+    if (frame != g_last_tick_frame) {
+      g_last_tick_frame = frame;
+      Tick(L, frame);
+    }
+  }
+}
+
+void LuaBridgeOnFrame(std::uint64_t frame) {
+  if (!g_bootstrapped || g_main_state == nullptr || !g_bound) return;
+
+  if (g_lua_thread != 0 && GetCurrentThreadId() != g_lua_thread) {
+    if (g_thread_warned == 0) {
+      g_thread_warned = 1;
+      LogWarn("lua_bridge: frame dispatcher is on thread %lu but the Lua state lives "
+              "on %lu; keeping the CppCall-cadence tick.",
+              static_cast<unsigned long>(GetCurrentThreadId()),
+              static_cast<unsigned long>(g_lua_thread));
+    }
+    return;
+  }
+
+  if (g_frame_tick_active == 0) {
+    g_frame_tick_active = 1;
+    LogInfo("lua_bridge: frame-event source online (thread %lu).",
+            static_cast<unsigned long>(GetCurrentThreadId()));
+  }
+
   if (frame == g_last_tick_frame) return;
   g_last_tick_frame = frame;
-  Tick(L, frame);
+  Tick(g_main_state, frame);
 }
 
 bool LuaBridgeReady() { return g_bootstrapped; }

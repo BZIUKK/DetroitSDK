@@ -350,6 +350,10 @@ extern "C" void* DetourFrameDispatcher(void* scheduler) {
   const std::uint32_t frame = FrameOf(rt, sched);
   g_cached_frame.store(frame, std::memory_order_relaxed);
 
+  // DBH bridge frame source: drives DBH.OnFrame once per frame, independent of
+  // script activity (the VM is idle here, before the dispatcher runs tasks).
+  LuaBridgeOnFrame(frame);
+
   Publish(MakeEvent(kEventFrameBegin, frame, ReadCurrentTask(rt, sched), scheduler));
 
   auto fn = reinterpret_cast<DispatcherFn>(g_dispatcher_trampoline);
