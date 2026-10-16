@@ -79,10 +79,15 @@ std::uint32_t FrameOf(const Runtime& rt, std::uintptr_t scheduler) {
 // 5.1 `lua_tolstring` at RVA 0x6B2FE0, whose string fast-path returns
 // `TString+0x18` and reads length from `TString+0x10`.)
 //
-// CppCall's arguments are the Lua stack slots 1..(top-base)/16. We read them
-// directly — no call back into game Lua — and sample 1 call in 16 so the hot
-// path stays cheap. Distinct argument signatures are collected (bounded) and
-// logged once; the frame watch periodically prints the most frequent.
+// `CppCall`'s arguments are the Lua stack slots 1..(top-base)/16, shaped
+// `CppCall(<service handle>, "Method", <args...>)`. We read them directly — no
+// call back into game Lua — and sample 1 call in 16 so the hot path stays cheap.
+//
+// The census key is **(service pointer, method name, argument type pattern)**:
+// argument *values* are dropped because they are per-object UUIDs and would make
+// the signature space unbounded. This yields the full, bounded call surface,
+// groups methods by service object, and (separately) attributes calls per
+// `lua_State*`.
 
 constexpr std::uintptr_t kLuaStateTopOffset = 0x10;
 constexpr std::uintptr_t kLuaStateBaseOffset = 0x18;
@@ -91,8 +96,9 @@ constexpr std::uintptr_t kLuaTValueTypeOffset = 8;
 constexpr std::uintptr_t kLuaTStringLenOffset = 0x10;
 constexpr std::uintptr_t kLuaTStringDataOffset = 0x18;
 constexpr std::uint32_t kLuaTString = 4u;
+constexpr std::uint32_t kLuaTLightUserData = 2u;
 
-constexpr int kMaxCppArgs = 6;
+constexpr int kMaxCppArgs = 8;
 constexpr int kMaxCppSigs = 400;
 constexpr unsigned kCppSampleMask = 0x0Fu;  // capture 1 call in 16
 
@@ -103,6 +109,23 @@ struct CppSig {
 CppSig g_cpp_sigs[kMaxCppSigs];
 int g_cpp_sig_count = 0;
 std::uint64_t g_cpp_sig_overflow = 0;
+
+struct StateUse {
+  void* L;
+  std::uint64_t count;
+};
+StateUse g_state_use[8];
+int g_state_use_count = 0;
+
+// Method-name-only inventory: bounded and guaranteed complete even if the
+// service-keyed signature table saturates.
+struct MethodUse {
+  char name[56];
+  std::uint64_t count;
+};
+MethodUse g_methods[256];
+int g_method_count = 0;
+std::uint64_t g_method_overflow = 0;
 
 std::mutex& CppSigMutex() {
   static std::mutex m;
@@ -116,40 +139,57 @@ void AppendLiteral(char* out, std::size_t cap, std::size_t& used, const char* s)
   }
 }
 
-void AppendData(char* out, std::size_t cap, std::size_t& used, const char* s, std::size_t n) {
-  for (std::size_t i = 0; i < n && used + 1 < cap; ++i) {
-    const unsigned char c = static_cast<unsigned char>(s[i]);
-    out[used++] = (c >= 0x20 && c < 0x7f) ? static_cast<char>(c) : '.';
+bool ReadTag(std::uintptr_t tv, std::uint32_t& tt) {
+  return SafeReadU32(tv + kLuaTValueTypeOffset, tt);
+}
+
+// Short human name for a Lua 5.1 value tag.
+const char* TagName(std::uint32_t tt) {
+  switch (tt) {
+    case 0: return "nil";
+    case 1: return "bool";
+    case 2: return "lud";
+    case 3: return "num";
+    case 4: return "str";
+    case 5: return "tbl";
+    case 6: return "fn";
+    case 7: return "ud";
+    case 8: return "thr";
+    default: return "?";
   }
 }
 
-// Describe one Lua stack slot whose TValue lives at `tv`.
-void DescribeArg(std::uintptr_t tv, char* out, std::size_t cap, std::size_t& used) {
+void AppendTypeTag(std::uintptr_t tv, char* out, std::size_t cap, std::size_t& used) {
   std::uint32_t tt = 0;
-  if (!SafeReadU32(tv + kLuaTValueTypeOffset, tt)) {
-    AppendLiteral(out, cap, used, "<unreadable>");
-    return;
-  }
-  if (tt == kLuaTString) {
-    std::uintptr_t ts = 0;
-    if (SafeReadPtr(tv, ts) && ts != 0) {
-      std::uintptr_t len = 0;
-      SafeReadPtr(ts + kLuaTStringLenOffset, len);
-      const std::size_t n = len > 40 ? 40 : static_cast<std::size_t>(len);
-      AppendLiteral(out, cap, used, "\"");
-      const void* data = reinterpret_cast<const void*>(ts + kLuaTStringDataOffset);
-      if (IsReadable(data, n)) {
-        AppendData(out, cap, used, static_cast<const char*>(data), n);
-      }
-      AppendLiteral(out, cap, used, "\"");
-      return;
-    }
-    AppendLiteral(out, cap, used, "\"\"");
+  if (!ReadTag(tv, tt)) {
+    AppendLiteral(out, cap, used, "<err>");
     return;
   }
   char buf[16];
-  std::snprintf(buf, sizeof(buf), "<t%u>", tt);
+  std::snprintf(buf, sizeof(buf), "<%s>", TagName(tt));
   AppendLiteral(out, cap, used, buf);
+}
+
+// Copy a string TValue's bytes (up to `max`) into `out` as a NUL-terminated,
+// sanitized string. Returns false when the slot is not a string.
+bool ReadStringValue(std::uintptr_t tv, char* out, std::size_t max) {
+  std::uint32_t tt = 0;
+  if (!ReadTag(tv, tt) || tt != kLuaTString) return false;
+  out[0] = '\0';
+  std::uintptr_t ts = 0;
+  if (!SafeReadPtr(tv, ts) || ts == 0) return true;
+  std::uintptr_t len = 0;
+  SafeReadPtr(ts + kLuaTStringLenOffset, len);
+  const std::size_t n = len > max ? max : static_cast<std::size_t>(len);
+  const void* data = reinterpret_cast<const void*>(ts + kLuaTStringDataOffset);
+  if (!IsReadable(data, n) || n == 0) return true;
+  const char* s = static_cast<const char*>(data);
+  for (std::size_t i = 0; i < n; ++i) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    out[i] = (c >= 0x20 && c < 0x7f) ? static_cast<char>(c) : '.';
+  }
+  out[n] = '\0';
+  return true;
 }
 
 void ProbeCppCall(void* L) {
@@ -167,14 +207,53 @@ void ProbeCppCall(void* L) {
 
   char sig[192];
   std::size_t used = 0;
-  for (int i = 0; i < n; ++i) {
-    if (i != 0) AppendLiteral(sig, sizeof(sig), used, " | ");
-    DescribeArg(base + static_cast<std::uintptr_t>(i) * kLuaTValueSize, sig, sizeof(sig), used);
+
+  // Arg 1: the service/object handle. Keep the pointer (as lightuserdata) so
+  // methods can be grouped per service; otherwise fall back to the type tag.
+  const std::uintptr_t slot0 = base;
+  std::uint32_t tt0 = 0;
+  if (ReadTag(slot0, tt0) && tt0 == kLuaTLightUserData) {
+    std::uintptr_t p = 0;
+    SafeReadPtr(slot0, p);
+    char b[32];
+    std::snprintf(b, sizeof(b), "svc=0x%llx", static_cast<unsigned long long>(p));
+    AppendLiteral(sig, sizeof(sig), used, b);
+  } else {
+    AppendTypeTag(slot0, sig, sizeof(sig), used);
+  }
+
+  // Arg 2: the method name. Keep the name; that is the API surface.
+  char method[48] = {0};
+  bool have_method = false;
+  if (n >= 2) {
+    AppendLiteral(sig, sizeof(sig), used, " ");
+    if (ReadStringValue(base + kLuaTValueSize, method, 40)) {
+      have_method = method[0] != '\0';
+      AppendLiteral(sig, sizeof(sig), used, "\"");
+      AppendLiteral(sig, sizeof(sig), used, method);
+      AppendLiteral(sig, sizeof(sig), used, "\"");
+    } else {
+      AppendTypeTag(base + kLuaTValueSize, sig, sizeof(sig), used);
+    }
+  }
+
+  // Args 3..n: type pattern only (values are per-object ids).
+  if (n > 2) {
+    AppendLiteral(sig, sizeof(sig), used, " (");
+    for (int i = 2; i < n; ++i) {
+      if (i != 2) AppendLiteral(sig, sizeof(sig), used, ",");
+      std::uint32_t tt = 0;
+      ReadTag(base + static_cast<std::uintptr_t>(i) * kLuaTValueSize, tt);
+      AppendLiteral(sig, sizeof(sig), used, TagName(tt));
+    }
+    AppendLiteral(sig, sizeof(sig), used, ")");
   }
   sig[used < sizeof(sig) ? used : sizeof(sig) - 1] = '\0';
 
   bool is_new = false;
   int index = 0;
+  bool new_method = false;
+  int method_index = 0;
   {
     std::lock_guard<std::mutex> lock(CppSigMutex());
     int found = -1;
@@ -195,9 +274,49 @@ void ProbeCppCall(void* L) {
     } else {
       ++g_cpp_sig_overflow;
     }
+
+    if (have_method) {
+      int mfound = -1;
+      for (int i = 0; i < g_method_count; ++i) {
+        if (std::strcmp(g_methods[i].name, method) == 0) {
+          mfound = i;
+          break;
+        }
+      }
+      if (mfound >= 0) {
+        ++g_methods[mfound].count;
+      } else if (g_method_count < 256) {
+        method_index = g_method_count;
+        std::snprintf(g_methods[method_index].name, sizeof(g_methods[method_index].name), "%s",
+                      method);
+        g_methods[method_index].count = 1;
+        ++g_method_count;
+        new_method = true;
+      } else {
+        ++g_method_overflow;
+      }
+    }
+
+    int seen = -1;
+    for (int i = 0; i < g_state_use_count; ++i) {
+      if (g_state_use[i].L == L) {
+        seen = i;
+        break;
+      }
+    }
+    if (seen >= 0) {
+      ++g_state_use[seen].count;
+    } else if (g_state_use_count < 8) {
+      g_state_use[g_state_use_count].L = L;
+      g_state_use[g_state_use_count].count = 1;
+      ++g_state_use_count;
+    }
   }
   if (is_new) {
     LogInfo("cppcall[%d]: %s", index + 1, sig);
+  }
+  if (new_method) {
+    LogInfo("cppmethod[%d]: \"%s\"", method_index + 1, method);
   }
 }
 
@@ -368,8 +487,13 @@ std::uint64_t HookCppCallCount() { return g_cpp_call_count.load(std::memory_orde
 
 void LogCppCallCensus(int top_n) {
   CppSig snap[kMaxCppSigs];
+  StateUse states[8];
+  MethodUse methods[256];
   int count = 0;
+  int state_count = 0;
+  int method_count = 0;
   std::uint64_t overflow = 0;
+  std::uint64_t method_overflow = 0;
   {
     std::lock_guard<std::mutex> lock(CppSigMutex());
     count = g_cpp_sig_count;
@@ -377,12 +501,34 @@ void LogCppCallCensus(int top_n) {
     for (int i = 0; i < count; ++i) {
       snap[i] = g_cpp_sigs[i];
     }
+    state_count = g_state_use_count;
+    for (int i = 0; i < state_count; ++i) {
+      states[i] = g_state_use[i];
+    }
+    method_count = g_method_count;
+    method_overflow = g_method_overflow;
+    for (int i = 0; i < method_count; ++i) {
+      methods[i] = g_methods[i];
+    }
   }
-  LogInfo("cppcall census: %d distinct sigs, %llu overflow", count, overflow);
+  LogInfo("cppcall census: %d sigs (%llu overflow), %d methods (%llu overflow)",
+          count, static_cast<unsigned long long>(overflow), method_count,
+          static_cast<unsigned long long>(method_overflow));
   std::sort(snap, snap + count,
             [](const CppSig& a, const CppSig& b) { return a.count > b.count; });
   for (int i = 0; i < count && i < top_n; ++i) {
     LogInfo("  cppcall top[%d]: %llu x %s", i + 1, snap[i].count, snap[i].text);
+  }
+  std::sort(methods, methods + method_count,
+            [](const MethodUse& a, const MethodUse& b) { return a.count > b.count; });
+  for (int i = 0; i < method_count && i < top_n; ++i) {
+    LogInfo("  cppmethod top[%d]: %llu x %s", i + 1,
+            static_cast<unsigned long long>(methods[i].count), methods[i].name);
+  }
+  for (int i = 0; i < state_count; ++i) {
+    LogInfo("  cppcall state[%d] = 0x%llx : %llu calls", i,
+            static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(states[i].L)),
+            static_cast<unsigned long long>(states[i].count));
   }
 }
 
