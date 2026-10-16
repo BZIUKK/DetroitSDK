@@ -125,10 +125,14 @@ const char* const kBootSrc =
     "local log = ...\n"
     "DBH = DBH or {}\n"
     "DBH.Log = log\n"
-    "DBH.version = '0.4.0'\n"
-    "DBH._tick = nil\n"
+    "DBH.version = '0.5.0'\n"
+    "DBH._mods = DBH._mods or {}\n"
     "function DBH.OnFrame(fn)\n"
-    "  if type(fn) == 'function' then DBH._tick = fn end\n"
+    "  if type(fn) == 'function' then\n"
+    "    DBH._mods[#DBH._mods + 1] = fn\n"
+    "    return #DBH._mods\n"
+    "  end\n"
+    "  return nil\n"
     "end\n"
     "return true\n";
 
@@ -153,8 +157,18 @@ bool Bootstrap(void* L) {
 void Tick(void* L, std::uint64_t frame) {
   if (g_in_tick != 0) return;
   const int top0 = LuaGetTop(L);
-  char src[96];
-  std::snprintf(src, sizeof(src), "if DBH and DBH._tick then DBH._tick(%llu) end",
+  char src[512];
+  // Every registered callback is isolated in its own pcall, and a failing one is
+  // reported once per session (not once per frame).
+  std::snprintf(src, sizeof(src),
+                "if DBH and DBH._mods then "
+                "local f=%llu local n=#DBH._mods "
+                "DBH._errs = DBH._errs or {} "
+                "for i=1,n do local ok,e=pcall(DBH._mods[i],f) "
+                "if not ok and not DBH._errs[i] then "
+                "DBH._errs[i]=true "
+                "DBH.Log('DBH.OnFrame callback '..i..' error (reported once): '..tostring(e)) "
+                "end end end",
                 static_cast<unsigned long long>(frame));
   if (LoadChunk(L, src, std::strlen(src), "=dbh_tick") == 0) {
     ++g_in_tick;
