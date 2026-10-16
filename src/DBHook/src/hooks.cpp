@@ -52,6 +52,67 @@ std::atomic<unsigned> g_hook_mask{kHookAll};
 // validation (no VirtualQuery) on the hot 144-per-frame path.
 std::atomic<std::uint32_t> g_cached_frame{0};
 
+// --- Main-thread breadcrumb -------------------------------------------------
+// When the frame counter freezes, the main thread is stuck somewhere the guard
+// cannot see: an engine deadlock, a GPU wait, or a mod of ours. A stack walk is
+// not available (WER collects no dump for a hang), so the main thread publishes
+// a one-line description of what it is doing and the watchdog reports the last
+// one. Single writer (the main thread) / single reader (the watchdog): the
+// writer fills the idle slot and then publishes the index, so the slot the
+// reader picked is not the one being written.
+enum : std::uint32_t {
+  kActionNone = 0,
+  kActionFrameDispatch,
+  kActionTaskAdvance,
+  kActionCppCall,
+  kActionVarProbe,
+  kActionSendEvent,
+  kActionRegistrar,
+};
+
+const char* ActionName(std::uint32_t kind) {
+  switch (kind) {
+    case kActionFrameDispatch: return "frame-dispatcher";
+    case kActionTaskAdvance: return "task-advance";
+    case kActionCppCall: return "cpp-call";
+    case kActionVarProbe: return "variable-probe";
+    case kActionSendEvent: return "send-event";
+    case kActionRegistrar: return "script-event-registrar";
+    default: return "none";
+  }
+}
+
+struct MainAction {
+  std::uint32_t frame;
+  std::uint32_t kind;
+  std::uintptr_t svc;
+  char method[32];
+};
+
+MainAction g_main_action[2];
+std::atomic<std::uint32_t> g_main_action_slot{0};
+std::atomic<std::uint64_t> g_main_action_count{0};
+
+void PublishMainAction(std::uint32_t kind, std::uintptr_t svc, const char* method) {
+  const std::uint32_t next = g_main_action_slot.load(std::memory_order_relaxed) ^ 1u;
+  MainAction& a = g_main_action[next];
+  a.frame = g_cached_frame.load(std::memory_order_relaxed);
+  a.kind = kind;
+  a.svc = svc;
+  if (method != nullptr) {
+    std::size_t n = 0;
+    while (n < sizeof(a.method) - 1 && method[n] != '\0') {
+      a.method[n] = method[n];
+      ++n;
+    }
+    a.method[n] = '\0';
+  } else {
+    a.method[0] = '\0';
+  }
+  g_main_action_slot.store(next, std::memory_order_release);
+  g_main_action_count.fetch_add(1, std::memory_order_relaxed);
+}
+
 Event MakeEvent(std::uint32_t type, std::uint64_t frame, std::uint32_t task, void* data) {
   Event ev{};
   ev.type = type;
@@ -228,9 +289,11 @@ void ProbeCppCall(void* L) {
   // methods can be grouped per service; otherwise fall back to the type tag.
   const std::uintptr_t slot0 = base;
   std::uint32_t tt0 = 0;
+  std::uintptr_t svc = 0;
   if (ReadTag(slot0, tt0) && tt0 == kLuaTLightUserData) {
     std::uintptr_t p = 0;
     SafeReadPtr(slot0, p);
+    svc = p;
     char b[32];
     std::snprintf(b, sizeof(b), "svc=0x%llx", static_cast<unsigned long long>(p));
     AppendLiteral(sig, sizeof(sig), used, b);
@@ -265,6 +328,8 @@ void ProbeCppCall(void* L) {
     AppendLiteral(sig, sizeof(sig), used, ")");
   }
   sig[used < sizeof(sig) ? used : sizeof(sig) - 1] = '\0';
+
+  PublishMainAction(kActionCppCall, svc, have_method ? method : nullptr);
 
   bool is_new = false;
   int index = 0;
@@ -400,6 +465,7 @@ void ProbeVarName(void* L) {
   if (ReadTag(base, tt0) && tt0 == kLuaTLightUserData) {
     SafeReadPtr(base, svc);
   }
+  PublishMainAction(kActionVarProbe, svc, method);
 
   // The trailing lightuserdata is the variable's *owner* object (the game object
   // the variable hangs off). It is the argument we must not guess at: passing a
@@ -484,6 +550,7 @@ extern "C" void* DetourFrameDispatcher(void* scheduler) {
   const auto sched = reinterpret_cast<std::uintptr_t>(scheduler);
   const std::uint32_t frame = FrameOf(rt, sched);
   g_cached_frame.store(frame, std::memory_order_relaxed);
+  PublishMainAction(kActionFrameDispatch, 0, nullptr);
 
   // DBH bridge frame source: drives DBH.OnFrame once per frame, independent of
   // script activity (the VM is idle here, before the dispatcher runs tasks).
@@ -502,6 +569,7 @@ extern "C" void* DetourFrameDispatcher(void* scheduler) {
 extern "C" int DetourSendEvent(void* L) {
   const Runtime& rt = GetRuntime();
   const std::uintptr_t sched = ResolveScheduler(rt);
+  PublishMainAction(kActionSendEvent, 0, nullptr);
   Publish(MakeEvent(kEventScriptEvent, FrameOf(rt, sched), 0, L));
   g_script_event_count.fetch_add(1, std::memory_order_relaxed);
 
@@ -534,6 +602,7 @@ extern "C" int DetourCppCall(void* L) {
 extern "C" void dbh_task_advance(std::uint32_t task, void* scheduler) {
   // Runs on the hot path (144x per frame): use the dispatcher's cached frame
   // counter rather than re-reading (and re-validating) the scheduler.
+  PublishMainAction(kActionTaskAdvance, 0, nullptr);
   Publish(MakeEvent(kEventFrameTask, g_cached_frame.load(std::memory_order_relaxed), task,
                     scheduler));
   g_task_count.fetch_add(1, std::memory_order_relaxed);
@@ -541,6 +610,7 @@ extern "C" void dbh_task_advance(std::uint32_t task, void* scheduler) {
 
 extern "C" void dbh_script_system_ready(void) {
   const Runtime& rt = GetRuntime();
+  PublishMainAction(kActionRegistrar, 0, nullptr);
   Publish(MakeEvent(kEventScriptSystemReady, FrameOf(rt, ResolveScheduler(rt)), 0, nullptr));
 }
 
@@ -632,6 +702,27 @@ std::uint64_t HookScriptEventCount() {
   return g_script_event_count.load(std::memory_order_relaxed);
 }
 std::uint64_t HookCppCallCount() { return g_cpp_call_count.load(std::memory_order_relaxed); }
+
+void ReportMainThreadStall(int seconds) {
+  const std::uint32_t slot = g_main_action_slot.load(std::memory_order_acquire);
+  const MainAction& a = g_main_action[slot];
+
+  // Copy the method name out with a bounded loop: the watchdog may race with the
+  // main thread, and `%s` on a torn buffer would run off the end.
+  char method[sizeof(a.method) + 1];
+  std::size_t n = 0;
+  while (n < sizeof(a.method) && a.method[n] != '\0') {
+    method[n] = a.method[n];
+    ++n;
+  }
+  method[n] = '\0';
+
+  LogWarn("frame-watch: frame counter frozen for %ds - main thread stuck. "
+          "last action: %s frame=%u svc=0x%llx method=\"%s\" (breadcrumbs=%llu)",
+          seconds, ActionName(a.kind), a.frame,
+          static_cast<unsigned long long>(a.svc), method,
+          static_cast<unsigned long long>(g_main_action_count.load(std::memory_order_relaxed)));
+}
 
 void LogCppCallCensus(int top_n) {
   CppSig snap[kMaxCppSigs];

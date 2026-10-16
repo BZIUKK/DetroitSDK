@@ -47,4 +47,10 @@ std::uint64_t HookCppCallCount();
 // far (plus the distinct total). Called periodically from the frame watch.
 void LogCppCallCensus(int top_n);
 
+// Called by the frame watch when the frame counter has not moved for a while.
+// Logs the last thing the main thread was doing before it stopped (see the
+// main-thread breadcrumb in hooks.cpp): that distinguishes "a hook or mod of
+// ours is stuck" from "the engine is stuck outside our code".
+void ReportMainThreadStall(int seconds);
+
 }  // namespace dbh

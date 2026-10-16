@@ -30,6 +30,12 @@ DWORD WINAPI WatchProc(LPVOID) {
   bool announced_lua = false;
   int ticks = 0;
 
+  // Stall detection: if the frame counter stops moving the main thread is stuck.
+  // Report what it was last doing, so a hang is diagnosable after the fact.
+  std::uint32_t progress_frame = 0;
+  int stall_ticks = 0;
+  int last_stall_report = 0;
+
   while (WaitForSingleObject(g_stop_event, 1000) == WAIT_TIMEOUT) {
     ++ticks;
     const Runtime& rt = GetRuntime();
@@ -75,6 +81,21 @@ DWORD WINAPI WatchProc(LPVOID) {
       }
     }
 
+    // Stall detection: report the main thread's last action if frames stop.
+    if (have_prev) {
+      if (frame != progress_frame) {
+        progress_frame = frame;
+        stall_ticks = 0;
+        last_stall_report = 0;
+      } else {
+        ++stall_ticks;
+        if (stall_ticks >= 4 && (last_stall_report == 0 || stall_ticks - last_stall_report >= 30)) {
+          ReportMainThreadStall(stall_ticks);
+          last_stall_report = stall_ticks;
+        }
+      }
+    }
+
     if (!have_prev) {
       LogInfo("frame-watch: online. scheduler=0x%llx frame=%u curTask=%u tasks=%llu script=%llu "
               "cpp=%llu mask=0x%x",
@@ -85,6 +106,7 @@ DWORD WINAPI WatchProc(LPVOID) {
       prev_tasks = tasks;
       prev_script = script;
       prev_cpp = cpp;
+      progress_frame = frame;
       have_prev = true;
     } else if (ticks % 10 == 0) {
       const std::uint32_t delta = frame - prev_frame;
