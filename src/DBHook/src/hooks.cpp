@@ -29,13 +29,16 @@ namespace {
 
 using DispatcherFn = void* (*)(void*);
 using SendEventFn = int (*)(void*);
+using CppCallFn = int (*)(void*);
 
 void* g_dispatcher_trampoline = nullptr;
 void* g_send_event_trampoline = nullptr;
+void* g_cpp_call_trampoline = nullptr;
 
 std::atomic<std::uint64_t> g_frame_count{0};
 std::atomic<std::uint64_t> g_task_count{0};
 std::atomic<std::uint64_t> g_script_event_count{0};
+std::atomic<std::uint64_t> g_cpp_call_count{0};
 std::atomic<unsigned> g_hook_mask{kHookAll};
 
 // Last engine frame seen by the dispatcher detour. The per-task detour reads
@@ -112,6 +115,18 @@ extern "C" int DetourSendEvent(void* L) {
   return fn(L);
 }
 
+// Luna `CppCall(service, method, ...)` — the Lua->C++ service bridge. This runs
+// for every script-initiated engine call, so it is the primary "is script
+// traffic flowing, and where" probe. We only count invocations for now;
+// decoding the (service, method) strings needs a verified lua_tolstring and is
+// the next Phase 4 step. Counted *before* the trampoline so an entry is always
+// observed even if the call-through faults.
+extern "C" int DetourCppCall(void* L) {
+  g_cpp_call_count.fetch_add(1, std::memory_order_relaxed);
+  auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
+  return fn(L);
+}
+
 extern "C" void dbh_task_advance(std::uint32_t task, void* scheduler) {
   // Runs on the hot path (144x per frame): use the dispatcher's cached frame
   // counter rather than re-reading (and re-validating) the scheduler.
@@ -150,6 +165,16 @@ bool InstallHooks(const Runtime& rt) {
   } else {
     LogWarn("hooks: no send-event anchor; script events disabled.");
     ok = false;
+  }
+
+  if (rt.cpp_call_handler != 0) {
+    if (!HookInstall("cpp_call", kHookCppCall, reinterpret_cast<void*>(rt.cpp_call_handler),
+                     reinterpret_cast<void*>(&DetourCppCall), &g_cpp_call_trampoline)) {
+      LogError("hooks: cpp-call detour failed: %s", LastHookError());
+      ok = false;
+    }
+  } else {
+    LogWarn("hooks: no cpp-call anchor; cpp-call counter disabled.");
   }
 
 #if defined(__GNUC__)
@@ -192,6 +217,7 @@ void RemoveHooks() {
   HookRemoveAll();
   g_dispatcher_trampoline = nullptr;
   g_send_event_trampoline = nullptr;
+  g_cpp_call_trampoline = nullptr;
   g_task_trampoline = nullptr;
   g_registrar_trampoline = nullptr;
 }
@@ -201,6 +227,7 @@ std::uint64_t HookTaskCount() { return g_task_count.load(std::memory_order_relax
 std::uint64_t HookScriptEventCount() {
   return g_script_event_count.load(std::memory_order_relaxed);
 }
+std::uint64_t HookCppCallCount() { return g_cpp_call_count.load(std::memory_order_relaxed); }
 
 void SetHookMask(unsigned mask) {
   mask &= kHookAll;
@@ -209,11 +236,12 @@ void SetHookMask(unsigned mask) {
   HookSetEnabled(kHookFrameTask, (mask & kHookFrameTask) != 0);
   HookSetEnabled(kHookSendEvent, (mask & kHookSendEvent) != 0);
   HookSetEnabled(kHookRegistrar, (mask & kHookRegistrar) != 0);
+  HookSetEnabled(kHookCppCall, (mask & kHookCppCall) != 0);
   g_hook_mask.store(mask, std::memory_order_relaxed);
-  LogInfo("hooks: mask set to 0x%x (guard=%u dispatcher=%u task=%u send=%u registrar=%u)", mask,
-          (mask & kHookGuard) ? 1u : 0u, (mask & kHookFrameDispatcher) ? 1u : 0u,
+  LogInfo("hooks: mask set to 0x%x (guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u)",
+          mask, (mask & kHookGuard) ? 1u : 0u, (mask & kHookFrameDispatcher) ? 1u : 0u,
           (mask & kHookFrameTask) ? 1u : 0u, (mask & kHookSendEvent) ? 1u : 0u,
-          (mask & kHookRegistrar) ? 1u : 0u);
+          (mask & kHookRegistrar) ? 1u : 0u, (mask & kHookCppCall) ? 1u : 0u);
 }
 
 unsigned HookMask() { return g_hook_mask.load(std::memory_order_relaxed); }

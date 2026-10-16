@@ -47,8 +47,11 @@ struct TargetVersion {
   std::uint32_t scheduler_frame_counter;
 
   // --- Scripting runtime (Luna / Lua 5.1) --------------------------------
-  // Luna VM manager (DAT_142a14978); live `lua_State*` array at +offset.
+  // Luna VM manager (DAT_142a14978). This global holds a *pointer* to the
+  // manager object: `mgr = *(base+rva)`. Live state count is a dword at
+  // +count_offset, the `lua_State*` array at +array_offset (8 bytes/entry).
   Anchor luna_vm_manager;
+  std::uint32_t luna_vm_state_count_offset;
   std::uint32_t luna_vm_state_array_offset;
   // GS_VM_SERVICE object (DAT_142a14110).
   Anchor gs_vm_service;

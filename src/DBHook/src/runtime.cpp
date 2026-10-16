@@ -65,6 +65,30 @@ std::uintptr_t ResolveScheduler(const Runtime& rt) {
   return sched;
 }
 
+std::size_t ReadLuaStates(const Runtime& rt, std::uintptr_t* out, std::size_t max) {
+  if (rt.base == 0 || rt.luna_vm_manager == 0 || rt.tv == nullptr || out == nullptr || max == 0) {
+    return 0;
+  }
+  // DAT_142a14978 holds a pointer to the Luna VM manager object.
+  std::uintptr_t mgr = 0;
+  if (!SafeReadPtr(rt.luna_vm_manager, mgr) || mgr == 0) return 0;
+
+  std::uint32_t count = 0;
+  if (!SafeReadU32(mgr + rt.tv->luna_vm_state_count_offset, count)) return 0;
+  if (count > 64) count = 64;  // sanity cap (engine caps at 49)
+
+  const std::uintptr_t array = mgr + rt.tv->luna_vm_state_array_offset;
+  std::size_t n = 0;
+  for (std::uint32_t i = 0; i < count && n < max; ++i) {
+    std::uintptr_t state = 0;
+    if (SafeReadPtr(array + static_cast<std::uintptr_t>(i) * sizeof(std::uintptr_t), state) &&
+        state != 0) {
+      out[n++] = state;
+    }
+  }
+  return n;
+}
+
 const Runtime& GetRuntime() { return g_runtime; }
 void SetRuntime(const Runtime& rt) { g_runtime = rt; }
 

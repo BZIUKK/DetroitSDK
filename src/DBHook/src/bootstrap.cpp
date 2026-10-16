@@ -83,6 +83,22 @@ void Bootstrap(HMODULE self) {
   LogAnchor("gcp script-event reg.", rt.gcp_script_event_registrar, rt.registrar_by_sig);
   LogAnchor("gcp script-event acc.", rt.gcp_script_event_accessor, false);
   LogAnchor("cppcall handler", rt.cpp_call_handler, rt.cpp_call_by_sig);
+  LogAnchor("luna vm manager", rt.luna_vm_manager, false);
+
+  // Lua VM probe (read-only). Injected at process start the manager usually does
+  // not exist yet; the frame watch reports the first live state(s) instead.
+  {
+    std::uintptr_t states[8];
+    const std::size_t n = ReadLuaStates(rt, states, 8);
+    if (n == 0) {
+      LogInfo("bootstrap: luna vm not created yet (state probe deferred to frame watch).");
+    } else {
+      for (std::size_t i = 0; i < n; ++i) {
+        LogInfo("bootstrap: lua state[%zu] = 0x%llx", i,
+                static_cast<unsigned long long>(states[i]));
+      }
+    }
+  }
 
   // Confirm whether memory validation is pathologically expensive here: it is
   // the single biggest contributor to hook overhead in this title.
@@ -124,10 +140,11 @@ void Bootstrap(HMODULE self) {
 void RequestShutdown() {
   if (g_shutdown.exchange(true)) return;
   StopFrameWatch();
-  LogInfo("DBHook: shutting down (frames=%llu tasks=%llu scriptEvents=%llu faults=%llu).",
+  LogInfo("DBHook: shutting down (frames=%llu tasks=%llu scriptEvents=%llu cppCalls=%llu faults=%llu).",
           static_cast<unsigned long long>(HookFrameCount()),
           static_cast<unsigned long long>(HookTaskCount()),
           static_cast<unsigned long long>(HookScriptEventCount()),
+          static_cast<unsigned long long>(HookCppCallCount()),
           static_cast<unsigned long long>(GuardFaultCount()));
   PluginHostShutdown();
   RemoveHooks();

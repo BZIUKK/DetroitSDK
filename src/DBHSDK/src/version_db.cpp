@@ -47,9 +47,10 @@ constexpr TargetVersion kTargets[] = {
         0x0,     // scheduler_current_task_index  (dword index 0)
         0x1564,  // scheduler_frame_counter       (dword index)
 
-        // luna_vm_manager (data global)
+        // luna_vm_manager (data global): *global is the manager object
         {0x2A14978, nullptr, 0},
-        0x58,  // luna_vm_state_array_offset
+        0x54,  // luna_vm_state_count_offset   (dword; live lua_State count)
+        0x58,  // luna_vm_state_array_offset   (lua_State*[count])
         // gs_vm_service (data global)
         {0x2A14110, nullptr, 0},
         // gcp_script_event (data global)

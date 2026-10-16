@@ -44,6 +44,13 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
 // `scheduler = *(*((base + runtime_context) + field))`; 0 until it exists.
 std::uintptr_t ResolveScheduler(const Runtime& rt);
 
+// Read the live Luna VM `lua_State*` array (manager = *(luna_vm_manager); count
+// at manager+count_offset; pointers at manager+array_offset). Fills up to `max`
+// non-null states into `out` (largest first index wins) and returns how many
+// were written. Returns 0 when the VM is not created yet — safe to poll from a
+// worker thread (read-only).
+std::size_t ReadLuaStates(const Runtime& rt, std::uintptr_t* out, std::size_t max);
+
 const Runtime& GetRuntime();
 void SetRuntime(const Runtime& rt);
 

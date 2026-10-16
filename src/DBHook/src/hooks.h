@@ -10,6 +10,8 @@
 //   * dispatcher task advance -> kEventFrameTask (per FP task slot, 144/frame)
 //   * Luna SendEvent          -> kEventScriptEvent (per script event)
 //   * GCP_SCRIPT_EVENT reg.   -> kEventScriptSystemReady (once)
+//   * Luna CppCall            -> HookCppCallCount() (per Lua->C++ service call;
+//                                counted only for now, no typed event yet)
 //
 // All detours publish through the event bus and fall back to calling the
 // original uninstrumented if their own body faults (see guard.h).
@@ -26,7 +28,8 @@ enum HookBit : unsigned {
   kHookSendEvent = 1u << 2,
   kHookRegistrar = 1u << 3,
   kHookGuard = 1u << 4,
-  kHookAll = 0x1Fu,
+  kHookCppCall = 1u << 5,
+  kHookAll = 0x3Fu,
 };
 
 // Enable exactly the detours (and crash guard) named by `mask` and disable the
@@ -38,5 +41,6 @@ unsigned HookMask();
 std::uint64_t HookFrameCount();
 std::uint64_t HookTaskCount();
 std::uint64_t HookScriptEventCount();
+std::uint64_t HookCppCallCount();
 
 }  // namespace dbh

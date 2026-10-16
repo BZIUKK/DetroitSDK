@@ -67,6 +67,11 @@ extern "C" __declspec(dllexport) unsigned long long DBHook_ScriptEventCount(void
   return dbh::HookScriptEventCount();
 }
 
+// Lua->C++ service-bridge invocations (the primary script-traffic probe).
+extern "C" __declspec(dllexport) unsigned long long DBHook_CppCallCount(void) {
+  return dbh::HookCppCallCount();
+}
+
 extern "C" __declspec(dllexport) unsigned long long DBHook_EventCount(unsigned int type) {
   return dbh::EventsPublishCount(type);
 }

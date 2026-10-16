@@ -1,7 +1,7 @@
 # Detroit: Become Human — SDK / Script Hook — Project Plan
 
-Status: v0.5 (Phases 0–3 done — hook framework live; Phase 4 next)
-Date: 2026-10-15
+Status: v0.6 (Phases 0–3 done — hook framework live; Phase 4 diagnostics underway)
+Date: 2026-10-16
 Target: Detroit: Become Human, **Steam** (single build), x64, offline single-player only
 
 See `docs/phase0-baseline.md` (tooling/version-key baseline),
@@ -179,10 +179,18 @@ Three eventual products, but **built hook-first**:
       event ✅. See `docs/phase3-hooks.md`.
 
 ### Phase 4 — Lua bridge (reuse game's Lua 5.1)
-- Hook the game's Lua registration/init path; retain the `lua_State*`.
-- Expose a `DBH` namespace to Lua: `DBH.Log`, engine accessors, event subscribe, config.
-- Load and run `mods/*.lua` with `pcall` isolation; support hot-reload; single-threaded locking
-  around the game VM.
+- [x] **Diagnostic pass (minimal).** A full first chapter produced
+      `scriptEvents=0`, so the Luna `SendEvent` global is a dead observation
+      point. Added a read-only `CppCall` invocation counter (hook #4) and a live
+      `lua_State*` capture (`ReadLuaStates`), to find where script traffic
+      actually flows and to prove the VM is reachable. See
+      `docs/phase3-hooks.md` §13.
+- [ ] Hook the game's Lua registration/init path; retain the `lua_State*`.
+- [ ] Verify `lua_tolstring` (and the rest of the Lua C API) by address; decode
+      `CppCall(service, method, …)` / `SendEvent` payloads.
+- [ ] Expose a `DBH` namespace to Lua: `DBH.Log`, engine accessors, event subscribe, config.
+- [ ] Load and run `mods/*.lua` with `pcall` isolation; support hot-reload; single-threaded locking
+      around the game VM.
 - **Exit:** sample Lua mod reads a game value and reacts to a game event.
 
 ### Phase 5 — Hardening, tooling, distribution
@@ -223,16 +231,20 @@ Three eventual products, but **built hook-first**:
 
 ## 7. Immediate next actions
 
-_(Phases 0–3 complete and verified live.)_
+_(Phases 0–3 complete and verified live. Phase 4 diagnostics built; one gameplay
+run pending.)_
 
-1. **Phase 4 — Lua bridge.** Capture the live `lua_State*` (hook
-   `FUN_140545380` / read `[DAT_142a14978+0x58]`), decode `SendEvent` payloads
-   (needs a session that reaches gameplay to observe script events), and expose a
-   `DBH` namespace to the game's Lua 5.1.
-2. **Ghidra recon ahead of Phase 4.** Enumerate the `CppCall` handler
-   (`0x140549e90`) and the `FUN_140490a10` (`GAME_ENGINE_SERVICE`) method
-   surface; pin `FUN_140545380` (`VM::CreateState`) as the `lua_State*` capture
-   point. Strengthen the three non-unique signatures (registrar, accessor,
-   `SendEvent`) from disassembly so the scan fallback covers them.
-3. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
+1. **Run the diagnostic session.** Launch with the launcher/proxy and play
+   gameplay; read the `frame-watch` line in `DBHook.log`:
+   - `cpp=` says whether the Lua→C++ bridge (`CppCall`) is the live script path;
+   - `lua state[0] = 0x…` confirms the VM is captured (the Phase 4 handle).
+2. **Interpret, then build minimally.** If `cpp>0`, verify `lua_tolstring` from
+   Ghidra and decode `CppCall(service, method)` before exposing `DBH.*`. If
+   `cpp=0`, pivot to the `GCP_SCRIPT_EVENT` / storyboard drivers.
+3. **Expose the `DBH` namespace** to the game's Lua 5.1: `DBH.Log` + frame-event
+   subscription first, then accessors. Bind the Lua C API by pointer.
+4. **Recon in parallel.** Enumerate the `CppCall` / `GAME_ENGINE_SERVICE`
+   (`FUN_140490a10`) method surface; strengthen the three non-unique signatures
+   (registrar, accessor, `SendEvent`).
+5. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
    relocates (ASLR) — always `module_base + RVA`.

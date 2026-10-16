@@ -24,8 +24,10 @@ DWORD WINAPI WatchProc(LPVOID) {
   std::uint32_t prev_frame = 0;
   std::uint64_t prev_tasks = 0;
   std::uint64_t prev_script = 0;
+  std::uint64_t prev_cpp = 0;
   bool have_prev = false;
   bool announced_script = false;
+  bool announced_lua = false;
   int ticks = 0;
 
   while (WaitForSingleObject(g_stop_event, 1000) == WAIT_TIMEOUT) {
@@ -44,6 +46,7 @@ DWORD WINAPI WatchProc(LPVOID) {
     const std::uint32_t task = ReadCurrentTask(rt, scheduler);
     const std::uint64_t tasks = HookTaskCount();
     const std::uint64_t script = HookScriptEventCount();
+    const std::uint64_t cpp = HookCppCallCount();
     const std::uint64_t faults = GuardFaultCount();
 
     g_last_frame.store(frame);
@@ -58,29 +61,47 @@ DWORD WINAPI WatchProc(LPVOID) {
       announced_script = true;
     }
 
+    // Once the Luna VM exists, log every live lua_State* exactly once. This is
+    // the Phase 4 capture handle (the game's Lua 5.1 states).
+    if (!announced_lua) {
+      std::uintptr_t states[8];
+      const std::size_t n = ReadLuaStates(rt, states, 8);
+      if (n > 0) {
+        for (std::size_t i = 0; i < n; ++i) {
+          LogInfo("frame-watch: lua state[%zu] = 0x%llx", i,
+                  static_cast<unsigned long long>(states[i]));
+        }
+        announced_lua = true;
+      }
+    }
+
     if (!have_prev) {
       LogInfo("frame-watch: online. scheduler=0x%llx frame=%u curTask=%u tasks=%llu script=%llu "
-              "mask=0x%x",
+              "cpp=%llu mask=0x%x",
               static_cast<unsigned long long>(scheduler), frame, task,
               static_cast<unsigned long long>(tasks), static_cast<unsigned long long>(script),
-              HookMask());
+              static_cast<unsigned long long>(cpp), HookMask());
       prev_frame = frame;
       prev_tasks = tasks;
       prev_script = script;
+      prev_cpp = cpp;
       have_prev = true;
     } else if (ticks % 10 == 0) {
       const std::uint32_t delta = frame - prev_frame;
       const std::uint64_t dtasks = tasks - prev_tasks;
       const std::uint64_t dscript = script - prev_script;
+      const std::uint64_t dcpp = cpp - prev_cpp;
       LogInfo("frame-watch: frame=%u (+%u/10s) curTask=%u tasks=%llu (+%llu/10s) "
-              "script=%llu (+%llu/10s) faults=%llu mask=0x%x",
+              "script=%llu (+%llu/10s) cpp=%llu (+%llu/10s) faults=%llu mask=0x%x",
               frame, delta, task, static_cast<unsigned long long>(tasks),
               static_cast<unsigned long long>(dtasks), static_cast<unsigned long long>(script),
-              static_cast<unsigned long long>(dscript), static_cast<unsigned long long>(faults),
+              static_cast<unsigned long long>(dscript), static_cast<unsigned long long>(cpp),
+              static_cast<unsigned long long>(dcpp), static_cast<unsigned long long>(faults),
               HookMask());
       prev_frame = frame;
       prev_tasks = tasks;
       prev_script = script;
+      prev_cpp = cpp;
     }
   }
 

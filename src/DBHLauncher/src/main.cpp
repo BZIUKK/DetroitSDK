@@ -320,7 +320,7 @@ void PrintUsage() {
   Log("  DBHLauncher --launch <game>    start the game suspended, inject, resume");
   Log("  DBHLauncher --dll <path>       DBHook.dll to inject (default: next to this exe)");
   Log("  DBHLauncher --shutdown <pid>   ask DBHook in <pid> to stop cleanly");
-  Log("  DBHLauncher --pid <n> --hookmask <m>   set detour mask (0x1F=all, 0=none)");
+  Log("  DBHLauncher --pid <n> --hookmask <m>   set detour mask (0x3F=all, 0=none)");
   Log("  DBHLauncher --list             list matching processes");
 }
 

@@ -97,6 +97,7 @@ image). The four `.data` globals are RVA-only by nature (no code signature).
 | 1 | task advance `INC dword ptr [RDI]` | `0x5C41AF` | mid-function | `kEventFrameTask` (144×/frame) |
 | 2 | Luna `SendEvent` `FUN_140549c30` | `0x549C30` | function entry | `kEventScriptEvent` |
 | 3 | `GCP_SCRIPT_EVENT` registrar `FUN_14045e8a0` | `0x45E8A0` | function entry | `kEventScriptSystemReady` |
+| 4 | Luna `CppCall` `0x140549e90` | `0x549E90` | function entry (bare pointer target) | counted only (`HookCppCallCount`) |
 
 Facts that shaped the design (from `docs/script-model.md` §3.4):
 
@@ -239,10 +240,10 @@ type DBHook.log                 # look for "DBHook: online." and "plugin: sample
 
 `DBHook.dll` exports a diagnostics surface for tooling: `DBHook_HookCount`,
 `DBHook_FrameEventCount`, `DBHook_TaskEventCount`, `DBHook_ScriptEventCount`,
-`DBHook_EventCount(type)`, `DBHook_SubscriberCount`, `DBHook_GuardFaultCount`,
-`DBHook_PluginCount`, `DBHook_GetFrameCounter`, `DBHook_TargetLabel`,
-`DBHook_SdkVersion`, `DBHook_RequestShutdown`, `DBHook_SetHookMask(mask)`,
-`DBHook_HookMask`.
+`DBHook_CppCallCount`, `DBHook_EventCount(type)`, `DBHook_SubscriberCount`,
+`DBHook_GuardFaultCount`, `DBHook_PluginCount`, `DBHook_GetFrameCounter`,
+`DBHook_TargetLabel`, `DBHook_SdkVersion`, `DBHook_RequestShutdown`,
+`DBHook_SetHookMask(mask)`, `DBHook_HookMask`.
 
 ---
 
@@ -281,9 +282,13 @@ Findings:
   ran stably for both sessions.
 - **Zero guard faults.** `--shutdown` removed the hooks and closed the log
   cleanly; the game process was then closed normally.
-- No Luna `SendEvent` fired (title/menu state), and the `GCP_SCRIPT_EVENT`
-  registrar had already run before injection even at frame 0. Those two events
-  are wired but need gameplay (or an earlier capture point) to be observed.
+- No Luna `SendEvent` fired. **Correction (2026-10-16):** the session below was
+  not title/menu — it was the **entire first chapter played through**. `SendEvent`
+  therefore never fires in normal play: the registered global is effectively
+  unused by the game's scripts, so it is a dead observation point (the anchor is
+  still correct; see §13). The `GCP_SCRIPT_EVENT` registrar had already run
+  before injection even at frame 0, so that one-shot needs an earlier capture
+  point.
 - The engine's runtime scheduler appeared to tick only ~1 Hz. That was **not**
   window throttling: it was the hot-path memory-validation overhead described in
   §11 (once fixed, the same title/menu runs at ~60 fps).
@@ -324,22 +329,29 @@ Fix:
 - The per-task detour reads a **cached frame counter** published by the
   dispatcher detour instead of re-reading (and re-validating) the scheduler.
 
-Verification (all four hooks enabled, `mask=0x1f`, menus + cutscene): a ~12
-minute session held **~59 fps throughout** (`+591/10s`), `tasks` steady at
-`144/frame`, `faults=0` — no measurable cost versus un-hooked.
+Verification (all four hooks enabled, `mask=0x1f`): a ~12 minute session — **the
+entire first chapter, played live** — held **~59 fps throughout** (`+591/10s`),
+`tasks` steady at `144/frame`, `faults=0` — no measurable cost versus un-hooked.
+That same run is the strongest evidence that `SendEvent` never fires: a full
+chapter of gameplay produced `scriptEvents=0`.
 
 Tooling added for this investigation: `DBHook_SetHookMask(mask)` /
 `DBHook_HookMask` exports, `DBHLauncher --pid <n> --hookmask <m>`, and `mask=` /
 `faults=` tags on the `frame-watch` heartbeat. Bits: `1` dispatcher, `2` task,
-`4` send, `8` registrar, `16` guard.
+`4` send, `8` registrar, `16` guard, `32` cpp-call.
 
 ---
 
 ## 12. Limitations & hand-off to Phase 4
 
-- **Script-event / registrar events not yet observed live.** `kEventScriptEvent`
-  carries the `lua_State*`; extracting the event name/arguments, and catching the
-  one-shot registrar, are Phase 4 work (or a session that reaches gameplay).
+- **`SendEvent` never fires in normal play.** A full first chapter produced
+  `scriptEvents=0`, so the registered global is a dead observation point. The
+  real script traffic must be found on another path (`CppCall`, the
+  `GCP_SCRIPT_EVENT` machinery, or a storyboard/sequence driver) — §13 adds the
+  probe. The one-shot registrar is not caught because it runs before injection.
+- **Script-event payloads are still opaque.** `kEventScriptEvent` carries the
+  `lua_State*`; extracting names/arguments needs a verified `lua_tolstring`
+  (Phase 4).
 - **Three signatures are not unique** (registrar, accessor, `SendEvent`); their
   signature fallback is refused by design. If a future build drifts, strengthen
   these signatures from disassembly (or add a bounded window scan around the
@@ -354,3 +366,64 @@ Tooling added for this investigation: `DBHook_SetHookMask(mask)` /
   so this is safe today; revisit before caching transient pointers.
 - **`frame_watch`** remains as a redundant 1 Hz liveness sampler; the dispatcher
   detour is now the authoritative per-frame signal.
+
+---
+
+## 13. Diagnostic pass — where script traffic actually flows (2026-10-16)
+
+The full-chapter acceptance run settled the open question from Phase 3: the Luna
+`SendEvent` global is **never called during gameplay**. The anchor is correct
+(registration-site evidence in `docs/script-model.md` §3.4), but it is a dead
+observation point, so the next step is to find where the game's script→engine
+traffic really goes.
+
+Decision (plan §7): **stay minimal and take the lay of the land** before building
+the `DBH` namespace. This pass adds two read-only probes; it does not yet touch
+the Lua C API.
+
+### 13.1 `CppCall` invocation counter (hook #4)
+
+`CppCall` (`0x140549e90`) is the Lua→C++ service bridge: the game's controllers
+call engine services through it. It is registered exactly like `SendEvent`
+(`lua_pushcclosure(...); lua_setfield(..., "CppCall")`), but its entry is a *bare
+pointer target* — Ghidra reports it as **not in a procedure** and its first bytes
+are a register shuffle (`mov rdx, rcx; mov rcx, [global]`), i.e. a
+context-injecting thunk. The only inbound reference is the registration
+(`0x140544f7f`), so it is reached solely via Lua's indirect call (RSP % 16 == 8
+at entry) — the same condition as `SendEvent` — so it takes the same plain
+**function-entry C detour**. The detour counts invocations and forwards to the
+trampoline; it does **not** decode arguments yet (that needs a verified
+`lua_tolstring`; Phase 4).
+
+Hook bit: `kHookCppCall = 1u << 5` (`mask=0x20`). Surfaced as `cpp=` in the
+`frame-watch` heartbeat and via the `DBHook_CppCallCount` export.
+
+### 13.2 Lua VM capture (read-only)
+
+The `luna_vm_manager` global (`0x2A14978`) holds a **pointer** to the manager
+object — confirmed from `VM::CreateState` (`FUN_140545380`): `rdi = [0x142a14978]`,
+`cmp [rdi+0x54], 0x32`, `inc [rdi+0x54]`, `mov [rdi+rbx*8+0x58], rsi`:
+
+```
+manager = *(base + 0x2A14978)
+count   = *(uint32_t*)(manager + 0x54)           // luna_vm_state_count_offset
+states  = *(uintptr_t*)(manager + 0x58 + i*8)    // luna_vm_state_array_offset
+```
+
+`ReadLuaStates()` samples this from the `frame-watch` worker thread (read-only) and
+logs each `lua_State*` once the VM exists; bootstrap probes it too. These are the
+handles the Phase 4 bridge will bind the Lua C API to. Both offsets are now
+version-DB fields (`luna_vm_state_count_offset`, `luna_vm_state_array_offset`), so
+no magic offsets live in code.
+
+### 13.3 Reading the result
+
+In `build/bin/DBHook.run-*.log`, the `frame-watch` heartbeat now carries `cpp=`:
+
+- `cpp=0` across a full gameplay session → `CppCall` is not the script path
+  either; the traffic must be in the `GCP_SCRIPT_EVENT` / storyboard drivers.
+- `cpp>0` (expected) → the bridge is live; Phase 4 continues by decoding the
+  `(service, method)` strings from the `lua_State` (needs `lua_tolstring`).
+
+The `frame-watch: lua state[0] = 0x…` line confirms the VM is reachable and gives
+the capture handle regardless of the `cpp` result.
