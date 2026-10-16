@@ -585,8 +585,8 @@ This is the scripting surface `DBH.*` should mirror.
 
 ## 14. The DBH Lua bridge (Phase 4)
 
-The `CppCall` surface (�13.6) showed where scripts talk *to* the engine; �14 is
-the reverse direction � a `DBH` namespace the engine's Lua can call.
+The `CppCall` surface (§13.6) showed where scripts talk *to* the engine; §14 is
+the reverse direction — a `DBH` namespace the engine's Lua can call.
 
 ### 14.1 Injection point
 
@@ -595,12 +595,12 @@ The VM is only safe to touch from the Lua thread, so the bridge is driven from t
 the `lua_State` is live, `L->base`/`L->top` are consistent, and the stack can be
 pushed and restored without disturbing the caller.
 
-* **First call** � bootstrap. A Lua chunk (below) is compiled with
+* **First call** — bootstrap. A Lua chunk (below) is compiled with
   `lua_load` (through our own reader) and run with `lua_pcall`; it receives the
   `DBH.Log` C function
   as its vararg. Then every `<dll_dir>\mods\*.lua` is loaded and run, each
   isolated in its own `lua_pcall`.
-* **Later calls** � `DBH._tick`. When the frame counter (`HookFrameCount`)
+* **Later calls** — `DBH._tick`. When the frame counter (`HookFrameCount`)
   advances, a one-line chunk `if DBH and DBH._tick then DBH._tick(<frame>) end` is
   compiled and run, invoking the callback registered via `DBH.OnFrame(fn)`.
 
@@ -610,7 +610,7 @@ the game's own `CppCall` never sees our pushes.
 ### 14.2 Why a Lua chunk instead of raw API calls
 
 Only four Lua C functions were needed, and all four were already identified in
-�9/�13:
+§9/§13:
 
 | function | RVA |
 |---|---|
@@ -623,7 +623,7 @@ Defining the namespace in a Lua chunk (rather than hand-rolling `lua_newtable` /
 `lua_setfield` / `lua_setglobal`) drops the need to anchor those functions and
 keeps policy in Lua, where it is easier to extend. The four functions share
 near-identical prologues, so their AOB patterns extend past the register-save
-block; all four verify uniquely (�10).
+block; all four verify uniquely (§10).
 
 **Correction (found live at the first run).** `0x6B4750` is
 **`lua_load(L, reader, data, chunkname)`**, *not* `luaL_loadbuffer`. The game
@@ -653,7 +653,7 @@ so it depends on the `CppCall` hook being enabled (mask bit `1<<5`).
 ### 14.4 Mods
 
 `<dll_dir>\mods\*.lua` are scanned once at bootstrap and run. A load or run error
-is caught by the `lua_pcall` and logged � it never reaches the game. The sample
+is caught by the `lua_pcall` and logged — it never reaches the game. The sample
 `mods/hello.lua` logs at load and then a heartbeat every 300 frames.
 
 ### 14.5 Provenance / exports
@@ -663,3 +663,32 @@ is caught by the `lua_pcall` and logged � it never reaches the game. The sampl
 * New export `DBHook_LuaBridgeReady()` -> 1 once `DBH` is injected.
 * Lua ABI constants factored into `src/DBHook/src/lua_abi.h` (shared with the
   `CppCall` probe).
+
+### 14.6 Live verification (2026-10-16)
+
+One launch, ~5.5 min of play (`20:16:30`–`20:21:58`): 19,055 frames (~59 fps),
+`cpp` 784,108, `scriptEvents` 0, **`faults=0`**.
+
+```
+lua_bridge: DBH namespace injected (lua_State=0x84da0020)
+lua_bridge: mod 'hello.lua' loaded (565 bytes)
+lua_bridge: scanned mods folder: 1 file(s).
+[lua] hello from the mod sandbox (DBH 0.4.0)
+[lua] heartbeat: frame=1194 ticks=300
+...
+[lua] heartbeat: frame=19055 ticks=13800
+```
+
+That is the Phase 4 loop end to end: the C++ hook injected a `DBH` table into the
+game's Lua 5.1 VM, the loader ran a mod from `mods/`, the mod logged through C++,
+and the per-frame event drove a Lua callback (13,800 dispatches). No bridge error
+of any kind was logged.
+
+Two notes for the next slice:
+
+* **Ticks < frames (~72%).** The tick rides `CppCall`, so spans with no script
+  calls (loading, some cutscenes — note the flat `cpp=407391` stretch around
+  `20:19:2x`) dispatch nothing. A dedicated frame source will remove this
+  dependency.
+* **Load-once mods.** `mods/*.lua` run once at bootstrap; hot-reload is not yet
+  wired.
