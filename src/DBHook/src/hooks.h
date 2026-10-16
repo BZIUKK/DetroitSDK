@@ -43,4 +43,8 @@ std::uint64_t HookTaskCount();
 std::uint64_t HookScriptEventCount();
 std::uint64_t HookCppCallCount();
 
+// Log the `top_n` most frequent distinct `CppCall` argument signatures seen so
+// far (plus the distinct total). Called periodically from the frame watch.
+void LogCppCallCensus(int top_n);
+
 }  // namespace dbh

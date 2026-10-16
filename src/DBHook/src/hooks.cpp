@@ -1,7 +1,11 @@
 #include "hooks.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
 
 #include "event_bus.h"
 #include "guard.h"
@@ -67,6 +71,136 @@ std::uint32_t FrameOf(const Runtime& rt, std::uintptr_t scheduler) {
   return ReadFrameCounter(rt, scheduler);
 }
 
+// --- CppCall argument capture ------------------------------------------------
+//
+// The engine's embedded Lua 5.1 has a stable ABI: `lua_State.top` is at +0x10 and
+// `.base` at +0x18; a TValue is 16 bytes with its type tag at +8; a TString
+// stores its length at +0x10 and its bytes at +0x18. (Confirmed from the LUA
+// 5.1 `lua_tolstring` at RVA 0x6B2FE0, whose string fast-path returns
+// `TString+0x18` and reads length from `TString+0x10`.)
+//
+// CppCall's arguments are the Lua stack slots 1..(top-base)/16. We read them
+// directly — no call back into game Lua — and sample 1 call in 16 so the hot
+// path stays cheap. Distinct argument signatures are collected (bounded) and
+// logged once; the frame watch periodically prints the most frequent.
+
+constexpr std::uintptr_t kLuaStateTopOffset = 0x10;
+constexpr std::uintptr_t kLuaStateBaseOffset = 0x18;
+constexpr std::uintptr_t kLuaTValueSize = 16;
+constexpr std::uintptr_t kLuaTValueTypeOffset = 8;
+constexpr std::uintptr_t kLuaTStringLenOffset = 0x10;
+constexpr std::uintptr_t kLuaTStringDataOffset = 0x18;
+constexpr std::uint32_t kLuaTString = 4u;
+
+constexpr int kMaxCppArgs = 6;
+constexpr int kMaxCppSigs = 400;
+constexpr unsigned kCppSampleMask = 0x0Fu;  // capture 1 call in 16
+
+struct CppSig {
+  char text[192];
+  std::uint64_t count;
+};
+CppSig g_cpp_sigs[kMaxCppSigs];
+int g_cpp_sig_count = 0;
+std::uint64_t g_cpp_sig_overflow = 0;
+
+std::mutex& CppSigMutex() {
+  static std::mutex m;
+  return m;
+}
+
+void AppendLiteral(char* out, std::size_t cap, std::size_t& used, const char* s) {
+  for (; *s != '\0' && used + 1 < cap; ++s) {
+    const unsigned char c = static_cast<unsigned char>(*s);
+    out[used++] = (c >= 0x20 && c < 0x7f) ? static_cast<char>(c) : '.';
+  }
+}
+
+void AppendData(char* out, std::size_t cap, std::size_t& used, const char* s, std::size_t n) {
+  for (std::size_t i = 0; i < n && used + 1 < cap; ++i) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    out[used++] = (c >= 0x20 && c < 0x7f) ? static_cast<char>(c) : '.';
+  }
+}
+
+// Describe one Lua stack slot whose TValue lives at `tv`.
+void DescribeArg(std::uintptr_t tv, char* out, std::size_t cap, std::size_t& used) {
+  std::uint32_t tt = 0;
+  if (!SafeReadU32(tv + kLuaTValueTypeOffset, tt)) {
+    AppendLiteral(out, cap, used, "<unreadable>");
+    return;
+  }
+  if (tt == kLuaTString) {
+    std::uintptr_t ts = 0;
+    if (SafeReadPtr(tv, ts) && ts != 0) {
+      std::uintptr_t len = 0;
+      SafeReadPtr(ts + kLuaTStringLenOffset, len);
+      const std::size_t n = len > 40 ? 40 : static_cast<std::size_t>(len);
+      AppendLiteral(out, cap, used, "\"");
+      const void* data = reinterpret_cast<const void*>(ts + kLuaTStringDataOffset);
+      if (IsReadable(data, n)) {
+        AppendData(out, cap, used, static_cast<const char*>(data), n);
+      }
+      AppendLiteral(out, cap, used, "\"");
+      return;
+    }
+    AppendLiteral(out, cap, used, "\"\"");
+    return;
+  }
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "<t%u>", tt);
+  AppendLiteral(out, cap, used, buf);
+}
+
+void ProbeCppCall(void* L) {
+  if (L == nullptr) return;
+  const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  std::uintptr_t base = 0;
+  if (!SafeReadPtr(state + kLuaStateTopOffset, top)) return;
+  if (!SafeReadPtr(state + kLuaStateBaseOffset, base)) return;
+  if (top <= base) return;
+
+  int n = static_cast<int>((top - base) / kLuaTValueSize);
+  if (n <= 0) return;
+  if (n > kMaxCppArgs) n = kMaxCppArgs;
+
+  char sig[192];
+  std::size_t used = 0;
+  for (int i = 0; i < n; ++i) {
+    if (i != 0) AppendLiteral(sig, sizeof(sig), used, " | ");
+    DescribeArg(base + static_cast<std::uintptr_t>(i) * kLuaTValueSize, sig, sizeof(sig), used);
+  }
+  sig[used < sizeof(sig) ? used : sizeof(sig) - 1] = '\0';
+
+  bool is_new = false;
+  int index = 0;
+  {
+    std::lock_guard<std::mutex> lock(CppSigMutex());
+    int found = -1;
+    for (int i = 0; i < g_cpp_sig_count; ++i) {
+      if (std::strcmp(g_cpp_sigs[i].text, sig) == 0) {
+        found = i;
+        break;
+      }
+    }
+    if (found >= 0) {
+      ++g_cpp_sigs[found].count;
+    } else if (g_cpp_sig_count < kMaxCppSigs) {
+      index = g_cpp_sig_count;
+      std::snprintf(g_cpp_sigs[index].text, sizeof(g_cpp_sigs[index].text), "%s", sig);
+      g_cpp_sigs[index].count = 1;
+      ++g_cpp_sig_count;
+      is_new = true;
+    } else {
+      ++g_cpp_sig_overflow;
+    }
+  }
+  if (is_new) {
+    LogInfo("cppcall[%d]: %s", index + 1, sig);
+  }
+}
+
 }  // namespace
 
 extern "C" {
@@ -117,12 +251,15 @@ extern "C" int DetourSendEvent(void* L) {
 
 // Luna `CppCall(service, method, ...)` — the Lua->C++ service bridge. This runs
 // for every script-initiated engine call, so it is the primary "is script
-// traffic flowing, and where" probe. We only count invocations for now;
-// decoding the (service, method) strings needs a verified lua_tolstring and is
-// the next Phase 4 step. Counted *before* the trampoline so an entry is always
-// observed even if the call-through faults.
+// traffic flowing, and where" probe. We count every invocation and sample the
+// stack arguments (1 in 16) to build a census of what the scripts ask of the
+// engine. Counted *before* the trampoline so an entry is always observed even
+// if the call-through faults.
 extern "C" int DetourCppCall(void* L) {
-  g_cpp_call_count.fetch_add(1, std::memory_order_relaxed);
+  const std::uint64_t n = g_cpp_call_count.fetch_add(1, std::memory_order_relaxed);
+  if ((n & kCppSampleMask) == 0) {
+    ProbeCppCall(L);
+  }
   auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
   return fn(L);
 }
@@ -228,6 +365,26 @@ std::uint64_t HookScriptEventCount() {
   return g_script_event_count.load(std::memory_order_relaxed);
 }
 std::uint64_t HookCppCallCount() { return g_cpp_call_count.load(std::memory_order_relaxed); }
+
+void LogCppCallCensus(int top_n) {
+  CppSig snap[kMaxCppSigs];
+  int count = 0;
+  std::uint64_t overflow = 0;
+  {
+    std::lock_guard<std::mutex> lock(CppSigMutex());
+    count = g_cpp_sig_count;
+    overflow = g_cpp_sig_overflow;
+    for (int i = 0; i < count; ++i) {
+      snap[i] = g_cpp_sigs[i];
+    }
+  }
+  LogInfo("cppcall census: %d distinct sigs, %llu overflow", count, overflow);
+  std::sort(snap, snap + count,
+            [](const CppSig& a, const CppSig& b) { return a.count > b.count; });
+  for (int i = 0; i < count && i < top_n; ++i) {
+    LogInfo("  cppcall top[%d]: %llu x %s", i + 1, snap[i].count, snap[i].text);
+  }
+}
 
 void SetHookMask(unsigned mask) {
   mask &= kHookAll;

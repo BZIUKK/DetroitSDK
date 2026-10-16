@@ -231,20 +231,21 @@ Three eventual products, but **built hook-first**:
 
 ## 7. Immediate next actions
 
-_(Phases 0–3 complete and verified live. Phase 4 diagnostics built; one gameplay
-run pending.)_
+_(Phases 0–3 complete and verified live. Phase 4 `CppCall` decode built; one
+gameplay run pending to read the census.)_
 
-1. **Run the diagnostic session.** Launch with the launcher/proxy and play
-   gameplay; read the `frame-watch` line in `DBHook.log`:
-   - `cpp=` says whether the Lua→C++ bridge (`CppCall`) is the live script path;
-   - `lua state[0] = 0x…` confirms the VM is captured (the Phase 4 handle).
-2. **Interpret, then build minimally.** If `cpp>0`, verify `lua_tolstring` from
-   Ghidra and decode `CppCall(service, method)` before exposing `DBH.*`. If
-   `cpp=0`, pivot to the `GCP_SCRIPT_EVENT` / storyboard drivers.
-3. **Expose the `DBH` namespace** to the game's Lua 5.1: `DBH.Log` + frame-event
-   subscription first, then accessors. Bind the Lua C API by pointer.
-4. **Recon in parallel.** Enumerate the `CppCall` / `GAME_ENGINE_SERVICE`
+1. **Run the census session.** Launch via the proxy and play gameplay; read the
+   `cppcall[n]: …` lines and the periodic `cppcall census:` block in
+   `DBHook.log`:
+   - the argument signatures reveal what the scripts actually ask of the engine
+     (`CppCall(service, method, …)`), and which `lua_State` is primary;
+   - `cpp=` confirms volume; `faults=0` and a steady frame rate confirm the
+     1-in-16 sampler adds no overhead.
+2. **Interpret the census, then expose `DBH.*`.** Use the observed
+   service/method surface to shape the `DBH` namespace; the `DBH.Log` +
+   frame-event subscription is still the first slice.
+3. **Recon in parallel.** Enumerate the `CppCall` / `GAME_ENGINE_SERVICE`
    (`FUN_140490a10`) method surface; strengthen the three non-unique signatures
    (registrar, accessor, `SendEvent`).
-5. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
+4. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
    relocates (ASLR) — always `module_base + RVA`.

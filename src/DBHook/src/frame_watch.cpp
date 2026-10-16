@@ -103,6 +103,12 @@ DWORD WINAPI WatchProc(LPVOID) {
       prev_script = script;
       prev_cpp = cpp;
     }
+
+    // Every 30s, dump the most frequent distinct CppCall argument signatures so
+    // the census is visible without waiting for shutdown.
+    if (ticks % 30 == 0) {
+      LogCppCallCensus(12);
+    }
   }
 
   LogInfo("frame-watch: stopped cleanly.");

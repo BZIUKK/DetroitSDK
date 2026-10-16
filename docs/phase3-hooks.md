@@ -438,3 +438,35 @@ Conclusions:
 - **Two `lua_State`s** exist and are captured; the bridge argument `L` will tell
   us which one is primary.
 - **No measurable overhead** — gameplay held ~59 fps with the counter enabled.
+
+### 13.4 `CppCall` argument decode (2026-10-16)
+
+With `CppCall` confirmed as the live path, the detour now decodes the Lua
+arguments it receives and builds a census of the distinct call signatures.
+
+The embedded Lua is stock Lua 5.1, whose ABI is stable, so no extra reverse work
+was needed beyond one function:
+
+- `lua_tolstring` — RVA `0x6B2FE0` (verified shape: `index2adr`, then
+  `tt==LUA_TSTRING` fast path). Its fast path returns **`TString+0x18`** and
+  reads the length from **`TString+0x10`** — which pins the layouts we read.
+- `lua_State.top` @ `+0x10`, `.base` @ `+0x18` (verified from the `CppCall`
+  dispatcher body at `0x54A030`, which computes `(top-base)/16` as the arg
+  count).
+- `TValue` = 16 bytes, type tag at `+8`; `LUA_TSTRING = 4`.
+
+`ProbeCppCall` therefore reads the stack slots `1..(top-base)/16` **directly**
+(no call back into game Lua; every read goes through the guarded `SafeRead*`
+helpers) and renders each slot as a string or a `<tN>` type tag. It samples
+**1 call in 16** to stay off the hot path, collects up to 400 distinct
+signatures, logs each one once as `cppcall[n]: …`, and the frame watch prints
+the 12 most frequent every 30 s (`cppcall census:`).
+
+Key addresses (RVA, version-keyed or Lua-ABI constants):
+
+| Item | Location | Note |
+|---|---|---|
+| `CppCall` thin entry | `0x549E90` | registered Lua C function |
+| `CppCall` real body | `0x54A030` | `(manager, L)`, dispatcher |
+| `lua_tolstring` | `0x6B2FE0` | string args; used to pin layout |
+| Lua ABI constants | — | `top=+0x10 base=+0x18 TValue=16 tt=+8 TString.len=+0x10 TString.data=+0x18` |
