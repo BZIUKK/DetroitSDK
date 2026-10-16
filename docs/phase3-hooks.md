@@ -1006,3 +1006,93 @@ Before it died, the probe established two more things:
   **nil for every name**, including `iControllerType` and `bStress`, which the census
   shows being *set* on that container. So the plain `GetVariableInt` on that service
   is not the reading door either; the owner recorded by the probe is the next clue.
+
+## 19. A hang during play, and the breadcrumb that will localise the next one (2026-10-16 23:06)
+
+### 19.1 Observation
+
+A 4-minute session played normally and then, in the middle of gameplay, the frame
+counter stopped dead:
+
+```
+23:06:08  frame=14589 (+591/10s) curTask=21 tasks=2100837 (+85104/10s) cpp=237959
+23:06:18  frame=14881 (+292/10s) curTask=19 tasks=2142883 (+42046/10s) cpp=243862
+23:06:28  frame=14881 (+0/10s)   curTask=19 tasks=2142883 (+0/10s)     cpp=243862
+23:06:38  frame=14881 (+0/10s)   ... (+0/10s)
+23:06:48  frame=14881 (+0/10s)   ... (+0/10s)      <- end of log
+```
+
+`tasks` and `cpp` froze with the frame counter, i.e. the **main thread** stopped
+advancing while the watchdog thread (a DBHook thread) kept logging for another 30 s.
+Windows then classified it as a **hang, not a crash**:
+
+```
+Application Hang   event 1002   23:06:53
+WER  AppHang_DetroitBecomeHum_e9d3d67c...  (EventType=AppHangB1, Hang Signature "feed")
+```
+
+No `DBHook.crash.log` entry, no application-error event, `faults=0`, and
+`mods\.dbh_state` reads `ok` - so the loader and all mods had completed normally,
+and this was not our usual fault mode (an access violation, which the guard turns
+into a crash log).
+
+### 19.2 Why it is not attributable from the report
+
+WER collects **no dump for a hang**, so there is no stack, no faulting module, and
+the "feed" signature is a placeholder. The three plausible causes - the game's own
+engine, the GPU driver (this host runs AMD: `amdvlk64.dll`/`d3d12.dll` are loaded),
+or our hooks - all produce exactly this signature.
+
+Our one structural exposure: `LuaBridgeOnFrame` is dispatched **inside**
+`DetourFrameDispatcher`, *before* the original dispatcher runs (S14.7). Mods making
+engine calls from that callback - `gamestate.lua` does, every 300 frames - are
+therefore calling into the engine from inside its own frame dispatch. That has held
+for tens of thousands of frames across four sessions, but it is a reentrancy window
+that a rare timing could close badly. It is unproven, so it is not being changed
+blind.
+
+### 19.3 What was added instead: a main-thread breadcrumb
+
+The watchdog cannot walk the stack, so the main thread now publishes a one-line
+description of what it is doing, and the watchdog reports the last one once frames
+stop moving:
+
+| field | meaning |
+|---|---|
+| `frame` | engine frame at the time |
+| `kind` | `frame-dispatcher`, `task-advance`, `cpp-call`, `variable-probe`, `send-event`, `script-event-registrar` |
+| `svc`, `method` | the service and method, for the sampled `CppCall`/variable probes |
+
+Published by the hooks themselves: a couple of relaxed stores on the frame and
+task paths (144/frame), and the method-name copy only on the sampled paths.
+Single writer / single reader - the writer fills the idle slot and then publishes
+the index, so the reader never reads a slot being written; the watchdog copies the
+name with a bounded loop, since a torn `%s` would run off the end.
+
+After 4 s without frame progress the watchdog logs:
+
+```
+frame-watch: frame counter frozen for 4s - main thread stuck. last action:
+             cpp-call frame=14881 svc=0x83460760 method="GetVariableBool" (breadcrumbs=183421)
+```
+
+That sentence is the diagnosis. `cpp-call` or `variable-probe` means the main thread
+stopped inside our hook or a mod; `frame-dispatcher` alone - with no later
+breadcrumb - means it stopped in the engine's own dispatch, after our callback
+returned, which points the finger elsewhere. Repeats every 30 s while stuck.
+
+### 19.4 Probe results from that session
+
+The reduced, owner-less probe (`deepapi.lua`) ran to completion (634 `QDT` keys,
+`probe end`), and closed out the variable question for this route:
+
+```
+GES.HasGlobalVariable(<name>)     -> false   (all 25 names)
+GES.GetGlobalVariableInt(<name>)  -> nil     (all 25 names)
+GV.GetVariableInt(<name>)         -> nil     (all 25 names)
+G3D.GetFrameRateLimit()           -> 1       G3D.GetVSync() -> true
+```
+
+So neither `GAME_ENGINE_SERVICE`'s global-variable accessors nor
+`GS_GLOBAL_VARIABLES:GetVariableInt` expose the names the census sees being written;
+the owning-object route (S17.4 / S18.2) is the remaining lead.

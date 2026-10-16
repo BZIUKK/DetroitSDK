@@ -246,19 +246,23 @@ surface is documented in §15/§16 and `docs/lua-api-surface.md`.)_
    single-threaded. Boot-crash quarantine and the `mods\disabled` kill switches are
    already in (S18.3).
 2. **Close out variable access.** `GS_GLOBAL_VARIABLES:GetVariableInt(name)` and
-   `LibGameManager`'s variable methods are both dead ends (nil / constants - S17.1,
-   S18.4). The probe now records the owner object for every variable call
-   (`owner=0x...`), so the next run identifies the real owners from the map and the
-   read path can be attempted with a genuine object. If that lands,
-   `DBH.GetVariable(name)` is a five-line wrapper over `CppCall`.
+   `GAME_ENGINE_SERVICE`'s `HasGlobalVariable`/`GetGlobalVariableInt` are all dead
+   ends (nil / false for every known name - S18.4, S19.4), as are GameManager's
+   variable methods (constants - S17.1). The probe now records the owner object for
+   every variable call (`owner=0x...`), so the next run identifies the real owners
+   from the map and the read path can be attempted with a genuine object. If that
+   lands, `DBH.GetVariable(name)` is a five-line wrapper over `CppCall`.
    _(Do not guess an argument for a `lud` slot again - S18.2.)_
-3. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
+3. **Chase the hang only if it recurs.** The main-thread breadcrumb (S19.3) will
+   name the last action before the freeze; act on that rather than on the current
+   guess about the frame-dispatch reentrancy window (S19.2).
+4. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
    `DBH.Class(name)`, `DBH.Log`/`DBH.OnFrame`, `DBH.Settings` (the 19 ownerless
    `GS_3D_ENGINE` getters already read real values), and a live-state helper.
-4. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
+5. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
    RVAs in the version DB so the Lua surface and the binary are cross-referenced;
    strengthen the three non-unique signatures (registrar, accessor, `SendEvent`).
    `QDT` (634 type descriptors with `New`/`NewPlaced`/`_MT`) is the documented entry
    point for the object model.
-5. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
+6. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
    relocates (ASLR) - always `module_base + RVA`.
