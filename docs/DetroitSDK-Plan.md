@@ -1,6 +1,6 @@
 # Detroit: Become Human — SDK / Script Hook — Project Plan
 
-Status: v0.9 (Phases 0-4 done - hook framework + Lua bridge verified live; DBH 0.6.1 fixes a self-inflicted crash caused by a stale cached owner; Phase 5 next)
+Status: v0.9 (Phases 0-4 done - hook framework + Lua bridge verified live; DBH 0.6.1 fixes a self-inflicted crash caused by a stale cached owner; DBH 0.6.2 adds the crash breadcrumb that names the faulting call; Phase 5 next)
 Date: 2026-10-16
 Target: Detroit: Become Human, **Steam** (single build), x64, offline single-player only
 
@@ -247,13 +247,16 @@ published 3/3 bindings and refused 0, and the session ended in an *unrelated*
 engine-side fault - §22 documents that dump, the call chain, and why it is not
 ours.)_
 
-1. **Verify 0.6.1 live.** Expect `lua_bridge: owner handout ...` lines, `VAR:`
-   values that agree with the engine's own reads, `unresolved (nil)` (not a crash)
-   for names whose owner aged out, and the one-shot `cppret: first result-bearing
-   call: nargs=N ret=R` line. If every name is refused, the liveness criterion is
-   too strict - the `refused X old / Y dead` counters in the publish line say
-   which. _(Never guess a value for a `lud` slot - S18.2 - and never reuse a stale
-   one - S21.)_
+1. **Verify the owner gate live (0.6.1 ran; 0.6.2 is deployed).** Expect
+   `lua_bridge: owner handout ...` lines, `VAR:` values that agree with the
+   engine's own reads, `unresolved (nil)` (not a crash) for names whose owner
+   aged out, and the one-shot `cppret: first result-bearing call: nargs=N ret=R`
+   line. If every name is refused, the liveness criterion is too strict - the
+   `refused X old / Y dead` counters in the publish line say which. The 0.6.1 run
+   published 3/3 bindings and refused 0; the `cppret` line is still outstanding
+   (the 0.6.1 session reported "no result slot above it" once and nothing after).
+   _(Never guess a value for a `lud` slot - S18.2 - and never reuse a stale one -
+   S21.)_
 2. **Make mods unable to kill the process.** A mod calling the global `CppCall`
    with a wrong handle faults the engine outside our guard (S21.11). Extend the
    guard to recover faults that occur during a mod-issued `CppCall` and return a
@@ -270,11 +273,11 @@ ours.)_
    (`CppCall` -> `lua_pcall` -> script -> `CppCall` -> tail dispatch -> null
    deref at `exe + 0xb1d044`), with the owner gate refusing nothing and no mod
    callback running. Three steps:
-   a. **Crash breadcrumb.** Record the last `CppCall` (service handle, method
-      string, arg count, frame) on every call, and log it from the guard's VEH
-      when a fault arrives whose RIP is outside DBHook. That names the faulting
-      call; the Lua heap is not in these dumps, so it cannot be recovered after
-      the fact.
+   a. **Crash breadcrumb - implemented (S22.8, DBH 0.6.2).** The detour records
+      the last `CppCall` (service handle, method, arg count, frame) on every
+      call, and the guard's VEH logs it when an access violation arrives whose
+      RIP is outside DBHook. That names the faulting call; the Lua heap is not in
+      these dumps, so it cannot be recovered after the fact.
    b. **Re-run the same chapter mods-off** (`DBH_NO_MODS=1`, then with
       `DBHook.dll` not loaded at all) to separate "engine" from "engine + DBHook".
    c. Record `exe + 0xb1d044`, `0x54a42a`, `0x46ed18`, `0x4775c3` in the version

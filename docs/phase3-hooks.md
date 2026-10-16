@@ -1574,10 +1574,57 @@ in order of cost:
 
 ### 22.7 Follow-ups
 
-* Implement the crash breadcrumb of 22.6(2), then re-run and read the log.
+* Implement the crash breadcrumb of 22.6(2) - **done, see 22.8** - then re-run and
+  read the log.
+* Re-run the same chapter (see 22.6(1)) with the breadcrumb in place: the `crash:`
+  line names the call, whether it is the game's or a mod's.
 * Record `exe + 0xb1d044`, `0x54a42a`, `0x46ed18` and `0x4775c3` in the version
   DB so the next dump localises immediately.
 * The Phase 5 guard extension (§21.12) remains valid and orthogonal: a fault
   inside a *mod-issued* `CppCall` should be recovered and returned to Lua as an
   error rather than killing the process. It would not have caught this fault,
   which the game's own script drove.
+
+### 22.8 The crash breadcrumb (DBH 0.6.2)
+
+`GuardNoteCall` (`guard.h`) records the service handle, method name, argument
+count and frame of the call the detour is about to make - plain stores bracketed
+by an odd/even sequence, so the reader either sees a consistent record or none.
+`NoteCrashCall` (`hooks.cpp`) does the small stack read that fills it, from
+`CppCallArgCount`'s argument count and the two stack slots, *immediately before*
+the trampoline call: at that moment the record is the call that is running.
+
+The guard's handler now calls `ReportForeignFault` for an access violation whose
+RIP is outside DBHook (previously a bare `CONTINUE_SEARCH`), and logs:
+
+```
+crash: fault 0xc0000005 read at 0x0, rip=exe+0xb1d044 (0x7ff7f8b1d044)
+  thread=18760; last cppcall svc=0x802688b0 "SceneStart" nargs=1 frame=2254
+  (this rip seen 1, foreign faults 1)
+```
+
+Behaviour and limits:
+
+* Only access violations are reported. C++ exceptions and debug prints are
+  ordinary first-chance traffic and would flood the log.
+* Stack growth also raises an access violation, just below the stack pointer;
+  those are filtered out (`addr < rsp <= addr + 0x2000`) because they are not
+  crashes.
+* A RIP is logged on first sight and then at every power of two, the log is
+  touched only while no other thread is reporting, and the fault is still left to
+  propagate - the game's own handler and dump are unchanged.
+* The detour's trampoline return address moves with the build: it was
+  `DBHook.dll + 0x938e` in the 0.6.1 binary of the 00:36 session, and it is
+  `+0x998f` in 0.6.2 now that `NoteCrashCall` sits before that call. Read the live
+  stack, not this document.
+
+Deployed as `DBHook.dll`
+`8A550961B23FC9D310FCE111651E65A0C7D39B822BA7556302C664D7E3DAE3D6`
+(`DBH.version = '0.6.2'`; the Lua surface is unchanged from 0.6.1, the version
+string moved only so a session's log identifies its binary).
+
+What the next session should show: `guard: crash breadcrumb armed - a fault
+outside DBHook logs the last cppcall.` immediately before `hooks: N hook(s)
+installed.`; then, if a fault arrives, the `crash:` line. For a fault the engine's
+own script drove, that line names the game's call - which is the answer 22.6(2)
+was after.

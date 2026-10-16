@@ -426,6 +426,31 @@ bool ReadStringValue(std::uintptr_t tv, char* out, std::size_t max) {
   return true;
 }
 
+// Hand the guard the call we are about to make. The census samples one call in
+// sixteen, so it cannot name a faulting call, and the arguments of a faulting
+// call live in the Lua heap - which the game's own minidumps do not capture.
+// This runs on every call: a few reads and one short copy.
+void NoteCrashCall(void* L, int nargs) {
+  std::uintptr_t svc = 0;
+  char method[48];
+  method[0] = '\0';
+  if (L != nullptr) {
+    const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
+    std::uintptr_t base = 0;
+    if (SafeReadPtr(state + kLuaStateBaseOffset, base) && base != 0) {
+      std::uint32_t tt = 0;
+      std::uintptr_t v = 0;
+      if (ReadTag(base, tt) && tt == kLuaTLightUserData && SafeReadPtr(base, v)) {
+        svc = v;
+      }
+      ReadStringValue(base + kLuaTValueSize, method, sizeof(method) - 1);
+    }
+  }
+  GuardNoteCall(svc, nargs,
+                static_cast<std::uint32_t>(g_cached_frame.load(std::memory_order_relaxed)),
+                method);
+}
+
 // How many arguments the running Lua C function was given. Lua sets `top` to
 // `base + nargs` when it calls a C function, so this is exact at entry and is
 // what the census uses. It has to be read before the call: afterwards the
@@ -916,6 +941,10 @@ extern "C" int DetourCppCall(void* L) {
   // it). Reading `top - base` here is exactly what the census does, so the two
   // agree by construction.
   const int nargs = CppCallArgCount(L);
+  // Record what we are about to call: if it faults inside the engine, the
+  // guard's handler logs this name next to the dump's RIP, which is the only
+  // way to identify the call (its arguments are in the Lua heap, not the dump).
+  NoteCrashCall(L, nargs);
   auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
   const int ret = fn(L);
   // Sample the *engine's own* variable reads after the call has produced them
@@ -1007,6 +1036,11 @@ bool InstallHooks(const Runtime& rt) {
   LogWarn("hooks: per-task and registrar detours require the GNU-assembler thunks "
           "(MinGW/Clang); not installed on this toolchain.");
 #endif
+
+  // A fault inside the engine is left to propagate (the game writes its own
+  // minidump), but the guard logs the last CppCall it saw, so the pair of
+  // artifacts names the call that faulted.
+  LogInfo("guard: crash breadcrumb armed - a fault outside DBHook logs the last cppcall.");
 
   if (ok) {
     LogInfo("hooks: %zu hook(s) installed.", HookCount());

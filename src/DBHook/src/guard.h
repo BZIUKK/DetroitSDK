@@ -30,4 +30,13 @@ bool GuardRun(void (*body)(void*), void* ctx);
 
 std::uint64_t GuardFaultCount();
 
+// Record the engine call the hook is about to make, so that a fault arriving
+// from *outside* DBHook can be logged with the call that was running. This is
+// the one thing the game's own minidumps cannot recover: they capture the thread
+// stacks and the faulting code page, but not the Lua heap the arguments live in.
+//
+// Called on every hooked call, so it is a handful of plain stores (no lock, no
+// allocation); the reader retries until it sees a consistent sequence.
+void GuardNoteCall(std::uintptr_t svc, int nargs, std::uint32_t frame, const char* method);
+
 }  // namespace dbh

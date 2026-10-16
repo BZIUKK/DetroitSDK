@@ -226,7 +226,7 @@ const char* const kBootSrc =
     "DBH.Log = log\n"
     "DBH.Handle = handle\n"
     "DBH.OwnerFor = ownerfor\n"
-    "DBH.version = '0.6.1'\n"
+    "DBH.version = '0.6.2'\n"
     "DBH._mods = DBH._mods or {}\n"
     "DBH._owners = DBH._owners or {}\n"
     "function DBH.OnFrame(fn)\n"
