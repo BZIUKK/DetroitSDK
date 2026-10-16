@@ -129,6 +129,20 @@ MethodUse g_methods[256];
 int g_method_count = 0;
 std::uint64_t g_method_overflow = 0;
 
+// Variable-name capture. For CppCall methods whose name contains "Variable",
+// the first string argument is the variable *name*: stable across runs and the
+// key to named reads/writes from Lua. Values are still dropped. Bounded,
+// deduped, and sampled at its own (cheaper) rate.
+constexpr int kMaxCppNames = 512;
+constexpr unsigned kVarSampleMask = 0x03u;  // capture 1 call in 4
+struct CppVarName {
+  char text[120];
+  std::uint64_t count;
+};
+CppVarName g_cpp_names[kMaxCppNames];
+int g_cpp_name_count = 0;
+std::uint64_t g_cpp_name_overflow = 0;
+
 std::mutex& CppSigMutex() {
   static std::mutex m;
   return m;
@@ -322,6 +336,68 @@ void ProbeCppCall(void* L) {
   }
 }
 
+// Variable-name probe: cheaper than ProbeCppCall and sampled separately. Reads
+// only arg 2 (method) and the first string argument after it.
+void ProbeVarName(void* L) {
+  if (L == nullptr) return;
+  const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  std::uintptr_t base = 0;
+  if (!SafeReadPtr(state + kLuaStateTopOffset, top)) return;
+  if (!SafeReadPtr(state + kLuaStateBaseOffset, base)) return;
+  if (top <= base) return;
+
+  const int n = static_cast<int>((top - base) / kLuaTValueSize);
+  if (n < 3) return;
+
+  char method[48] = {0};
+  if (!ReadStringValue(base + kLuaTValueSize, method, 40)) return;
+  if (method[0] == '\0') return;
+  if (std::strstr(method, "Variable") == nullptr) return;
+
+  char name[64] = {0};
+  const int limit = (n > kMaxCppArgs) ? kMaxCppArgs : n;
+  for (int i = 2; i < limit; ++i) {
+    std::uint32_t tt = 0;
+    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * kLuaTValueSize;
+    if (!ReadTag(slot, tt)) break;
+    if (tt != kLuaTString) continue;
+    if (!ReadStringValue(slot, name, 56)) return;
+    break;
+  }
+  if (name[0] == '\0') return;
+
+  char key[120];
+  std::snprintf(key, sizeof(key), "%s = %s", method, name);
+
+  int index = 0;
+  bool is_new = false;
+  {
+    std::lock_guard<std::mutex> lock(CppSigMutex());
+    int found = -1;
+    for (int i = 0; i < g_cpp_name_count; ++i) {
+      if (std::strcmp(g_cpp_names[i].text, key) == 0) {
+        found = i;
+        break;
+      }
+    }
+    if (found >= 0) {
+      ++g_cpp_names[found].count;
+    } else if (g_cpp_name_count < kMaxCppNames) {
+      index = g_cpp_name_count;
+      std::snprintf(g_cpp_names[index].text, sizeof(g_cpp_names[index].text), "%s", key);
+      g_cpp_names[index].count = 1;
+      ++g_cpp_name_count;
+      is_new = true;
+    } else {
+      ++g_cpp_name_overflow;
+    }
+  }
+  if (is_new) {
+    LogInfo("cppvar[%d]: %s", index + 1, key);
+  }
+}
+
 }  // namespace
 
 extern "C" {
@@ -384,6 +460,9 @@ extern "C" int DetourCppCall(void* L) {
   const std::uint64_t n = g_cpp_call_count.fetch_add(1, std::memory_order_relaxed);
   if ((n & kCppSampleMask) == 0) {
     ProbeCppCall(L);
+  }
+  if ((n & kVarSampleMask) == 0) {
+    ProbeVarName(L);
   }
   // DBH bridge: inject the namespace on the first call, then dispatch the
   // per-frame tick. Safe here because we are inside a Lua C function on the
@@ -504,6 +583,8 @@ void LogCppCallCensus(int top_n) {
   int method_count = 0;
   std::uint64_t overflow = 0;
   std::uint64_t method_overflow = 0;
+  int name_count = 0;
+  std::uint64_t name_overflow = 0;
   {
     std::lock_guard<std::mutex> lock(CppSigMutex());
     count = g_cpp_sig_count;
@@ -520,10 +601,14 @@ void LogCppCallCensus(int top_n) {
     for (int i = 0; i < method_count; ++i) {
       methods[i] = g_methods[i];
     }
+    name_count = g_cpp_name_count;
+    name_overflow = g_cpp_name_overflow;
   }
-  LogInfo("cppcall census: %d sigs (%llu overflow), %d methods (%llu overflow)",
+  LogInfo("cppcall census: %d sigs (%llu overflow), %d methods (%llu overflow), "
+          "%d var names (%llu overflow)",
           count, static_cast<unsigned long long>(overflow), method_count,
-          static_cast<unsigned long long>(method_overflow));
+          static_cast<unsigned long long>(method_overflow), name_count,
+          static_cast<unsigned long long>(name_overflow));
   std::sort(snap, snap + count,
             [](const CppSig& a, const CppSig& b) { return a.count > b.count; });
   for (int i = 0; i < count && i < top_n; ++i) {
