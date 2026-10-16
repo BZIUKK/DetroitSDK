@@ -783,3 +783,35 @@ mods a full API: a class registry (`QDScript`), a runtime root with a live
 One limitation to keep in mind: Lua 5.1 does not expose the *address* of a C
 function (`tostring` yields the `CClosure`, `debug.getinfo` yields `what=C`), so
 this surface complements the version DB rather than replacing it.
+
+### 15.4 Pass 2: the structures (`mods/introspect2.lua`)
+
+`QDScript` - all 2,872 entries are tables, and every one has exactly the same
+shape:
+
+```
+QDScript.<CLASS> = { [""] = <userdata>, __count__ = <number> }
+```
+
+Each class descriptor carries a **singleton/default instance** under the key `""`
+plus a live instance count. The engine therefore hands Lua a *name-addressed
+object registry*: reaching an engine object needs no pointer capture at all.
+
+`QDR.GameManager` is a userdata whose metatable carries **168 methods** - the
+engine's own getters/setters, including `GetVariableInt/Float/Bool/String`,
+`HasVariable`, `DumpVariables`, `FullDump`, `GetDifficultyLevel`,
+`GetCurrentStoryBoard`, `GetWorld`, `GetNbrActiveMpars`, `AddLocalVariable*`,
+`FrameRecorder*`, `AddOnScreenDebugOutput`. These are exactly the calls the
+game's scripts make, so a mod can read game state directly, with no `CppCall`
+plumbing. (Pass 2 listed 80 of the 168; pass 3 lists all.)
+
+`debug` is the **full Lua 5.1 debug library** (14 functions, incl. `sethook`,
+`getregistry`, `setupvalue`, `getinfo`).
+
+`QDR.Luna` exposes the template system (`_create_template`,
+`_create_template_instance`, `_get_template`, `_get_template_instance`);
+`QDT` holds 634 type descriptors (used by the `NewSimpleType` /
+`GetSimpleTypeBuffer` path), and `controllerMT.__index` is a function.
+
+Net effect: `DBH` is a *convenience* namespace, not the API. Mods already have
+the game's own script API because they run in the game's global environment.
