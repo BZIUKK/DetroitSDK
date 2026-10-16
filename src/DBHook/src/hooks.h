@@ -1,0 +1,42 @@
+#pragma once
+
+#include <cstdint>
+
+#include "runtime.h"
+
+// Phase 3 hook set: the frame loop and the script-event send primitive.
+//
+//   * frame dispatcher entry  -> kEventFrameBegin / kEventFrameEnd (per frame)
+//   * dispatcher task advance -> kEventFrameTask (per FP task slot, 144/frame)
+//   * Luna SendEvent          -> kEventScriptEvent (per script event)
+//   * GCP_SCRIPT_EVENT reg.   -> kEventScriptSystemReady (once)
+//
+// All detours publish through the event bus and fall back to calling the
+// original uninstrumented if their own body faults (see guard.h).
+
+namespace dbh {
+
+bool InstallHooks(const Runtime& rt);
+void RemoveHooks();
+
+// Detour/guard selection bits (see SetHookMask).
+enum HookBit : unsigned {
+  kHookFrameDispatcher = 1u << 0,
+  kHookFrameTask = 1u << 1,
+  kHookSendEvent = 1u << 2,
+  kHookRegistrar = 1u << 3,
+  kHookGuard = 1u << 4,
+  kHookAll = 0x1Fu,
+};
+
+// Enable exactly the detours (and crash guard) named by `mask` and disable the
+// rest, at runtime. Used by DBHook_SetHookMask to bisect overhead.
+void SetHookMask(unsigned mask);
+unsigned HookMask();
+
+// Diagnostics.
+std::uint64_t HookFrameCount();
+std::uint64_t HookTaskCount();
+std::uint64_t HookScriptEventCount();
+
+}  // namespace dbh

@@ -1,0 +1,138 @@
+#include "dbhsdk/version_db.h"
+
+#include <cctype>
+
+#include "dbhsdk/aob.h"
+#include "dbhsdk/version.h"
+
+namespace dbhsdk {
+namespace {
+
+bool EqualsIgnoreCase(const char* a, const char* b) {
+  while (*a && *b) {
+    if (std::tolower(static_cast<unsigned char>(*a)) !=
+        std::tolower(static_cast<unsigned char>(*b))) {
+      return false;
+    }
+    ++a;
+    ++b;
+  }
+  return *a == *b;
+}
+
+// Values recovered in Phase 1/3 (docs/script-model.md §3.4, docs/phase3-hooks.md).
+//
+//   FUN_1405c40a0 -> 0x5C40A0   DAT_142a171e8 -> 0x2A171E8
+//   DAT_142a14978 -> 0x2A14978  DAT_142a14110 -> 0x2A14110
+//   DAT_142a14358 -> 0x2A14358
+//   FUN_14045e8a0 -> 0x45E8A0   FUN_1404341b0 -> 0x4341B0
+//   0x140549e90   -> 0x549E90   FUN_140549c30 -> 0x549C30
+//   0x1405c41af   -> 0x5C41AF   (task-index advance inside the dispatcher)
+constexpr TargetVersion kTargets[] = {
+    {
+        "ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF",
+        "DetroitBecomeHuman.exe Steam 01.00 (ICE 8.0.4.Fix retail)",
+
+        // frame_dispatcher
+        {0x5C40A0,
+         "48 89 74 24 10 57 48 83 EC 20 33 F6 48 8B F9 89 31 8B 01 3D 90 00 00 00 "
+         "0F 83 ?? ?? ?? ??",
+         0},
+        // frame_task_advance (INC dword [RDI]; MOV EAX,[RDI]; CMP EAX,0x90)
+        {0x5C41AF, "83 43 0C FF 8B 43 0C 75 03 89 73 08 FF 07 8B 07 3D 90 00 00 00", 0x0C},
+
+        // runtime_context (data global; RVA-only)
+        {0x2A171E8, nullptr, 0},
+        0x8,     // runtime_scheduler_field_offset
+        0x0,     // scheduler_current_task_index  (dword index 0)
+        0x1564,  // scheduler_frame_counter       (dword index)
+
+        // luna_vm_manager (data global)
+        {0x2A14978, nullptr, 0},
+        0x58,  // luna_vm_state_array_offset
+        // gs_vm_service (data global)
+        {0x2A14110, nullptr, 0},
+        // gcp_script_event (data global)
+        {0x2A14358, nullptr, 0},
+        // gcp_script_event_registrar
+        {0x45E8A0,
+         "48 8B C4 57 48 81 EC D0 00 00 00 48 C7 44 24 20 FE FF FF FF 48 89 58 18 "
+         "33 DB 89 58 08 48 8B 0D ?? ?? ?? ?? 48 85 C9 75 0C E8 ?? ?? ?? ??",
+         0},
+        // gcp_script_event_accessor
+        {0x4341B0,
+         "4C 8B DC 57 48 81 EC 80 00 00 00 49 C7 43 98 FE FF FF FF 49 89 5B 08 "
+         "48 8B 05 ?? ?? ?? ?? 48 85 C0 0F 85 ?? ?? ?? ?? 48 8B 3D ?? ?? ?? ??",
+         0},
+        // cpp_call_handler
+        {0x549E90, "48 8B D1 48 8B 0D ?? ?? ?? ?? 48 85 C9 0F 85 ?? ?? ?? ??", 0},
+        // send_event
+        {0x549C30,
+         "40 55 56 57 41 56 41 57 48 8D 6C 24 C9 48 81 EC D0 00 00 00 48 C7 45 C7 "
+         "FE FF FF FF",
+         0},
+    },
+};
+
+// Does the signature `a.aob` match at `addr - a.aob_offset`?
+bool VerifyAnchor(std::uintptr_t module_base, std::size_t module_size, const Anchor& a,
+                  std::uintptr_t addr) {
+  if (a.aob == nullptr) return true;  // nothing to verify against
+  if (addr < a.aob_offset) return false;
+  const std::uintptr_t match_start = addr - a.aob_offset;
+  if (match_start < module_base) return false;
+
+  BytePattern pat;
+  if (!ParseBytePattern(a.aob, pat)) return false;
+
+  const std::uintptr_t off = match_start - module_base;
+  if (off + pat.size() > module_size) return false;
+
+  const auto* p = reinterpret_cast<const std::uint8_t*>(match_start);
+  for (std::size_t i = 0; i < pat.size(); ++i) {
+    if (pat.mask[i] != 0 && p[i] != pat.bytes[i]) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+const TargetVersion* FindTargetVersion(const char* sha256_hex) {
+  if (sha256_hex == nullptr) return nullptr;
+  for (const auto& t : kTargets) {
+    if (EqualsIgnoreCase(t.sha256_hex, sha256_hex)) return &t;
+  }
+  return nullptr;
+}
+
+const TargetVersion* KnownTargetVersion() {
+  return FindTargetVersion(kTargetExeSha256);
+}
+
+std::uintptr_t ResolveAnchor(std::uintptr_t module_base, std::size_t module_size,
+                             const Anchor& a, bool* used_signature) {
+  if (used_signature != nullptr) *used_signature = false;
+  if (module_base == 0) return 0;
+
+  if (a.has_rva()) {
+    const std::uintptr_t candidate = module_base + a.rva;
+    if (VerifyAnchor(module_base, module_size, a, candidate)) {
+      return candidate;
+    }
+  }
+
+  if (a.aob == nullptr) return 0;
+
+  BytePattern pat;
+  if (!ParseBytePattern(a.aob, pat)) return 0;
+  // A full-image scan is only trusted when it is unambiguous: several of the
+  // recovered signatures (e.g. the standard large-frame prologue) recur many
+  // times, and hooking the wrong site would be worse than not hooking at all.
+  // The RVA path above is the authoritative one for a known build.
+  const auto hits = ScanModule(module_base, module_size, pat, 2);
+  if (hits.size() != 1) return 0;
+  if (used_signature != nullptr) *used_signature = true;
+  return hits.front() + a.aob_offset;
+}
+
+}  // namespace dbhsdk

@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "dbhsdk/version_db.h"
+
+// The resolved, version-keyed view of the target process: module base plus the
+// runtime address of every engine anchor DBHook cares about. Anchors are
+// resolved once during bootstrap (RVA verified against an AOB signature, with
+// a signature scan fallback) and then shared read-only with the hook layer.
+
+namespace dbh {
+
+struct Runtime {
+  std::uintptr_t base = 0;
+  std::size_t image_size = 0;
+  const dbhsdk::TargetVersion* tv = nullptr;
+
+  std::uintptr_t frame_dispatcher = 0;
+  std::uintptr_t frame_task_advance = 0;
+  std::uintptr_t runtime_context = 0;
+  std::uintptr_t luna_vm_manager = 0;
+  std::uintptr_t gs_vm_service = 0;
+  std::uintptr_t gcp_script_event = 0;
+  std::uintptr_t gcp_script_event_accessor = 0;
+  std::uintptr_t gcp_script_event_registrar = 0;
+  std::uintptr_t cpp_call_handler = 0;
+  std::uintptr_t send_event = 0;
+
+  // Provenance: true when the address came from a signature scan (the RVA
+  // failed to validate), i.e. the build drifted from the keyed one.
+  bool frame_dispatcher_by_sig = false;
+  bool frame_task_advance_by_sig = false;
+  bool send_event_by_sig = false;
+  bool registrar_by_sig = false;
+  bool cpp_call_by_sig = false;
+};
+
+// Resolve every anchor for `tv` at `base`. Returns true when the two anchors
+// required for Phase 3 (frame dispatcher and SendEvent) resolved.
+bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtime& rt);
+
+// `scheduler = *(*((base + runtime_context) + field))`; 0 until it exists.
+std::uintptr_t ResolveScheduler(const Runtime& rt);
+
+const Runtime& GetRuntime();
+void SetRuntime(const Runtime& rt);
+
+// Read the frame counter / current task straight from a live scheduler pointer.
+std::uint32_t ReadFrameCounter(const Runtime& rt, std::uintptr_t scheduler);
+std::uint32_t ReadCurrentTask(const Runtime& rt, std::uintptr_t scheduler);
+
+}  // namespace dbh

@@ -1,0 +1,356 @@
+# Phase 3 — Core hook framework
+
+Status: **Phase 3 complete (verified live)** — DBHook installs version-keyed
+detours on the frame loop and the script-event primitive, publishes typed
+events, and loads native plugins through a stable C ABI. A sample plugin
+subscribes to a frame event and a script event; the frame and per-task hooks
+were observed firing on the live Steam build with zero guard faults.
+
+Date: 2026-10-15
+Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
+Address convention: image base `0x140000000`; every runtime address is
+`module_base + RVA` (the build is ASLR-relocated).
+
+See `docs/script-model.md` §3.4/§4 for how the hook points were recovered and
+`docs/phase2-injection.md` for the injection/bootstrap that this phase builds on.
+
+---
+
+## 1. Exit criterion
+
+> a sample native plugin subscribes to a frame event and a script event.
+
+Reached: `DBHPluginSample.dll` (built from `src/DBHPluginSample/`) registers
+handlers for `DBH_EVENT_FRAME_BEGIN` and `DBH_EVENT_SCRIPT_EVENT` (plus
+per-task and script-system-ready) through the plugin ABI and logs a throttled
+summary.
+
+---
+
+## 2. What was added
+
+| Component | Files | Role |
+|---|---|---|
+| AOB scanner | `DBHSDK src/aob.cpp`, `include/dbhsdk/aob.h` | IDA-style pattern parse/scan over a mapped module image |
+| Version DB | `DBHSDK src/version_db.cpp`, `include/dbhsdk/version_db.h` | `exe sha256 → {rva, aob, aob_offset}` anchors; RVA-verify then scan fallback |
+| Runtime resolver | `DBHook src/runtime.{h,cpp}` | resolves every anchor once; reads the live scheduler |
+| Hook engine | `DBHook src/hook_engine.{h,cpp}` | MinHook wrapper; CFG-aware; tracks installed hooks |
+| Detours | `DBHook src/hooks.{h,cpp}` | the Phase 3 hook set (below) |
+| Assembly thunks | `DBHook src/thunks.S` | mid-function / arity-agnostic detours |
+| Event bus | `DBHook src/event_bus.{h,cpp}` | allocation-free typed pub/sub |
+| Crash guard | `DBHook src/guard.{h,cpp}` | first-chance VEH scoped to DBHook.dll |
+| Plugin ABI + host | `DBHook include/dbh/plugin_api.h`, `src/plugin_host.{h,cpp}` | C ABI; loads `plugins\*.dll` next to DBHook.dll |
+| Sample plugin | `src/DBHPluginSample/` | consumes frame + script events |
+| Anchor verifier | `tools/verify_anchors.cpp` | offline version-DB validation |
+| Vendor | `third_party/minhook` | MinHook (BSD-2) built as static lib `minhook` |
+
+Nothing executes target code during resolution or scanning; all reads are
+validated (`IsReadable`) before use.
+
+---
+
+## 3. Version database & anchor verification
+
+Every anchor carries the Ghidra-derived RVA **and** a byte signature. Resolution
+prefers the RVA: `candidate = module_base + rva`, and the signature must match at
+`candidate - aob_offset`. If the RVA does not validate (a drifted/unknown
+rebuild) the scanner searches the mapped image, but only accepts an
+**unambiguous** match — several recovered signatures recur (standard large-frame
+prologues), and hooking the wrong site is worse than not hooking at all.
+
+`tools/verify_anchors.exe <exe>` maps the executable as an image and exercises
+the real resolution code. Result on the keyed Steam build:
+
+```
+frame_dispatcher             rva=0x005C40A0 -> OK
+frame_task_advance           rva=0x005C41AF -> OK
+gcp_script_event_registrar   rva=0x0045E8A0 -> OK
+gcp_script_event_accessor    rva=0x004341B0 -> OK
+cpp_call_handler             rva=0x00549E90 -> OK
+send_event                   rva=0x00549C30 -> OK
+runtime_context              rva=0x02A171E8 -> OK
+luna_vm_manager              rva=0x02A14978 -> OK
+gs_vm_service                rva=0x02A14110 -> OK
+gcp_script_event             rva=0x02A14358 -> OK
+
+signature-only fallback (RVA forced to 0):
+  frame_dispatcher           unique (matches RVA)
+  frame_task_advance         unique (matches RVA)
+  cpp_call_handler           unique (matches RVA)
+  gcp_script_event_registrar ambiguous (refused, by design)
+  gcp_script_event_accessor  ambiguous (refused, by design)
+  send_event                 ambiguous (refused, by design)
+```
+
+All ten anchors resolve by RVA. For a drifted build, the three unique
+signatures (frame dispatcher, task-advance, `CppCall`) still self-locate; the
+other three are deliberately RVA-only (their signatures are not unique in this
+image). The four `.data` globals are RVA-only by nature (no code signature).
+
+---
+
+## 4. Hook points
+
+| # | Hook | Address (RVA) | Kind | Event |
+|---|---|---|---|---|
+| 0 | frame dispatcher `FUN_1405c40a0` | `0x5C40A0` | function entry | `kEventFrameBegin`, `kEventFrameEnd` |
+| 1 | task advance `INC dword ptr [RDI]` | `0x5C41AF` | mid-function | `kEventFrameTask` (144×/frame) |
+| 2 | Luna `SendEvent` `FUN_140549c30` | `0x549C30` | function entry | `kEventScriptEvent` |
+| 3 | `GCP_SCRIPT_EVENT` registrar `FUN_14045e8a0` | `0x45E8A0` | function entry | `kEventScriptSystemReady` |
+
+Facts that shaped the design (from `docs/script-model.md` §3.4):
+
+- The dispatcher is entered with the runtime **scheduler** pointer in `RCX`
+  (`mov rdi, rcx`). `scheduler[0]` is the current-task index; the frame counter
+  is the dword at `+0x5590` (index `0x1564`). It iterates 144 task slots per
+  pass and is driven once per pump iteration by `FUN_1401352b0`.
+- The task-advance site is `INC dword ptr [RDI]` (2 bytes) followed by
+  `MOV EAX,[RDI]` (2) and `CMP EAX,0x90` (5): a clean 9-byte, entirely
+  position-independent window — ideal for a mid-function hook.
+- `SendEvent` is a Lua C function: `int SendEvent(lua_State* L)`; it is the
+  native script-event send primitive. The event name is decoded from the Lua
+  stack (payload inspection is Phase 4; Phase 3 publishes the `lua_State*`).
+
+---
+
+## 5. How the detours are built
+
+MinHook replaces the bytes at the target with a jump to the detour and keeps the
+displaced instructions in a **trampoline**. Two detour shapes are used:
+
+**Function-entry C detours** (dispatcher, `SendEvent`). The arguments arrive in
+registers and the return is a register value, so the detour is an ordinary C
+function that observes, calls the trampoline, and forwards its result:
+
+```cpp
+extern "C" void* DetourFrameDispatcher(void* scheduler) {
+  Publish(kEventFrameBegin, scheduler);
+  void* ret = trampoline(scheduler);
+  Publish(kEventFrameEnd, scheduler);
+  return ret;
+}
+```
+
+**Assembly thunks** (`thunks.S`). A mid-function hook — and any hook whose
+argument arity we do not want to depend on — cannot be a C detour: calling the
+trampoline would push an extra return address and the trampoline would "return"
+into the wrong place. Instead the thunk:
+
+1. saves the caller's volatile registers,
+2. allocates 32 bytes of shadow space and calls a C observer,
+3. restores the registers, and
+4. **jumps** to the trampoline, which replays the displaced instructions and
+   resumes the original code with the pristine caller frame.
+
+Details that matter:
+
+- **Alignment.** The task thunk is entered mid-function at `RSP % 16 == 0`, so
+  it pushes eight registers; the registrar thunk is entered at a function entry
+  (`RSP % 16 == 8`) and pushes seven. Both then `sub rsp, 0x20`.
+- **Shadow space.** The `sub rsp, 0x20` places the observer's shadow space
+  *below* the saved registers; without it the observer would be free to
+  overwrite them (the callee owns that region).
+- **Flag/XMM safety.** No flags are saved: the displaced instructions define
+  flags before they are read, and no XMM register is live across the loop
+  control point (the loop body makes virtual calls that clobber XMM).
+
+---
+
+## 6. Event bus
+
+`dbh::EventsPublish(Event)` is a fixed-capacity (64) pub/sub table. Subscriber
+lists are snapshotted under a critical section and invoked **outside** it, so a
+handler may subscribe/unsubscribe or publish reentrantly without deadlocking.
+Handlers are invoked inside `GuardRun` (below). The event value is POD and
+layout-identical to the plugin-visible `DBH_Event` (asserted with `static_assert`):
+
+| Field | Meaning |
+|---|---|
+| `type` | `kEvent*` |
+| `task` | FP task/slot index (task events) |
+| `frame` | engine frame counter (0 when unknown) |
+| `data` | `scheduler` (frame events) / `lua_State*` (script events) |
+
+Events published per second (60 fps): 1×begin + 1×end + 144×task ≈ 8,760/s.
+
+---
+
+## 7. Crash guard
+
+`GuardInstall()` registers a first-chance vectored exception handler scoped to
+DBHook.dll's image range. `GuardRun(body, ctx)` arms a per-thread recovery frame;
+if the body faults inside DBHook, the handler logs it and rewinds `RIP`/`RSP` to
+the recovery point, and `GuardRun` reports failure. Every event publish runs
+under `GuardRun`, so a faulty subscriber is abandoned instead of taking the game
+down.
+
+**Scope.** The guard traps faults whose faulting `RIP` is inside **DBHook.dll**,
+not inside plugin modules. A plugin that faults in its own code is *not* caught
+by this design (Phase 5 hardening). It also restores `RIP`/`RSP` only, not the
+full unwind state — a best-effort net, not a substitute for correct code.
+
+---
+
+## 8. Plugin ABI and host
+
+`plugins\*.dll` next to DBHook.dll are loaded after the hooks are live. Each may
+export:
+
+```c
+int  DBH_PluginInit(const DBH_Api* api);   // return non-zero on success
+void DBH_PluginShutdown(void);             // optional
+```
+
+`DBH_Api` (see `src/DBHook/include/dbh/plugin_api.h`) exposes `subscribe`,
+`unsubscribe`, `published_count`, `total_published`, `log`, `sdk_version` and
+`target_label`. The plugin never sees an engine address. Plugins are shut down
+in reverse load order; modules are intentionally **not** unloaded, which keeps
+shutdown safe under the loader lock.
+
+`DBHPluginSample.dll` subscribes to the frame/task/script events and logs a
+throttled summary, e.g. `sample: frames=600 tasks=86400 scriptEvents=12 ...`.
+
+---
+
+## 9. Build & test
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+Outputs in `build/bin/`: `DBHook.dll`, `DBHPluginSample.dll`, `DBHLauncher.exe`,
+`DXGI_Helper.dll`, `verify_anchors.exe`.
+
+Offline verification (no game, no execution):
+
+```
+build\bin\verify_anchors.exe game\DetroitBecomeHuman.exe
+```
+
+Live test:
+
+```
+mkdir <game>\plugins            # optional
+copy build\bin\DBHPluginSample.dll <game>\plugins\
+build\bin\DBHLauncher.exe --wait 120
+type DBHook.log                 # look for "DBHook: online." and "plugin: sample: ..."
+```
+
+`DBHook.dll` exports a diagnostics surface for tooling: `DBHook_HookCount`,
+`DBHook_FrameEventCount`, `DBHook_TaskEventCount`, `DBHook_ScriptEventCount`,
+`DBHook_EventCount(type)`, `DBHook_SubscriberCount`, `DBHook_GuardFaultCount`,
+`DBHook_PluginCount`, `DBHook_GetFrameCounter`, `DBHook_TargetLabel`,
+`DBHook_SdkVersion`, `DBHook_RequestShutdown`, `DBHook_SetHookMask(mask)`,
+`DBHook_HookMask`.
+
+---
+
+## 10. Live evidence
+
+Two injection runs against the live Steam build (attach via `DBHLauncher`; the
+Steam directory was left untouched — `DBHook.dll` was injected by absolute path
+and the `plugins\` folder sat next to it in `build\bin\`):
+
+Run A injected mid-session (engine frame ~3204); Run B injected at engine frame
+0 via `--wait`. Both loaded `DBHPluginSample.dll`.
+
+```
+DBHook: online. 4 hook(s), 1 plugin(s), CFG=off.
+plugin: sample: online (host sdk 0.3.0, target '… ICE 8.0.4.Fix retail')
+plugin: sample: first frame (engine frame=0)
+…
+DBHook: shutting down (frames=74 tasks=10725 scriptEvents=0 faults=0).
+plugin: sample: frames=75 tasks=10725 scriptEvents=0 frameEvents=75
+```
+
+| Metric | Run A | Run B |
+|---|---|---|
+| dispatcher passes (frame events) | 199 | 74 |
+| task events (mid-function thunk) | 28,579 | 10,725 |
+| tasks / pass | 143.6 | 144.9 |
+| script events | 0 | 0 |
+| guard faults | 0 | 0 |
+
+Findings:
+
+- The **dispatcher detour** fires and the plugin receives frame events
+  (`frameEvents` == passes).
+- The **task thunk** fires **~144× per pass** — the mid-function hook, the
+  register save/restore and the shadow-space handling are correct, and the game
+  ran stably for both sessions.
+- **Zero guard faults.** `--shutdown` removed the hooks and closed the log
+  cleanly; the game process was then closed normally.
+- No Luna `SendEvent` fired (title/menu state), and the `GCP_SCRIPT_EVENT`
+  registrar had already run before injection even at frame 0. Those two events
+  are wired but need gameplay (or an earlier capture point) to be observed.
+- The engine's runtime scheduler appeared to tick only ~1 Hz. That was **not**
+  window throttling: it was the hot-path memory-validation overhead described in
+  §11 (once fixed, the same title/menu runs at ~60 fps).
+
+---
+
+## 11. Frame-time overhead: symptom, root cause, fix
+
+Once the hooks were live against real play, the game ran at **~1.2 fps** instead
+of ~60. A live bisect (toggle each detour and the guard at runtime via
+`DBHook_SetHookMask`) isolated it:
+
+| mask | config | fps (before fix) | fps (after fix) |
+|---|---|---|---|
+| `0x0` | none | 60 | 59.4 |
+| `0x10` | guard only | 61 | 59.3 |
+| `0x4` | send only | 61 | 59.2 |
+| `0x2` | task only | 61 | 59.4 |
+| `0x1` | dispatcher only | **30** | 59.5 |
+| `0x1f` | all | **35** | 59.2 |
+
+Root cause: `process_util`'s `SafeReadU32`/`SafeReadPtr` validated every read
+with `VirtualQuery`. On the hot path that is one query per task — **144× per
+frame** — plus three more in the dispatcher. The guard, task and send detours
+that do not read the scheduler measured free, which is why only the dispatcher
+(and, before the fix, the per-task read) showed the cost. Each hot-path
+`VirtualQuery` stalled for milliseconds during play (address-space-lock
+contention with the engine's own memory churn); an isolated single-threaded
+probe measures only ~0.5 µs, so this is a runtime-contention effect rather than
+an intrinsic per-call cost.
+
+Fix:
+
+- `process_util` keeps a small **per-thread cache of validated readable
+  regions**; a read whose address already falls in a cached region does no
+  `VirtualQuery`. The frame loop re-reads two fixed scheduler addresses, so after
+  the first pass every hot read is a cache hit.
+- The per-task detour reads a **cached frame counter** published by the
+  dispatcher detour instead of re-reading (and re-validating) the scheduler.
+
+Verification (all four hooks enabled, `mask=0x1f`, menus + cutscene): a ~12
+minute session held **~59 fps throughout** (`+591/10s`), `tasks` steady at
+`144/frame`, `faults=0` — no measurable cost versus un-hooked.
+
+Tooling added for this investigation: `DBHook_SetHookMask(mask)` /
+`DBHook_HookMask` exports, `DBHLauncher --pid <n> --hookmask <m>`, and `mask=` /
+`faults=` tags on the `frame-watch` heartbeat. Bits: `1` dispatcher, `2` task,
+`4` send, `8` registrar, `16` guard.
+
+---
+
+## 12. Limitations & hand-off to Phase 4
+
+- **Script-event / registrar events not yet observed live.** `kEventScriptEvent`
+  carries the `lua_State*`; extracting the event name/arguments, and catching the
+  one-shot registrar, are Phase 4 work (or a session that reaches gameplay).
+- **Three signatures are not unique** (registrar, accessor, `SendEvent`); their
+  signature fallback is refused by design. If a future build drifts, strengthen
+  these signatures from disassembly (or add a bounded window scan around the
+  RVA).
+- **CFG is not enforced on this build** (`GuardCFFunctionTable = 0`), but the
+  engine still calls `SetProcessValidCallTargets` when the mitigation reports
+  enforcement, as policy.
+- **Guard covers DBHook only** — plugin faults in plugin code are not trapped.
+- **The read cache assumes long-lived regions.** A validated region stays cached
+  (8 entries per thread) until evicted, so a region the engine frees and reuses
+  could in principle be mis-read. The scheduler lives for the process lifetime,
+  so this is safe today; revisit before caching transient pointers.
+- **`frame_watch`** remains as a redundant 1 Hz liveness sampler; the dispatcher
+  detour is now the authoritative per-frame signal.

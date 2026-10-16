@@ -1,0 +1,78 @@
+/* DBHook x64 hook thunks (GNU as, Intel syntax).
+ *
+ * These are the "detour" bodies for hooks whose continuation must run with the
+ * *original* stack and register state:
+ *
+ *   - the mid-function task-advance site inside the frame dispatcher, and
+ *   - the GCP_SCRIPT_EVENT registrar, whose argument arity is not pinned.
+ *
+ * Each thunk saves the caller's volatile registers, calls a C observer, then
+ * restores the registers and *jumps* to the MinHook trampoline. Because it
+ * jumps rather than returns, the trampoline is entered with exactly the stack
+ * the original code expects and resumes/replays the displaced instructions
+ * seamlessly. Flags are not saved: the displaced instructions and the observer
+ * call both define flags before anyone reads them.
+ *
+ * Stack alignment and shadow space (Windows x64: RSP % 16 == 0 immediately
+ * before a call; the callee owns 32 bytes of shadow space above its return
+ * address for spilling register arguments):
+ *   - dbh_task_thunk is entered mid-function with RSP % 16 == 0 -> eight pushes
+ *     keep it aligned;
+ *   - dbh_registrar_thunk is entered at a function entry (RSP % 16 == 8 after
+ *     the call) -> seven pushes restore alignment.
+ * Both then `sub rsp, 0x20` so the observer's shadow space sits *below* the
+ * saved registers; otherwise the observer would be free to overwrite them.
+ */
+
+    .text
+    .intel_syntax noprefix
+
+/* Mid-function hook at RVA 0x5C41AF (the `INC dword ptr [RDI]` that advances
+ * the dispatcher's current-task index). RDI holds the scheduler; [RDI] is the
+ * task index before it is advanced. */
+    .globl dbh_task_thunk
+dbh_task_thunk:
+    push    rax
+    push    rcx
+    push    rdx
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    push    rsi                    /* eighth push: alignment (rsi is non-volatile) */
+    sub     rsp, 0x20              /* shadow space for the observer */
+    mov     ecx, dword ptr [rdi]   /* arg1: task index (pre-increment) */
+    mov     rdx, rdi               /* arg2: scheduler */
+    call    dbh_task_advance
+    add     rsp, 0x20
+    pop     rsi
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rdx
+    pop     rcx
+    pop     rax
+    jmp     qword ptr [rip + g_task_trampoline]
+
+/* Function-entry hook on the GCP_SCRIPT_EVENT registrar (RVA 0x45E8A0). */
+    .globl dbh_registrar_thunk
+dbh_registrar_thunk:
+    push    rax
+    push    rcx
+    push    rdx
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    sub     rsp, 0x20              /* shadow space for the observer */
+    call    dbh_script_system_ready
+    add     rsp, 0x20
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rdx
+    pop     rcx
+    pop     rax
+    jmp     qword ptr [rip + g_registrar_trampoline]

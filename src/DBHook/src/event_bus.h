@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+// A tiny, allocation-free publish/subscribe bus used by the Phase 3 hook
+// framework. Hooks publish typed events from game threads; plugins subscribe
+// through the stable C ABI in plugin_api.h.
+//
+// Publishing never holds the registry lock while invoking handlers, so a
+// handler may subscribe/unsubscribe or publish reentrantly. The subscriber
+// table is fixed-capacity (kEventMaxSubscribers).
+
+namespace dbh {
+
+enum EventType : std::uint32_t {
+  kEventNone = 0,
+  kEventFrameBegin = 1,        // one per dispatcher pass; data = scheduler
+  kEventFrameEnd = 2,          // one per dispatcher pass; data = scheduler
+  kEventFrameTask = 3,         // one per FP task slot; task = slot index
+  kEventScriptEvent = 4,       // one per Luna SendEvent; data = lua_State*
+  kEventScriptSystemReady = 5, // GCP_SCRIPT_EVENT registrar ran
+  kEventTypeCount = 6,
+};
+
+// The value passed to every handler. Kept POD and ABI-stable.
+struct Event {
+  std::uint32_t type;       // EventType
+  std::uint32_t task;       // FP task/slot index (kEventFrameTask)
+  std::uint64_t frame;      // engine frame counter (0 when unknown)
+  void* data;               // event-specific pointer (scheduler, lua_State*, ...)
+};
+
+using EventFn = void (*)(const Event* ev, void* user);
+
+constexpr std::size_t kEventMaxSubscribers = 64;
+
+void EventsInit();
+void EventsShutdown();
+
+// Subscribe/unsubscribe `fn` for `type`. Returns false on bad input or a full
+// table. Subscriptions are process-wide and may be added from any thread.
+bool EventsSubscribe(std::uint32_t type, EventFn fn, void* user);
+bool EventsUnsubscribe(std::uint32_t type, EventFn fn, void* user);
+
+// Publish to every subscriber of ev.type. Safe from any thread.
+void EventsPublish(const Event& ev);
+
+// Diagnostics.
+std::uint64_t EventsPublishCount(std::uint32_t type);
+std::uint64_t EventsTotalPublished();
+std::size_t EventsSubscriberCount();
+
+}  // namespace dbh

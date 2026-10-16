@@ -1,0 +1,238 @@
+# Detroit: Become Human — SDK / Script Hook — Project Plan
+
+Status: v0.5 (Phases 0–3 done — hook framework live; Phase 4 next)
+Date: 2026-10-15
+Target: Detroit: Become Human, **Steam** (single build), x64, offline single-player only
+
+See `docs/phase0-baseline.md` (tooling/version-key baseline),
+`docs/script-model.md` (scripting/frame model), `docs/phase2-injection.md`
+(injection + bootstrap), `docs/phase3-hooks.md` (hook framework) and
+`docs/code-audit.md` (full-repository audit) for live findings.
+
+---
+
+## 1. Locked decisions
+
+| Decision | Choice |
+|---|---|
+| First usable milestone | **Runtime Script Hook** (SDK core grown minimally as its backbone) |
+| Scripting runtime exposed to mods | **Reuse the game's embedded Lua 5.1** |
+| Platform scope | **Steam build only** (app 1222140); version-key everything to this exe |
+| Distribution / ethics | Single-player, offline, free/open tooling; no anti-cheat bypass, no multiplayer |
+
+---
+
+## 2. Target fingerprint (observed)
+
+**Engine:** Quantic Dream in-house **ICE** engine.
+Evidence: crash dump `game\ea23ec4f-205b-452e-9b5f-c2fdbd206a2a.dmp` embeds
+`D:\BuildAgent\work\3c4d2effe4c6ad00\Release\8.0.4.Fix\ICE\output\x64\Retail\DetroitBecomeHumanSteamRetail.pdb`.
+
+**Executable:** `game\DetroitBecomeHuman.exe`
+- x64 PE (`machine=0x8664`), 57,986,328 bytes, 10 sections, Rich header present.
+- **Not packed.** No Denuvo / VMProtect / Themida / SteamStub / EAC / BattlEye.
+- Steam DRM only (`steam_api64.dll` present, `steam_api64.pdb` path in dump).
+- **Control Flow Guard is ON** (`.gfids` section) — indirect-call hooks must be CFG-aware.
+- `.tls` section present → TLS callbacks run early; a proxy DLL loads *after* some init.
+- Version marker: `runtime.ini` → `ApplicationVersion=01.00`, `TitleID=INTER_3`.
+
+**Subsystems present (from exe string census):**
+
+| Subsystem | Evidence |
+|---|---|
+| Lua 5.1 | `Lua 5.1`, `lua_debug>`, `LUA_dummynode`, `@luna.lua`, `Immediate.lua`, `runScript`, `scriptFile`, `scriptName` |
+| Scaleform GFx (AS2/AS3) | `scaleform.gfx.*`, `flash.display.*`, `ActionScript`, SWF loaders |
+| Havok (physics/anim/behavior, reflection) | `hke::VisualScript*`, `hknp*`, `hcl*`, `hctAttributeDescription`, `hkReflect`, `VersionBundle` |
+| ICE component/reflection model | `COM_INSTANCE`, `COM_ATTRIBUTE_CONTAINER/VECTOR/DLIST`, `COM_RESOURCE`, `COM_SERVICE` |
+| Script/event layer | `QDScript`, `GenericScriptOwner`, `GCP_SCRIPT_EVENT`, `ScriptEventOverrides`, `ScriptToRestore`, `GS_SAVE_SERVICE::SetScriptVersion` |
+| Frame pipeline (~190 stages) | `FP_GAMEMANAGER`, `FP_WORLD`, `FP_SEQUENCE`, `FP_STORYBOARD`, `FP_GAMEPLAY`, `FP_POSTSCRIPT`, `FP_SCRIPT*`, `FP_LUA_LISTENER`, `FP_LUALOG`, `FP_EVENTMANAGER`, `FP_INPUT`, … |
+
+**RTTI reality:** 787 distinct MSVC RTTI names exist, but **only for third-party libs**
+(Havok `hk*`, PlayFab, jsoncpp, spirv_cross, `std`). **ICE engine classes have no RTTI** —
+expect manual reversing plus use of the engine's own `COM_*` reflection metadata.
+
+**Container:** `BigFile_PC.*`, magic `QUANTICDREAMTABINDEX`.
+`.idx` 10.4 MB, `.dep` 26 MB, `.dat` 2 GB, `.d01`–`.d29` ≈ 2 GB each (~60 GB total).
+**Filenames are NOT stored in plaintext** — ID/hash-addressed index.
+
+**Prior art (verified):**
+- `Ekey/QD.BIG.Tool` — C# BigFile unpacker (Detroit supported, no debug names).
+- `BLiNXthetimesweeperGOD/Detroit-Become-Human-Randomizer` — Python; **rewrites `BigFile_PC.idx`
+  in place** to swap assets (no repack). Uses a 112,033-line `AssetList.txt`
+  (`Asset Type, IDX offset`; types `ANIMDATA`, `GMK_ANIM`, `HumanModel`, `AndroidModel`,
+  `Voice`, `VIDEO`, `MENU_RES`). Model names from `deadray.com/detroit/`.
+- `fmil95/santamonica` — decompilation of *Fahrenheit* (older QD engine), reference only.
+- ⚠️ `data-dungeon/qdengine` is **leaked** proprietary source → **do not use** (clean-room policy).
+
+**Key inference:** filenames are hashed, and gameplay logic likely splits across
+data-driven storyboard/sequence/script-controllers (engine C++) plus Lua glue. Phase 1 must
+confirm *what* actually drives gameplay before designing hook points.
+
+---
+
+## 3. Architecture
+
+```
+DetroitBecomeHuman.exe
+  └─[inject]─ DBHook.dll  (proxy/loader)
+        ├─ Core:     AOB signature scanner · version DB · hook engine (MinHook) · exception guard
+        ├─ Events:   frame tick · script events · input · save · choice/menu · UI(Scaleform)
+        ├─ SDK:      recovered singletons/classes (grown incrementally)
+        └─ LuaHost:  binds to the game's lua_State (Lua 5.1), exposes `DBH.*` API, runs mods/*.lua
+              └─ mods:  Lua scripts  (+ optional native DLL plugins)
+```
+
+Three eventual products, but **built hook-first**:
+1. **DBHook** — injection + event API + Lua bridge (this project's spine).
+2. **DBHSDK** — growing native C++ interface layer that DBHook depends on.
+3. **DBMod** — asset/mod loader + BigFile toolkit (follow-on phase, see §5).
+
+---
+
+## 4. Phases
+
+### Phase 0 — Tooling & baseline
+- [x] `GHIDRA_INSTALL_DIR=C:\ghidra_12.1.4_PUBLIC` set; REA CLI **and** MCP both
+      report Ghidra available (12.1.4, all checks green). Also raised
+      `REA_GHIDRA_STARTUP_TIMEOUT_MS` to 60 min (default 330 s is too short for
+      a 59 MB exe).
+- [x] `open_binary` on `DetroitBecomeHuman.exe`: **SHA-256 recorded**
+      (`ECF52321…19C1CF`); Ghidra import+analysis **complete** into
+      `analysis/DBH_ECF52321.snapshot` (93,979 procedures, 40,166 strings).
+- [x] Dynamic path confirmed: REA **Frida**, `local` device, 80 processes.
+- [x] Scaffold repo: `docs/`, `src/DBHook/`, `src/DBHSDK/`, `tools/`, `mods/`,
+      `analysis/`; CMake + Ninja. **Deviation:** no VS 2022/MSVC/vcpkg on the
+      machine — building with **MinGW-w64 UCRT** (user-approved);
+      `build/bin/DBHook.dll` builds green.
+- **Exit:** Ghidra available ✅; exe opened + hash ✅ (snapshot finishing); empty
+  solution builds ✅. See `docs/phase0-baseline.md`.
+
+### Phase 1 — Script-model fingerprint (static + dynamic)
+- [x] Static (byte/string + Lua-bytecode scan): full `FP_*` pipeline (145),
+      `GS_*` services, `COM_*` reflection inventory, and the embedded **Luna**
+      Lua runtime (`@luna.lua`, 13.5 KB) recovered.
+- [x] Static (Ghidra): located the native Lua host (**Luna VM**,
+      `FUN_140545380` owns the `lua_State*` array at `[DAT_142a14978+0x58]`),
+      `GS_VM_SERVICE` (`DAT_142a14110`), the `CppCall` handler (`0x140549e90`),
+      the `GAME_ENGINE_SERVICE` registrar (`FUN_140490a10`), the
+      `GCP_SCRIPT_EVENT` carrier (`DAT_142a14358`) and the FP stage-name builder
+      (`FUN_1401310c0` / `DAT_142b45a00`). See `docs/script-model.md` §3.4.
+- [x] Ghidra + Frida: located the **frame dispatcher** `FUN_1405c40a0`
+      (144 task slots; `scheduler = *(*(base+0x2A171E8)+8)`), driven once per
+      pump iteration by `FUN_1401352b0`. Confirmed dynamically via a Frida
+      write-watch on the scheduler's current-task dword.
+- [x] Dynamic (Frida): used to pin the dispatcher (spawn→attach on the Steam
+      build; write-watch on `[[base+0x2A171E8]+8]` → `0x1405c41af`).
+- [x] Deliverable: `docs/script-model.md` — string/bytecode model complete and
+      function-level model recorded (§3.4), incl. the confirmed dispatcher.
+- **Exit:** name+locate the Lua state ✅ (`DAT_142a14978+0x58`); frame tick ✅
+      (`FUN_1405c40a0`). **Phase 1 complete.**
+
+### Phase 2 — Injection & bootstrap
+- [x] Evaluated and chose injection methods (trade-offs in `docs/phase2-injection.md`):
+      **both** a proxy DLL (`DXGI_Helper.dll`) for seamless Steam launches and a
+      launcher (`DBHLauncher.exe`) for development.
+- [x] Getting a DLL to load reliably: verified via **both** paths on the live
+      Steam build (proxy auto-loads at startup; launcher injects on demand).
+      Bootstrap is version-keyed (exe SHA-256 → RVA table), so nothing is
+      hardcoded to an absolute address; unknown builds are a safe no-op.
+- [x] Logging: `DBHook.log` (versioned banner, host hash, resolved anchors,
+      frame-watch progress); proxy writes `DBHProxy.log`.
+- [x] Unload cleanly: `DLL_PROCESS_DETACH` and `DBHLauncher --shutdown` both
+      stop the worker thread and close the log; the proxy restore is verified
+      byte-for-byte.
+- [x] Frame-touch proof: read-only watch on the dispatcher scheduler
+      (`*(*(base+0x2A171E8)+8)`) samples the frame counter + current FP task,
+      and matches an independent Frida read of the same object.
+- **Exit:** `DBHook.dll` loads on game start, writes a versioned log line, exits
+      clean ✅. See `docs/phase2-injection.md`.
+
+### Phase 3 — Core hook framework
+- [x] AOB **signature scanner** (`dbhsdk/aob.*`) + version DB (`exe sha256 → {rva, aob}`
+      anchors): nothing is hardcoded by absolute address. Resolution verifies the
+      RVA against the signature and only falls back to a scan when it finds a
+      *unique* match.
+- [x] Hook engine (`src/DBHook/src/hook_engine.*`): vendored **MinHook** (BSD-2)
+      with safe install/uninstall, an SEH/VEH **crash guard** (`guard.*`),
+      CFG-aware trampolines, and a tracked hook list. Assembly thunks
+      (`thunks.S`) implement the mid-function and arity-agnostic detours.
+- [x] Event bus (`event_bus.*`) with the first hook points — frame tick
+      (`FUN_1405c40a0` → begin/end), per-task tap (`0x5C41AF`, 144/frame), Luna
+      script events (`FUN_140549c30`) and `GCP_SCRIPT_EVENT` ready
+      (`FUN_14045e8a0`). All are version-keyed (`module_base + RVA`).
+- [x] Native plugin ABI (`include/dbh/plugin_api.h`) + host (`plugin_host.*`)
+      loading `plugins\*.dll`; a **sample plugin** (`src/DBHPluginSample/`)
+      subscribes to a frame event and a script event.
+- [x] Offline validation: `tools/verify_anchors` resolves all 10 anchors by RVA
+      against the real image.
+- [x] **Live validation** (Steam build, attach via the launcher): 4 hooks
+      installed; the dispatcher and per-task hooks fired (~144 tasks/pass) with
+      **0 guard faults**; the sample plugin received frame events; clean
+      `--shutdown` and process close.
+- [x] **Frame-time overhead fixed**: a hot-path `VirtualQuery` per read
+      (144/frame) had dropped gameplay to ~1.2 fps. A live per-hook bisect
+      (`DBHook_SetHookMask`) isolated it to the dispatcher read path; a
+      per-thread validated-region cache plus a cached frame counter restored a
+      steady ~59 fps with **all** hooks enabled (12-minute acceptance run). See
+      `docs/phase3-hooks.md` §11.
+- **Exit:** sample native plugin subscribes to a frame event and a script
+      event ✅. See `docs/phase3-hooks.md`.
+
+### Phase 4 — Lua bridge (reuse game's Lua 5.1)
+- Hook the game's Lua registration/init path; retain the `lua_State*`.
+- Expose a `DBH` namespace to Lua: `DBH.Log`, engine accessors, event subscribe, config.
+- Load and run `mods/*.lua` with `pcall` isolation; support hot-reload; single-threaded locking
+  around the game VM.
+- **Exit:** sample Lua mod reads a game value and reacts to a game event.
+
+### Phase 5 — Hardening, tooling, distribution
+- Mod isolation, structured logging, crash tolerance, version/DRM checks.
+- Optional mod manager GUI; GitHub release pipeline; docs + example mods.
+- **Exit:** public, reproducible release; a third party can write a Lua mod from docs alone.
+
+### Follow-on (after hook ships)
+- Grow **DBHSDK** breadth (more recovered classes/singletons).
+- **DBMod**: loose-file override by hooking the engine's file resolution (keyed on asset
+  ID/hash) + `.idx`/`.dep` reader-writer + catalog builder. Complements the existing
+  index-rewrite approach and avoids repacking 60 GB.
+
+---
+
+## 5. Risks & mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| No engine RTTI | Slow class recovery | Lean on `COM_*` reflection + manual Ghidra work; annotate & snapshot |
+| Gameplay logic is data-driven (storyboard), not script code | Wrong hook points | Phase 1 dynamic verification before committing to hooks |
+| Hashed asset names | Mod loader needs IDs | Runtime name recovery via hooking engine path resolution + community catalog |
+| CFG enabled | Hook crashes | CFG-aware hooking; verify indirect targets; test early |
+| `.tls` + early init | DLL loads too late | Choose/layer injection time; verify in Phase 2 |
+| Version drift | Signatures break | Hash-keyed version DB from day one |
+| Fragmented community tools | Duplicated effort | Consolidate on prior art; credit authors; keep OSS |
+
+---
+
+## 6. Legal / ethical guardrails
+
+- Single-player, offline modding only. No multiplayer, no anti-cheat circumvention, no DRM bypass.
+- Clean-room from **shipped artifacts** + public docs. Do **not** read leaked sources
+  (e.g. `qdengine`).
+- Keep tooling free/open; credit prior art (`QD.BIG.Tool`, the randomizer, deadray catalog).
+
+---
+
+## 7. Immediate next actions
+
+_(Phases 0–3 complete and verified live.)_
+
+1. **Phase 4 — Lua bridge.** Capture the live `lua_State*` (hook
+   `FUN_140545380` / read `[DAT_142a14978+0x58]`), decode `SendEvent` payloads
+   (needs a session that reaches gameplay to observe script events), and expose a
+   `DBH` namespace to the game's Lua 5.1.
+2. **Ghidra recon ahead of Phase 4.** Enumerate the `CppCall` handler
+   (`0x140549e90`) and the `FUN_140490a10` (`GAME_ENGINE_SERVICE`) method
+   surface; pin `FUN_140545380` (`VM::CreateState`) as the `lua_State*` capture
+   point. Strengthen the three non-unique signatures (registrar, accessor,
+   `SendEvent`) from disassembly so the scan fallback covers them.
+3. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
+   relocates (ASLR) — always `module_base + RVA`.

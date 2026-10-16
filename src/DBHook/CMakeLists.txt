@@ -1,0 +1,58 @@
+# DBHook.dll — the injected hook spine.
+#
+# Phase 3 adds the hook engine (MinHook), event bus, crash guard, version-keyed
+# runtime resolver and the native plugin host. The two assembly thunks in
+# thunks.S implement the mid-function / arity-agnostic detours; they need an
+# x64 assembler, which the MinGW toolchain (gcc) provides.
+
+set(DBHOOK_ASM_SOURCES)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  enable_language(ASM)
+  set(DBHOOK_ASM_SOURCES src/thunks.S)
+endif()
+
+add_library(DBHook SHARED
+  src/dllmain.cpp
+  src/log.cpp
+  src/process_util.cpp
+  src/frame_watch.cpp
+  src/runtime.cpp
+  src/event_bus.cpp
+  src/guard.cpp
+  src/hook_engine.cpp
+  src/hooks.cpp
+  src/plugin_host.cpp
+  src/bootstrap.cpp
+  ${DBHOOK_ASM_SOURCES}
+)
+
+target_include_directories(DBHook PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+if(TARGET DBHSDK)
+  target_link_libraries(DBHook PRIVATE DBHSDK)
+endif()
+
+if(TARGET minhook)
+  target_link_libraries(DBHook PRIVATE minhook)
+else()
+  message(FATAL_ERROR "DBHook requires the vendored MinHook target (third_party/minhook).")
+endif()
+
+target_compile_definitions(DBHook PRIVATE
+  WIN32_LEAN_AND_MEAN
+  UNICODE
+  _UNICODE
+)
+
+if(MINGW)
+  # Avoid a dependency on libgcc/libstdc++/libwinpthread runtime DLLs so
+  # DBHook.dll can be dropped next to the game with no extra runtimes.
+  target_link_options(DBHook PRIVATE -static -static-libgcc -static-libstdc++)
+  target_link_libraries(DBHook PRIVATE user32)
+else()
+  target_link_libraries(DBHook PRIVATE user32)
+endif()
+
+set_target_properties(DBHook PROPERTIES PREFIX "")

@@ -1,0 +1,31 @@
+# Build output
+build/
+out/
+*.obj
+*.o
+*.dll
+*.lib
+*.exp
+*.pdb
+*.ilk
+
+# Runtime logs (written next to the DLL at run time)
+DBHook.log
+DBHProxy.log
+
+# Analysis artifacts (large / machine-specific)
+analysis/*.snapshot
+*.gpr
+*.rep
+
+# Game binaries are never committed
+game/
+!game/README.md
+
+# Editor / OS
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+desktop.ini

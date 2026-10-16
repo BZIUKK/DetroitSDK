@@ -1,0 +1,81 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+// Version database: maps the target executable's SHA-256 to a set of named
+// anchor points. This is the "signatures keyed on exe hash" contract (plan
+// Phase 3): nothing in DBHook may hardcode a static VA as an absolute address.
+//
+// Each anchor carries both an RVA (exact, recovered from the offline REA/Ghidra
+// analysis in docs/script-model.md) and an AOB signature. Resolution prefers
+// the RVA and *verifies* it against the signature; when the RVA does not
+// validate (or is absent) the scanner searches the module image by signature,
+// so entries tolerate minor rebuilds. Data globals (which have no meaningful
+// code signature) carry a null AOB and are resolved by RVA only.
+
+namespace dbhsdk {
+
+struct Anchor {
+  // RVA relative to the module base (0 = unknown).
+  std::uint32_t rva;
+  // IDA-style AOB signature ("48 8B ?? ...") or nullptr.
+  const char* aob;
+  // Bytes from the start of the signature match to the anchor address.
+  std::uint32_t aob_offset;
+
+  bool has_rva() const { return rva != 0; }
+};
+
+struct TargetVersion {
+  const char* sha256_hex;  // lowercase hex SHA-256 of the executable; primary key
+  const char* label;       // human-readable build label for logs
+
+  // --- Frame loop --------------------------------------------------------
+  // Per-frame task dispatcher (FUN_1405c40a0): iterates 144 task slots.
+  Anchor frame_dispatcher;
+  // The instruction that advances the current-task index (inside the
+  // dispatcher); the hook site for per-task events.
+  Anchor frame_task_advance;
+  // Global object holding the runtime-processing scheduler at +field
+  // (DAT_142a171e8): `scheduler = *(*((base+rva) + field))`.
+  Anchor runtime_context;
+  std::uint32_t runtime_scheduler_field_offset;
+  // Current-task index is the scheduler dword at this index; the frame counter
+  // is the dword at the second index.
+  std::uint32_t scheduler_current_task_index;
+  std::uint32_t scheduler_frame_counter;
+
+  // --- Scripting runtime (Luna / Lua 5.1) --------------------------------
+  // Luna VM manager (DAT_142a14978); live `lua_State*` array at +offset.
+  Anchor luna_vm_manager;
+  std::uint32_t luna_vm_state_array_offset;
+  // GS_VM_SERVICE object (DAT_142a14110).
+  Anchor gs_vm_service;
+  // GCP_SCRIPT_EVENT carrier (DAT_142a14358) and its registrar/accessor.
+  Anchor gcp_script_event;
+  Anchor gcp_script_event_registrar;
+  Anchor gcp_script_event_accessor;
+  // Luna `CppCall` handler (a branch target reached via lua_pushcfunction).
+  Anchor cpp_call_handler;
+  // Luna `SendEvent` handler: the native script-event send primitive.
+  Anchor send_event;
+};
+
+// Returns the entry whose sha256_hex matches (case-insensitive), or nullptr.
+const TargetVersion* FindTargetVersion(const char* sha256_hex);
+
+// Convenience: the entry for dbhsdk::kTargetExeSha256.
+const TargetVersion* KnownTargetVersion();
+
+// Resolve `a` to a runtime address.
+//   1. if a.rva != 0: candidate = module_base + a.rva; when a.aob is set the
+//      signature must match at candidate - aob_offset for the RVA to be used;
+//   2. otherwise (or on verify failure) scan the module image for a.aob and
+//      return the first match + aob_offset.
+// Returns 0 when nothing resolves. `used_signature` (optional) is set to true
+// when the returned address came from a signature scan rather than the RVA.
+std::uintptr_t ResolveAnchor(std::uintptr_t module_base, std::size_t module_size,
+                             const Anchor& a, bool* used_signature = nullptr);
+
+}  // namespace dbhsdk
