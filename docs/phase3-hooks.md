@@ -416,14 +416,25 @@ handles the Phase 4 bridge will bind the Lua C API to. Both offsets are now
 version-DB fields (`luna_vm_state_count_offset`, `luna_vm_state_array_offset`), so
 no magic offsets live in code.
 
-### 13.3 Reading the result
+### 13.3 Result (live run, 2026-10-16)
 
-In `build/bin/DBHook.run-*.log`, the `frame-watch` heartbeat now carries `cpp=`:
+Deployed via the `DXGI_Helper.dll` proxy into the Steam install and played ~7
+minutes of the first chapter. `DBHook.log` (written next to the DLL, i.e. in the
+Steam dir):
 
-- `cpp=0` across a full gameplay session → `CppCall` is not the script path
-  either; the traffic must be in the `GCP_SCRIPT_EVENT` / storyboard drivers.
-- `cpp>0` (expected) → the bridge is live; Phase 4 continues by decoding the
-  `(service, method)` strings from the `lua_State` (needs `lua_tolstring`).
+| Metric | Observed |
+|---|---|
+| frames | 24,692 (~59 fps, `+592/10s`) |
+| `cpp` (`CppCall` invocations) | **764,228** (~31/frame, ~1,800/s) |
+| `scriptEvents` | 0 |
+| guard faults | 0 |
+| `lua_State*` captured | 2 — `0x84da0020`, `0x84da0290` (live before frame 0) |
 
-The `frame-watch: lua state[0] = 0x…` line confirms the VM is reachable and gives
-the capture handle regardless of the `cpp` result.
+Conclusions:
+
+- **`CppCall` is live and busy** — the Lua→C++ bridge is the real script path
+  (~31 engine calls/frame). Phase 4 should instrument it next.
+- **`SendEvent` is dead** — reconfirmed across gameplay, not just the menu.
+- **Two `lua_State`s** exist and are captured; the bridge argument `L` will tell
+  us which one is primary.
+- **No measurable overhead** — gameplay held ~59 fps with the counter enabled.
