@@ -1096,3 +1096,122 @@ G3D.GetFrameRateLimit()           -> 1       G3D.GetVSync() -> true
 So neither `GAME_ENGINE_SERVICE`'s global-variable accessors nor
 `GS_GLOBAL_VARIABLES:GetVariableInt` expose the names the census sees being written;
 the owning-object route (S17.4 / S18.2) is the remaining lead.
+
+## 20. Variable owners and a verified read path (2026-10-16)
+
+### 20.1 The 23:20 session
+
+An 11-minute session ran clean and the S19 hang did not recur:
+
+```
+23:20:15  frame-watch online
+23:20:16  DBH injected, 3 mods loaded, 0 quarantined, .dbh_state = ok
+23:31:05  frame=38067 (+590/10s)  tasks=5481669  cpp=1071892  faults=0  mask=0x3f
+```
+
+38,067 frames at ~59.4 fps, `faults=0`, no stall report, no crash log, no Windows
+error. That is consistent with the 23:06 hang having been transient (driver/OS
+rather than DBHook). Two things the session did show:
+
+* **The census cap was too small.** `400 sigs (105 overflow)` - the old
+  `kMaxCppSigs = 400` was reached in a long, varied session and signatures were
+  being silently dropped. Raised to 2048. Because that table is also the oracle
+  for "which arity does the game itself use", the snapshot in
+  `LogCppCallCensus` is now `static` rather than a ~390 KB stack array.
+* **`GetCI` dominates gameplay traffic** (`svc=0xe8e7daf8`, `0x1436bb9f8`,
+  `0x1436bbcf8`: ~10k calls), and the script-call rate separates menu from
+  gameplay cleanly (`cpp` ~45,000/10s in play vs ~900/10s in a menu, with frames
+  steady at 59 fps throughout).
+
+### 20.2 Correction: the owner-less route was not called wrongly
+
+S19.4 concluded that the owner-less probes failed because they passed `nil` where
+an object was expected. The census signature list shows that is too broad. The
+variable family actually splits in two:
+
+| service | shape | owner? |
+|---|---|---|
+| `0x83460760` `GC_VARIABLE_CONTAINER` | `GetVariableX(str,lud)`, `SetVariableX(str,<v>,lud)`, `HasVariable(str,lud)` | **yes** |
+| `0x83b95ca0` `GS_GLOBAL_VARIABLES` | `GetVariableInt(str)`, `Add/SetVariableInt(str,num)`, `Add/SetVariableBool(str,bool)` | no |
+| `0x859006a0` `GAME_ENGINE_SERVICE` | `HasGlobalVariable(str)`, `Get/Set/AddGlobalVariableInt(str,...)` | no |
+
+So the global-store probes had the *right* arity all along. They returned nothing
+because they ran at boot: `cppvar[55]: svc=0x83b95ca0 "AddVariableInt" =
+iDifficultySet` does not appear until the **end** of the session. The variables did
+not exist yet. Timing, not shape - which is the opposite of the S19.4 reading, and
+worth remembering before treating a probe result as a dead end.
+
+The owner is still the key for the container family, and it is where all the
+traffic is (14,580 `GetVariableFloat`, 11,340 `GetVariableBool`, 8,099
+`SetVariableFloat`, ... per session).
+
+### 20.3 The mechanism: record the owner, hand it back
+
+`Get/Set*Variable*` on the container takes the name *and* an owner object, and
+S18.2 forbids inventing one. So DBHook does not invent one:
+
+1. **Record.** `ProbeVarName` already extracted the trailing lightuserdata; it now
+   stores it in a `(service, name) -> owner` table (`g_var_owners`), with the method
+   it was seen with and a hit count. A binding only exists once the game has
+   actually used it.
+2. **Publish.** Lua cannot be handed a table of pointers - returning one from a C
+   function needs the `createtable`/`setfield` half of the API, which the version
+   DB does not carry. So the bindings are published the same way the namespace is:
+   as generated Lua source. Every ~10 s (and whenever the version counter moves),
+   `PublishOwnerTable` emits `DBH._owners[svcHex][name] = {owner=<hex>, ...}` and
+   loads it with the same `lua_load`/`lua_pcall` path as the bootstrap.
+3. **Hand back.** `DBH.Handle(hex)` and `DBH.OwnerFor(svcHex, name)` convert those
+   addresses into handles. The bridge needs the engine's own *lightuserdata*
+   shape, and the four pinned API entries do not include `lua_pushlightuserdata`,
+   so it is hand-rolled: one `TValue` write (`value` at `+0`, `tt` at `+8`) plus a
+   `top` bump. Only ever called from inside a C function - where Lua guarantees
+   `LUA_MINSTACK` free slots - and on the Lua thread.
+
+The Lua API (`DBH.version` **0.6.0**):
+
+```lua
+DBH.Handle(hex)                 -- service address -> handle
+DBH.OwnerFor(svcHex, name)      -- the owner the engine itself used -> handle
+DBH.OwnerOf(name)               -- svcHex, ownerHex, method, hits (or nil)
+DBH.GetVariable(name)           -- value, svcHex, methodUsed   (or nil, reason)
+DBH.HasVariable(name)           -- bool
+DBH.SetVariable(name, value)    -- bool, methodUsed
+DBH.GlobalVariable(name)        -- owner-less global store
+```
+
+`GetVariable` tries the getter *derived from the observed method* first
+(`SetVariableBool` -> `GetVariableBool`), then Int/Bool/Float/String, so a bool
+variable is not read through an int getter. `SetVariable` picks the setter from the
+Lua value's type and uses only arities the census saw the game use
+(`(str,bool,lud)`, `(str,num,lud)`, `(str,str,lud)`). Every one of these calls
+planes through an owner recovered from a call the game made.
+
+### 20.4 Ground truth: harvest the engine's own reads
+
+A read that we perform ourselves is only as good as the owner behind it, so the
+engine's own reads are now logged too. `DetourCppCall` captures `ret` after the
+trampoline, and the Lua C calling convention leaves the arguments on the stack
+beneath the results, so `ProbeCppReturn` can read the first result:
+
+```
+cppret[12]: svc=0x83460760 "GetVariableBool" = TSDone -> true
+```
+
+First sight always logs; afterwards only the first 16 changes per key, capped at
+1024 lines, so a continuously varying float cannot flood the log. Comparing a
+`cppret` line with a `DBH.GetVariable` line for the same name in the same frame is
+the acceptance test for the read path.
+
+### 20.5 New mod
+
+`mods/vars.lua` sweeps a fixed list of interesting names every 300 frames, logs a
+line whenever a value *changes* (never once per frame), and re-probes the
+owner-less global store each sweep - since S20.2 showed those variables appear
+long after boot. It is read-only; `DBH.SetVariable` exists but nothing calls it.
+
+### 20.6 Deployment
+
+`DBHook.dll` `B881F02E...`, `mods/vars.lua` (2392 bytes) added beside the existing
+three mods. The generated boot chunk and `vars.lua` are both checked for balanced
+blocks/brackets by `tools/check_boot_chunk.py` before deploy - a broken boot chunk
+would kill the bridge silently.

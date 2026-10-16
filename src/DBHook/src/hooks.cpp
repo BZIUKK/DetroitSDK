@@ -162,7 +162,11 @@ constexpr std::uint32_t kLuaTString = lua::kTString;
 constexpr std::uint32_t kLuaTLightUserData = lua::kTLightUserData;
 
 constexpr int kMaxCppArgs = 8;
-constexpr int kMaxCppSigs = 400;
+// A varied 11-minute session produced 400 distinct signatures and overflowed the
+// old cap, so the census silently dropped traffic. This table is also the
+// safety oracle for "which arity does the game itself use", so it has to stay
+// complete for a whole session.
+constexpr int kMaxCppSigs = 2048;
 constexpr unsigned kCppSampleMask = 0x0Fu;  // capture 1 call in 16
 
 struct CppSig {
@@ -203,6 +207,72 @@ struct CppVarName {
 CppVarName g_cpp_names[kMaxCppNames];
 int g_cpp_name_count = 0;
 std::uint64_t g_cpp_name_overflow = 0;
+
+// Variable owners. The `Get/Set*Variable*` family on the script-context
+// container takes `(name, owner, ...)`, and that trailing lightuserdata is a
+// real game object - it is the argument that must never be guessed: passing a
+// service handle where an object is expected faults the engine (see
+// docs/phase3-hooks.md S18.2). So instead of inventing one, we record the owner
+// the engine itself passes, keyed by (service, variable name), and hand that
+// same pointer back to Lua. The pointer is captured from a call the game made,
+// never synthesised.
+constexpr int kMaxVarOwners = 96;
+struct VarOwner {
+  std::uintptr_t service;
+  std::uintptr_t owner;
+  char name[80];
+  char method[48];
+  std::uint32_t hits;
+};
+VarOwner g_var_owners[kMaxVarOwners];
+int g_var_owner_count = 0;
+std::uint64_t g_var_owner_overflow = 0;
+std::uint32_t g_var_owner_version = 0;  // bumped on every change; the bridge uses it
+
+void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t owner,
+                    const char* method) {
+  if (name == nullptr || owner == 0) return;
+  for (int i = 0; i < g_var_owner_count; ++i) {
+    if (g_var_owners[i].service == service && std::strcmp(g_var_owners[i].name, name) == 0) {
+      VarOwner& e = g_var_owners[i];
+      if (e.owner != owner) {
+        e.owner = owner;
+        ++g_var_owner_version;  // a rebind is worth republishing
+      }
+      if (method != nullptr) {
+        std::snprintf(e.method, sizeof(e.method), "%s", method);
+      }
+      ++e.hits;
+      return;
+    }
+  }
+  if (g_var_owner_count >= kMaxVarOwners) {
+    ++g_var_owner_overflow;
+    return;
+  }
+  VarOwner& e = g_var_owners[g_var_owner_count++];
+  e.service = service;
+  e.owner = owner;
+  std::snprintf(e.name, sizeof(e.name), "%s", name);
+  std::snprintf(e.method, sizeof(e.method), "%s", (method != nullptr) ? method : "");
+  e.hits = 1;
+  ++g_var_owner_version;
+}
+
+// Return-value harvest. The Lua C function we detour pushes its results above
+// the arguments and returns how many it pushed, so after the trampoline the
+// first result sits at `top - ret`. Logging what the *engine's own* read of a
+// variable returned is ground truth for anything we later read ourselves.
+constexpr int kMaxCppRets = 128;
+struct CppRet {
+  char key[160];
+  char value[48];
+  std::uint32_t changes;
+  bool used;
+};
+CppRet g_cpp_rets[kMaxCppRets];
+int g_cpp_ret_count = 0;
+std::uint64_t g_cpp_ret_overflow = 0;
 
 std::mutex& CppSigMutex() {
   static std::mutex m;
@@ -499,6 +569,7 @@ void ProbeVarName(void* L) {
   bool is_new = false;
   {
     std::lock_guard<std::mutex> lock(CppSigMutex());
+    RecordVarOwner(svc, name, owner, method);
     int found = -1;
     for (int i = 0; i < g_cpp_name_count; ++i) {
       if (std::strcmp(g_cpp_names[i].text, key) == 0) {
@@ -520,6 +591,129 @@ void ProbeVarName(void* L) {
   }
   if (is_new) {
     LogInfo("cppvar[%d]: %s", index + 1, key);
+  }
+}
+
+// Ground truth for the read path: after the trampoline, the arguments are still
+// on the stack under the results, so the engine's *own* read of a variable can
+// be logged. Whatever `DBH.GetVariable` later returns for a name can then be
+// checked against what the game itself saw for it in the same frame.
+constexpr int kMaxCppRetLines = 1024;
+constexpr std::uint32_t kMaxCppRetChangesPerKey = 16;
+int g_cpp_ret_logged = 0;
+
+void FormatResult(std::uintptr_t res, char* out, std::size_t cap) {
+  std::uint32_t tt = 0;
+  if (!ReadTag(res, tt)) {
+    std::snprintf(out, cap, "<?>");
+    return;
+  }
+  if (tt == lua::kTNil) {
+    std::snprintf(out, cap, "nil");
+  } else if (tt == lua::kTBool) {
+    std::uint32_t b = 0;
+    SafeReadU32(res, b);
+    std::snprintf(out, cap, "%s", (b != 0) ? "true" : "false");
+  } else if (tt == lua::kTNumber) {
+    std::uint32_t raw = 0;
+    SafeReadU32(res, raw);
+    float f = 0.0f;
+    std::memcpy(&f, &raw, sizeof(f));
+    std::snprintf(out, cap, "%.6g", static_cast<double>(f));
+  } else if (tt == lua::kTString) {
+    char s[32] = {0};
+    ReadStringValue(res, s, sizeof(s) - 1);
+    std::snprintf(out, cap, "\"%s\"", s);
+  } else if (tt == kLuaTLightUserData) {
+    std::uintptr_t p = 0;
+    SafeReadPtr(res, p);
+    std::snprintf(out, cap, "lud 0x%llx", static_cast<unsigned long long>(p));
+  } else {
+    std::snprintf(out, cap, "<%s>", TagName(tt));
+  }
+}
+
+void ProbeCppReturn(void* L, int ret) {
+  if (L == nullptr || ret <= 0) return;
+  const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  std::uintptr_t base = 0;
+  if (!SafeReadPtr(state + lua::kTopOffset, top)) return;
+  if (!SafeReadPtr(state + lua::kBaseOffset, base)) return;
+  if (top <= base) return;
+
+  const int slots = static_cast<int>((top - base) / lua::kTValueSize);
+  const int nargs = slots - ret;
+  if (nargs < 3 || nargs > kMaxCppArgs) return;  // not a variable-call shape
+
+  char method[48] = {0};
+  if (!ReadStringValue(base + lua::kTValueSize, method, 40)) return;
+  if (std::strstr(method, "Variable") == nullptr) return;
+
+  char name[80] = {0};
+  for (int i = 2; i < nargs; ++i) {
+    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * lua::kTValueSize;
+    std::uint32_t tt = 0;
+    if (!ReadTag(slot, tt)) break;
+    if (tt != kLuaTString) continue;
+    if (!ReadStringValue(slot, name, 72)) return;
+    break;
+  }
+  if (name[0] == '\0') return;
+  if (std::strncmp(name, "_Luna_", 6) == 0) return;
+  if (LooksLikeGuid(name)) return;
+
+  std::uintptr_t svc = 0;
+  std::uint32_t tt0 = 0;
+  if (ReadTag(base, tt0) && tt0 == kLuaTLightUserData) {
+    SafeReadPtr(base, svc);
+  }
+
+  char value[48] = {0};
+  FormatResult(base + static_cast<std::uintptr_t>(slots - ret) * lua::kTValueSize, value,
+               sizeof(value));
+
+  char key[160];
+  if (svc != 0) {
+    std::snprintf(key, sizeof(key), "svc=0x%llx \"%s\" = %s",
+                  static_cast<unsigned long long>(svc), method, name);
+  } else {
+    std::snprintf(key, sizeof(key), "\"%s\" = %s", method, name);
+  }
+
+  std::uint32_t changes = 0;
+  bool log_it = false;
+  {
+    std::lock_guard<std::mutex> lock(CppSigMutex());
+    int found = -1;
+    for (int i = 0; i < g_cpp_ret_count; ++i) {
+      if (std::strcmp(g_cpp_rets[i].key, key) == 0) {
+        found = i;
+        break;
+      }
+    }
+    if (found < 0) {
+      if (g_cpp_ret_count >= kMaxCppRets) {
+        ++g_cpp_ret_overflow;
+        return;
+      }
+      found = g_cpp_ret_count++;
+      std::snprintf(g_cpp_rets[found].key, sizeof(g_cpp_rets[found].key), "%s", key);
+      g_cpp_rets[found].value[0] = '\0';
+      g_cpp_rets[found].changes = 0;
+    }
+    if (std::strcmp(g_cpp_rets[found].value, value) != 0) {
+      std::snprintf(g_cpp_rets[found].value, sizeof(g_cpp_rets[found].value), "%s", value);
+      changes = ++g_cpp_rets[found].changes;
+      log_it = true;
+    }
+  }
+  // First sight always logs; after that only the first few changes of a value, so
+  // a continuously varying float cannot flood the log.
+  if (log_it && g_cpp_ret_logged < kMaxCppRetLines &&
+      (changes == 1 || changes <= kMaxCppRetChangesPerKey)) {
+    ++g_cpp_ret_logged;
+    LogInfo("cppret[%d]: %s -> %s", g_cpp_ret_logged, key, value);
   }
 }
 
@@ -596,7 +790,13 @@ extern "C" int DetourCppCall(void* L) {
   // Lua thread.
   LuaBridgeOnCppCall(L);
   auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
-  return fn(L);
+  const int ret = fn(L);
+  // Sample the *engine's own* variable reads after the call has produced them
+  // (same sample window as ProbeVarName, so the two line up).
+  if ((n & kVarSampleMask) == 0) {
+    ProbeCppReturn(L, ret);
+  }
+  return ret;
 }
 
 extern "C" void dbh_task_advance(std::uint32_t task, void* scheduler) {
@@ -724,8 +924,49 @@ void ReportMainThreadStall(int seconds) {
           static_cast<unsigned long long>(g_main_action_count.load(std::memory_order_relaxed)));
 }
 
+std::uint32_t HookVarOwnerCount() { return static_cast<std::uint32_t>(g_var_owner_count); }
+
+std::uint32_t HookVarOwnerVersion() { return g_var_owner_version; }
+
+std::uint64_t HookVarOwnerOverflow() { return g_var_owner_overflow; }
+
+// Enumerate the recorded (service, variable) -> owner bindings. The strings are
+// copies inside hooks.cpp and are never freed, so the pointers stay valid for
+// the caller as long as DBHook is loaded.
+bool HookVarOwnerAt(std::uint32_t index, std::uintptr_t* service, const char** name,
+                    std::uintptr_t* owner, const char** method, std::uint32_t* hits) {
+  std::lock_guard<std::mutex> lock(CppSigMutex());
+  if (index >= static_cast<std::uint32_t>(g_var_owner_count)) return false;
+  const VarOwner& e = g_var_owners[index];
+  if (service != nullptr) *service = e.service;
+  if (name != nullptr) *name = e.name;
+  if (owner != nullptr) *owner = e.owner;
+  if (method != nullptr) *method = e.method;
+  if (hits != nullptr) *hits = e.hits;
+  return e.owner != 0;
+}
+
+// Resolve the owner the engine itself used for one (service, variable) pair.
+bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner,
+                        const char** method) {
+  if (name == nullptr) return false;
+  std::lock_guard<std::mutex> lock(CppSigMutex());
+  for (int i = 0; i < g_var_owner_count; ++i) {
+    if (g_var_owners[i].service == service &&
+        std::strcmp(g_var_owners[i].name, name) == 0) {
+      if (owner != nullptr) *owner = g_var_owners[i].owner;
+      if (method != nullptr) *method = g_var_owners[i].method;
+      return g_var_owners[i].owner != 0;
+    }
+  }
+  return false;
+}
+
 void LogCppCallCensus(int top_n) {
-  CppSig snap[kMaxCppSigs];
+  // Static, not stack: the census cap is 2048 signatures (~390 KB), which is a
+  // lot to put on a thread stack. Only the frame-watch thread calls this, and
+  // the copy out of the live table happens under the mutex.
+  static CppSig snap[kMaxCppSigs];
   StateUse states[8];
   MethodUse methods[256];
   int count = 0;

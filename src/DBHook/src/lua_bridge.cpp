@@ -1,6 +1,7 @@
 #include "lua_bridge.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -85,6 +86,39 @@ void LuaSetTop(void* L, int idx) {
       base + static_cast<std::uintptr_t>(idx) * lua::kTValueSize;
 }
 
+// Hand-rolled lua_pushlightuserdata / lua_pushnil. The version DB carries only
+// the four API entries DBHook needs for injection, and both of these are a
+// single TValue write plus a `top` bump (the layout is pinned in lua_abi.h).
+// Only ever called from inside a C function - where Lua guarantees
+// LUA_MINSTACK free slots - and on the Lua thread, so no lock is involved.
+bool LuaPushLightUserdata(void* L, std::uintptr_t p) {
+  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  if (!SafeReadPtr(s + lua::kTopOffset, top)) return false;
+  *reinterpret_cast<std::uintptr_t*>(top) = p;
+  *reinterpret_cast<std::uint32_t*>(top + lua::kTValueTypeOffset) = lua::kTLightUserData;
+  *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = top + lua::kTValueSize;
+  return true;
+}
+
+bool LuaPushNil(void* L) {
+  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  if (!SafeReadPtr(s + lua::kTopOffset, top)) return false;
+  *reinterpret_cast<std::uint32_t*>(top + lua::kTValueTypeOffset) = lua::kTNil;
+  *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = top + lua::kTValueSize;
+  return true;
+}
+
+std::uintptr_t ParseHex(const char* s) {
+  if (s == nullptr) return 0;
+  while (*s == ' ' || *s == '\t') ++s;
+  char* end = nullptr;
+  const unsigned long long v = std::strtoull(s, &end, 16);
+  if (end == s) return 0;
+  return static_cast<std::uintptr_t>(v);
+}
+
 // Error message currently on top of the stack (or a placeholder).
 const char* TopError(void* L) {
   if (g_tolstring == nullptr) return "(no lua_tolstring)";
@@ -118,20 +152,130 @@ int LuaDbhLog(void* L) {
   return 0;
 }
 
+// --- DBH.Handle(hex) / DBH.OwnerFor(serviceHex, name) -----------------------
+// The engine's Lua holds its service and object references as *lightuserdata*,
+// and the CppCall bridge expects exactly that, so a mod cannot pass a number or
+// a string where a handle is wanted. These two C functions are how a mod turns
+// the addresses DBHook observed into a handle the engine will accept:
+//   * Handle()   - a service address (from the census / class map);
+//   * OwnerFor() - the owner object the engine itself passed for that variable,
+//                  never a value we made up.
+
+int LuaDbhHandle(void* L) {
+  const char* s = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
+  const std::uintptr_t p = ParseHex(s);
+  if (p == 0) return LuaPushNil(L) ? 1 : 0;
+  return LuaPushLightUserdata(L, p) ? 1 : 0;
+}
+
+int LuaDbhOwnerFor(void* L) {
+  const char* svc_s = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
+  const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 2, nullptr) : nullptr;
+  const std::uintptr_t svc = ParseHex(svc_s);
+  std::uintptr_t owner = 0;
+  const char* method = nullptr;
+  if (svc == 0 || name == nullptr || !HookVarOwnerLookup(svc, name, &owner, &method) ||
+      owner == 0) {
+    return LuaPushNil(L) ? 1 : 0;
+  }
+  return LuaPushLightUserdata(L, owner) ? 1 : 0;
+}
+
 // --- Bootstrap / tick -------------------------------------------------------
 
-// Defines the DBH namespace in Lua. The pushed C function arrives as `...`.
+// Defines the DBH namespace in Lua. The pushed C functions arrive as `...`
+// (Log, Handle, OwnerFor).
 const char* const kBootSrc =
-    "local log = ...\n"
+    "local log, handle, ownerfor = ...\n"
     "DBH = DBH or {}\n"
     "DBH.Log = log\n"
-    "DBH.version = '0.5.0'\n"
+    "DBH.Handle = handle\n"
+    "DBH.OwnerFor = ownerfor\n"
+    "DBH.version = '0.6.0'\n"
     "DBH._mods = DBH._mods or {}\n"
+    "DBH._owners = DBH._owners or {}\n"
     "function DBH.OnFrame(fn)\n"
     "  if type(fn) == 'function' then\n"
     "    DBH._mods[#DBH._mods + 1] = fn\n"
     "    return #DBH._mods\n"
     "  end\n"
+    "  return nil\n"
+    "end\n"
+    // Reading. The engine records which object owns each variable when the game
+    // itself reads or writes it; DBH._owners (republished from C++ every few
+    // seconds) says which service and owner that was, and both the service and
+    // the owner are handed back as handles the engine will accept.
+    "local GETTERS = { 'GetVariableInt', 'GetVariableBool', 'GetVariableFloat',"
+    " 'GetVariableString' }\n"
+    "local function getter_for(m)\n"
+    "  if type(m) ~= 'string' then return nil end\n"
+    "  local g = m:gsub('^Set', 'Get'):gsub('^Add', 'Get')\n"
+    "  if g:match('^GetVariable') then return g end\n"
+    "  return nil\n"
+    "end\n"
+    "function DBH.OwnerOf(name)\n"
+    "  if type(name) ~= 'string' then return nil end\n"
+    "  for svcHex, vars in pairs(DBH._owners or {}) do\n"
+    "    local e = vars[name]\n"
+    "    if e then return svcHex, e.owner, e.method, e.hits end\n"
+    "  end\n"
+    "  return nil\n"
+    "end\n"
+    "function DBH.GetVariable(name)\n"
+    "  if type(name) ~= 'string' then return nil, 'name must be a string' end\n"
+    "  for svcHex, vars in pairs(DBH._owners or {}) do\n"
+    "    local e = vars[name]\n"
+    "    if e then\n"
+    "      local svc = DBH.Handle(svcHex)\n"
+    "      local owner = DBH.OwnerFor(svcHex, name)\n"
+    "      if svc and owner then\n"
+    "        local order = {}\n"
+    "        local first = getter_for(e.method)\n"
+    "        if first then order[#order + 1] = first end\n"
+    "        for i = 1, #GETTERS do order[#order + 1] = GETTERS[i] end\n"
+    "        for i = 1, #order do\n"
+    "          local ok, v = pcall(CppCall, svc, order[i], name, owner)\n"
+    "          if ok and v ~= nil then return v, svcHex, order[i] end\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "  end\n"
+    "  return nil, 'unknown variable (no observed owner yet)'\n"
+    "end\n"
+    "function DBH.HasVariable(name)\n"
+    "  local svcHex = DBH.OwnerOf(name)\n"
+    "  if not svcHex then return false end\n"
+    "  local svc, owner = DBH.Handle(svcHex), DBH.OwnerFor(svcHex, name)\n"
+    "  if not svc or not owner then return false end\n"
+    "  local ok, v = pcall(CppCall, svc, 'HasVariable', name, owner)\n"
+    "  return (ok and v) and true or false\n"
+    "end\n"
+    // Writing. Same observed owner and the arity the census saw the game use
+    // ((str,num,lud) / (str,bool,lud) / (str,str,lud)); the setter is chosen
+    // from the Lua value's type.
+    "function DBH.SetVariable(name, value)\n"
+    "  local svcHex = DBH.OwnerOf(name)\n"
+    "  if not svcHex then return false, 'unknown variable (no observed owner yet)' end\n"
+    "  local svc, owner = DBH.Handle(svcHex), DBH.OwnerFor(svcHex, name)\n"
+    "  if not svc or not owner then return false, 'no handle' end\n"
+    "  local t, m = type(value), nil\n"
+    "  if t == 'boolean' then m = 'SetVariableBool'\n"
+    "  elseif t == 'number' then\n"
+    "    if value == math.floor(value) then m = 'SetVariableInt'\n"
+    "    else m = 'SetVariableFloat' end\n"
+    "  elseif t == 'string' then m = 'SetVariableString'\n"
+    "  else return false, 'unsupported value type: ' .. t end\n"
+    "  local ok, e = pcall(CppCall, svc, m, name, value, owner)\n"
+    "  if ok then return true, m end\n"
+    "  return false, tostring(e)\n"
+    "end\n"
+    // The owner-less global store (GS_GLOBAL_VARIABLES) takes just the name, and
+    // only has a value once the game has added it.
+    "function DBH.GlobalVariable(name)\n"
+    "  local svc = DBH.Handle('0x83b95ca0')\n"
+    "  if not svc then return nil end\n"
+    "  local ok, v = pcall(CppCall, svc, 'GetVariableInt', name)\n"
+    "  if ok and v ~= nil then return v end\n"
     "  return nil\n"
     "end\n"
     "return true\n";
@@ -145,7 +289,9 @@ bool Bootstrap(void* L) {
     return false;
   }
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhLog), 0);
-  if (g_pcall(L, 1, 0, 0) != 0) {
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhHandle), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhOwnerFor), 0);
+  if (g_pcall(L, 3, 0, 0) != 0) {
     LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;
@@ -179,6 +325,81 @@ void Tick(void* L, std::uint64_t frame) {
     }
   }
   LuaSetTop(L, top0);
+}
+
+// --- Variable-owner table ---------------------------------------------------
+// Lua cannot be handed a table of pointers (returning one from a C function
+// would need the createtable/setfield half of the API, which the version DB
+// does not carry), so the bindings are published the same way the namespace
+// itself is: as generated Lua source. A mod reads DBH._owners as plain data and
+// calls DBH.Handle/OwnerFor to turn the addresses into real handles.
+
+std::uint32_t g_published_owner_version = 0;
+std::uint64_t g_last_owner_publish_frame = 0;
+constexpr std::uint64_t kOwnerPublishIntervalFrames = 600;  // ~10 s at 60 fps
+
+void AppendLuaSingleQuoted(std::string& out, const char* s) {
+  for (const char* p = s; p != nullptr && *p != '\0'; ++p) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c < 0x20 || c >= 0x7f) continue;  // keep the emitted chunk ASCII
+    if (c == '\'' || c == '\\') out.push_back('\\');
+    out.push_back(static_cast<char>(c));
+  }
+}
+
+bool PublishOwnerTable(void* L) {
+  if (!g_bound || L == nullptr) return false;
+
+  const std::uint32_t count = HookVarOwnerCount();
+  std::string src;
+  src.reserve(256 + static_cast<std::size_t>(count) * 96);
+  src += "if DBH then DBH._owners = {\n";
+  std::uint32_t emitted = 0;
+  char buf[64];
+  for (std::uint32_t i = 0; i < count; ++i) {
+    std::uintptr_t svc = 0;
+    std::uintptr_t owner = 0;
+    const char* name = nullptr;
+    const char* method = nullptr;
+    std::uint32_t hits = 0;
+    if (!HookVarOwnerAt(i, &svc, &name, &owner, &method, &hits)) continue;
+    if (svc == 0 || name == nullptr || name[0] == '\0') continue;
+    std::snprintf(buf, sizeof(buf), "['0x%llx']={['",
+                  static_cast<unsigned long long>(svc));
+    src += buf;
+    AppendLuaSingleQuoted(src, name);
+    src += "']={owner='0x";
+    std::snprintf(buf, sizeof(buf), "%llx", static_cast<unsigned long long>(owner));
+    src += buf;
+    src += "',method='";
+    AppendLuaSingleQuoted(src, (method != nullptr) ? method : "");
+    src += "',hits=";
+    std::snprintf(buf, sizeof(buf), "%u", hits);
+    src += buf;
+    src += "}},\n";
+    ++emitted;
+  }
+  std::snprintf(buf, sizeof(buf), "} DBH._owners_version = %u end\n",
+                HookVarOwnerVersion());
+  src += buf;
+
+  const int top0 = LuaGetTop(L);
+  if (LoadChunk(L, src.data(), src.size(), "=dbh_owners") != 0) {
+    LogWarn("lua_bridge: owner table load failed: %s", TopError(L));
+    LuaSetTop(L, top0);
+    return false;
+  }
+  if (g_pcall(L, 0, 0, 0) != 0) {
+    LogWarn("lua_bridge: owner table call failed: %s", TopError(L));
+    LuaSetTop(L, top0);
+    return false;
+  }
+  LuaSetTop(L, top0);
+  LogInfo("lua_bridge: variable-owner table published: %u binding(s), version %u, "
+          "overflow %llu",
+          emitted, HookVarOwnerVersion(),
+          static_cast<unsigned long long>(HookVarOwnerOverflow()));
+  return true;
 }
 
 // --- Mod loading ------------------------------------------------------------
@@ -359,6 +580,17 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
   if (frame == g_last_tick_frame) return;
   g_last_tick_frame = frame;
   Tick(g_main_state, frame);
+
+  // Republish the variable-owner bindings once the game has made some variable
+  // calls, and again whenever they change. Cheap enough to check every frame and
+  // rebuild at most every ~10 s.
+  if (frame >= g_last_owner_publish_frame + kOwnerPublishIntervalFrames) {
+    g_last_owner_publish_frame = frame;
+    const std::uint32_t v = HookVarOwnerVersion();
+    if (v != g_published_owner_version && PublishOwnerTable(g_main_state)) {
+      g_published_owner_version = v;
+    }
+  }
 }
 
 bool LuaBridgeReady() { return g_bootstrapped; }

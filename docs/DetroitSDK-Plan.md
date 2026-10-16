@@ -1,6 +1,6 @@
 # Detroit: Become Human — SDK / Script Hook — Project Plan
 
-Status: v0.7 (Phases 0-4 done - hook framework + Lua bridge verified live; Phase 4 closed on live game-state reads)
+Status: v0.8 (Phases 0-4 done - hook framework + Lua bridge verified live; DBH 0.6.0 adds owner-based variable reads; Phase 5 next)
 Date: 2026-10-16
 Target: Detroit: Become Human, **Steam** (single build), x64, offline single-player only
 
@@ -238,31 +238,34 @@ Three eventual products, but **built hook-first**:
 
 _(Phases 0-4 complete and verified live. The Lua bridge is proven end to end, the
 frame event is decoupled from `CppCall`, and mods read real game state; the API
-surface is documented in §15/§16 and `docs/lua-api-surface.md`.)_
+surface is documented in §15/§16 and `docs/lua-api-surface.md`. The named-variable
+read path now runs on owners the engine itself passed (§20); it needs one live
+session to confirm before Phase 5.)_
 
 1. **Phase 5 - hardening.** Give each mod its own environment via `setfenv` (a mod
    currently runs in the game's globals and can stomp `DBH._mods` or another
    mod's names), add hot-reload for `mods/*.lua`, and keep the loader
    single-threaded. Boot-crash quarantine and the `mods\disabled` kill switches are
    already in (S18.3).
-2. **Close out variable access.** `GS_GLOBAL_VARIABLES:GetVariableInt(name)` and
-   `GAME_ENGINE_SERVICE`'s `HasGlobalVariable`/`GetGlobalVariableInt` are all dead
-   ends (nil / false for every known name - S18.4, S19.4), as are GameManager's
-   variable methods (constants - S17.1). The probe now records the owner object for
-   every variable call (`owner=0x...`), so the next run identifies the real owners
-   from the map and the read path can be attempted with a genuine object. If that
-   lands, `DBH.GetVariable(name)` is a five-line wrapper over `CppCall`.
-   _(Do not guess an argument for a `lud` slot again - S18.2.)_
+2. **Verify the variable read path live.** `DBH.GetVariable`/`SetVariable`/
+   `HasVariable` now build on owners the engine itself passed (S20.3), and the
+   engine's own reads are logged as `cppret` for comparison (S20.4). Acceptance:
+   a `DBH.GetVariable('X')` result agrees with the `cppret` line for `X` in the
+   same frame, over a session. _(Never guess a value for a `lud` slot - S18.2.)_
+   Also re-probe the owner-less global store *late* in a session: S20.2 shows its
+   variables are only added long after boot, which invalidates the S18.4/S19.4
+   "dead end" reading.
 3. **Chase the hang only if it recurs.** The main-thread breadcrumb (S19.3) will
    name the last action before the freeze; act on that rather than on the current
    guess about the frame-dispatch reentrancy window (S19.2).
 4. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
-   `DBH.Class(name)`, `DBH.Log`/`DBH.OnFrame`, `DBH.Settings` (the 19 ownerless
-   `GS_3D_ENGINE` getters already read real values), and a live-state helper.
+   `DBH.Class(name)`, `DBH.Settings` (the 19 ownerless `GS_3D_ENGINE` getters
+   already read real values), and a live-state helper.
 5. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
    RVAs in the version DB so the Lua surface and the binary are cross-referenced;
    strengthen the three non-unique signatures (registrar, accessor, `SendEvent`).
    `QDT` (634 type descriptors with `New`/`NewPlaced`/`_MT`) is the documented entry
-   point for the object model.
+   point for the object model. `GetCI` is the hottest gameplay call (S20.1) and is
+   still unexplained.
 6. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
    relocates (ASLR) - always `module_base + RVA`.

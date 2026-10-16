@@ -53,4 +53,19 @@ void LogCppCallCensus(int top_n);
 // ours is stuck" from "the engine is stuck outside our code".
 void ReportMainThreadStall(int seconds);
 
+// --- Variable owners --------------------------------------------------------
+// `Get/Set*Variable*` calls on the script-context container take the variable
+// name *and* an owner object. The owner is a real game object, and guessing a
+// value for it faults the engine, so DBHook records the owner the engine itself
+// passes and hands that pointer back to Lua (see docs/phase3-hooks.md S18.2).
+// A binding only exists once the game has actually used it, so these are empty
+// for the first seconds of a session.
+std::uint32_t HookVarOwnerCount();
+std::uint32_t HookVarOwnerVersion();  // bumps on every change; drives republish
+std::uint64_t HookVarOwnerOverflow();
+bool HookVarOwnerAt(std::uint32_t index, std::uintptr_t* service, const char** name,
+                    std::uintptr_t* owner, const char** method, std::uint32_t* hits);
+bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner,
+                        const char** method);
+
 }  // namespace dbh
