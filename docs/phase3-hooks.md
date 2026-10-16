@@ -718,3 +718,68 @@ errors; no frame-rate cost.
 
 The tick lives under the existing frame-dispatcher hook bit (`mask & 0x1`);
 clearing it reverts to the `CppCall` cadence with no rebuild.
+
+## 15. The Lua-visible API surface (introspection, 2026-10-16)
+
+Motivation: now that we can run a mod, ask the VM what it can *see* instead of
+inferring it from `CppCall` traffic. `mods/archive/introspect.lua` enumerates
+`_G` from inside the VM and reports through `DBH.Log`; it is read-only and calls
+no native function. `_G` holds 428 entries:
+
+| kind | count |
+|---|---|
+| native C functions (`what=C`) | 67 |
+| Lua functions (`what=Lua`) | 347 |
+| data tables / strings | 14 |
+
+27 of the 67 C functions are the stock Lua 5.1 standard library, so **40 are the
+engine's own**. Of the 347 Lua functions, 335 are `SCRIPT_EXPRESSION_0x<64-bit
+id>` and 12 are small helpers (`NewVector`, `CompareCI`, `try`, `catch`,
+`get_event`, `ShowTable`, `_ALERT`, ...).
+
+Environment: **`debug` is present**; `io`, `os`, `package`, `bit` are absent.
+`print` is stubbed to a no-op (`print = function (txt) end`) - the engine logs
+through `QDT_Error` / `QDT_Warning`.
+
+### 15.1 The 40 engine C functions
+
+* **Script debugger (live):** `AddBreakpoint`, `RemoveBreakpoint`,
+  `GetBreakpointCount`, `GetBreakpointInfo`, `ForceBreak`,
+  `SetForceBreakOnAssert`, `ErrorHandler`.
+* **Engine bridge:** `CppCall`, `SendEvent`, `GetGameManager`, `GetFunc`.
+* **Luna type system:** `NewSimpleType`, `NewSimpleTypeFromBuffer`,
+  `GetSimpleTypeBuffer`, `GetRegMetatable`, `SetUserDataMetatable`, `HasHandle`,
+  `IsCompatible`, `Retrieve`, `RetrieveByName`, `bitmask`,
+  `GetDbIdFromTypeAndName`, `GetDbTypeFromName`.
+* **Controllers / objects:** `CreateController`, `DestroyController`, `NewOS`,
+  `TryNewOS`, `GetLuaMem`.
+* **Dynamic communicators / events:** `RegisterDynCommunicator`,
+  `UnRegisterDynCommunicator`, `CreateDynCommunicator`, `AddDynAction`,
+  `AddDynAttribute`, `AddDynEvent`, `AddDynEventParam`.
+* **FX:** `InvokeFXEvent`.
+* **File I/O:** `ReadBufferFromFile`, `WriteBufferToFile` - the sandbox keeps a
+  file channel even without `io`.
+* **Logging:** `QDT_Error`, `QDT_Warning`.
+
+### 15.2 The data globals
+
+* `QDScript` - **2,872 class descriptors**, named `GC_*` (game classes) plus
+  services (`GAME_ENGINE_SERVICE`, `AI_CORE_SERVICE`, `GCTRL_INPUT`, ...). This
+  is the complete script-side class registry, and it matches the RE side
+  (`GAME_ENGINE_SERVICE` is the `FUN_140490a10` anchor).
+* `QDR` - the runtime root: `QDR.Luna`, `QDR.GameManager` (**userdata**),
+  `QDR.FX`, `QDR.__goCpt`, plus a UUID-keyed entry.
+* `QDT` / `QDTmp` - logging and formatting tables.
+* `controllerMT` - the controller metatable.
+* `_sCtx` - a string (context name).
+
+### 15.3 What this changes
+
+The bridge was built around a single function (`CppCall`). The VM actually hands
+mods a full API: a class registry (`QDScript`), a runtime root with a live
+`GameManager` userdata (`QDR`), a script debugger, and file I/O. `mods/introspect2.lua`
+(pass 2) dumps the registry and the internals of the key classes.
+
+One limitation to keep in mind: Lua 5.1 does not expose the *address* of a C
+function (`tostring` yields the `CClosure`, `debug.getinfo` yields `what=C`), so
+this surface complements the version DB rather than replacing it.
