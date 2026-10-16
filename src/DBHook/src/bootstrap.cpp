@@ -12,6 +12,7 @@
 #include "hook_engine.h"
 #include "hooks.h"
 #include "log.h"
+#include "lua_bridge.h"
 #include "plugin_host.h"
 #include "process_util.h"
 #include "runtime.h"
@@ -84,6 +85,10 @@ void Bootstrap(HMODULE self) {
   LogAnchor("gcp script-event acc.", rt.gcp_script_event_accessor, false);
   LogAnchor("cppcall handler", rt.cpp_call_handler, rt.cpp_call_by_sig);
   LogAnchor("luna vm manager", rt.luna_vm_manager, false);
+  LogAnchor("lua_tolstring", rt.lua_tolstring, false);
+  LogAnchor("lua_pushcclosure", rt.lua_pushcclosure, false);
+  LogAnchor("luaL_loadbuffer", rt.luaL_loadbuffer, false);
+  LogAnchor("lua_pcall", rt.lua_pcall, false);
 
   // Lua VM probe (read-only). Injected at process start the manager usually does
   // not exist yet; the frame watch reports the first live state(s) instead.
@@ -125,6 +130,10 @@ void Bootstrap(HMODULE self) {
   if (!InstallHooks(rt)) {
     LogWarn("bootstrap: one or more hooks failed to install; see messages above.");
   }
+
+  // Bind the Lua C API for the DBH bridge. The namespace is injected lazily
+  // from the first CppCall (see LuaBridgeOnCppCall).
+  LuaBridgeInit(rt, self);
 
   PluginHostInit(self);
 

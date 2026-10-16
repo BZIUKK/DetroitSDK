@@ -63,6 +63,15 @@ struct TargetVersion {
   Anchor cpp_call_handler;
   // Luna `SendEvent` handler: the native script-event send primitive.
   Anchor send_event;
+
+  // --- Lua 5.1 C API (the game's embedded VM) ----------------------------
+  // Used by the DBH bridge to bootstrap a Lua namespace and load mods. The Lua
+  // C functions share near-identical prologues, so their signatures extend well
+  // past the frame setup to stay unique.
+  Anchor lua_tolstring;     // const char* lua_tolstring(L, idx, size_t* len)
+  Anchor lua_pushcclosure;  // void lua_pushcclosure(L, fn, n)
+  Anchor luaL_loadbuffer;   // int luaL_loadbuffer(L, buff, sz, name)
+  Anchor lua_pcall;         // int lua_pcall(L, nargs, nresults, errfunc)
 };
 
 // Returns the entry whose sha256_hex matches (case-insensitive), or nullptr.

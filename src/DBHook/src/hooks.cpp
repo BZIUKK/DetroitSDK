@@ -11,6 +11,8 @@
 #include "guard.h"
 #include "hook_engine.h"
 #include "log.h"
+#include "lua_abi.h"
+#include "lua_bridge.h"
 #include "process_util.h"
 
 // The Phase 3 detours. Two shapes are used:
@@ -89,14 +91,14 @@ std::uint32_t FrameOf(const Runtime& rt, std::uintptr_t scheduler) {
 // groups methods by service object, and (separately) attributes calls per
 // `lua_State*`.
 
-constexpr std::uintptr_t kLuaStateTopOffset = 0x10;
-constexpr std::uintptr_t kLuaStateBaseOffset = 0x18;
-constexpr std::uintptr_t kLuaTValueSize = 16;
-constexpr std::uintptr_t kLuaTValueTypeOffset = 8;
-constexpr std::uintptr_t kLuaTStringLenOffset = 0x10;
-constexpr std::uintptr_t kLuaTStringDataOffset = 0x18;
-constexpr std::uint32_t kLuaTString = 4u;
-constexpr std::uint32_t kLuaTLightUserData = 2u;
+constexpr std::uintptr_t kLuaStateTopOffset = lua::kTopOffset;
+constexpr std::uintptr_t kLuaStateBaseOffset = lua::kBaseOffset;
+constexpr std::uintptr_t kLuaTValueSize = lua::kTValueSize;
+constexpr std::uintptr_t kLuaTValueTypeOffset = lua::kTValueTypeOffset;
+constexpr std::uintptr_t kLuaTStringLenOffset = lua::kTStringLenOffset;
+constexpr std::uintptr_t kLuaTStringDataOffset = lua::kTStringDataOffset;
+constexpr std::uint32_t kLuaTString = lua::kTString;
+constexpr std::uint32_t kLuaTLightUserData = lua::kTLightUserData;
 
 constexpr int kMaxCppArgs = 8;
 constexpr int kMaxCppSigs = 400;
@@ -379,6 +381,10 @@ extern "C" int DetourCppCall(void* L) {
   if ((n & kCppSampleMask) == 0) {
     ProbeCppCall(L);
   }
+  // DBH bridge: inject the namespace on the first call, then dispatch the
+  // per-frame tick. Safe here because we are inside a Lua C function on the
+  // Lua thread.
+  LuaBridgeOnCppCall(L);
   auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
   return fn(L);
 }

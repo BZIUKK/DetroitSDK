@@ -1,0 +1,242 @@
+#include "lua_bridge.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "guard.h"
+#include "hooks.h"
+#include "log.h"
+#include "lua_abi.h"
+#include "process_util.h"
+#include "runtime.h"
+
+namespace dbh {
+namespace {
+
+// Lua 5.1 C API, resolved from the version DB (see version_db.h).
+using LuaTolStringFn = const char* (*)(void* L, int idx, std::size_t* len);
+using LuaPushCClosureFn = void (*)(void* L, void* fn, int n);
+using LuaLoadBufferFn = int (*)(void* L, const char* buff, std::size_t sz, const char* name);
+using LuaPCallFn = int (*)(void* L, int nargs, int nresults, int errfunc);
+
+LuaTolStringFn g_tolstring = nullptr;
+LuaPushCClosureFn g_pushcclosure = nullptr;
+LuaLoadBufferFn g_loadbuffer = nullptr;
+LuaPCallFn g_pcall = nullptr;
+
+HMODULE g_self = nullptr;
+bool g_bound = false;
+bool g_bootstrapped = false;
+std::uint64_t g_last_tick_frame = 0;
+int g_in_tick = 0;
+
+// --- lua_State stack helpers (Lua 5.1 ABI) ---------------------------------
+
+int LuaGetTop(void* L) {
+  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  std::uintptr_t base = 0;
+  if (!SafeReadPtr(s + lua::kTopOffset, top)) return 0;
+  if (!SafeReadPtr(s + lua::kBaseOffset, base)) return 0;
+  if (top <= base) return 0;
+  return static_cast<int>((top - base) / lua::kTValueSize);
+}
+
+void LuaSetTop(void* L, int idx) {
+  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t base = 0;
+  if (!SafeReadPtr(s + lua::kBaseOffset, base)) return;
+  *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) =
+      base + static_cast<std::uintptr_t>(idx) * lua::kTValueSize;
+}
+
+// Error message currently on top of the stack (or a placeholder).
+const char* TopError(void* L) {
+  if (g_tolstring == nullptr) return "(no lua_tolstring)";
+  const char* s = g_tolstring(L, -1, nullptr);
+  return (s != nullptr) ? s : "(non-string error)";
+}
+
+// --- DBH.Log(msg, ...) — C function exposed to Lua --------------------------
+
+int LuaDbhLog(void* L) {
+  const int n = LuaGetTop(L);
+  char line[512];
+  std::size_t used = 0;
+  for (int i = 1; i <= n && used + 1 < sizeof(line); ++i) {
+    if (i > 1 && used + 1 < sizeof(line)) line[used++] = ' ';
+    std::size_t len = 0;
+    const char* s = (g_tolstring != nullptr) ? g_tolstring(L, i, &len) : nullptr;
+    if (s != nullptr) {
+      const std::size_t c = (len > 320) ? 320 : len;
+      for (std::size_t k = 0; k < c && used + 1 < sizeof(line); ++k) {
+        const unsigned char ch = static_cast<unsigned char>(s[k]);
+        line[used++] = (ch >= 0x20 && ch < 0x7f) ? static_cast<char>(ch) : '.';
+      }
+    } else {
+      const char* t = "<value>";
+      for (; *t != '\0' && used + 1 < sizeof(line); ++t) line[used++] = *t;
+    }
+  }
+  line[used] = '\0';
+  LogInfo("[lua] %s", line);
+  return 0;
+}
+
+// --- Bootstrap / tick -------------------------------------------------------
+
+// Defines the DBH namespace in Lua. The pushed C function arrives as `...`.
+const char* const kBootSrc =
+    "local log = ...\n"
+    "DBH = DBH or {}\n"
+    "DBH.Log = log\n"
+    "DBH.version = '0.4.0'\n"
+    "DBH._tick = nil\n"
+    "function DBH.OnFrame(fn)\n"
+    "  if type(fn) == 'function' then DBH._tick = fn end\n"
+    "end\n"
+    "return true\n";
+
+bool Bootstrap(void* L) {
+  const int top0 = LuaGetTop(L);
+  const std::size_t sz = std::strlen(kBootSrc);
+  if (g_loadbuffer(L, kBootSrc, sz, "=dbh_boot") != 0) {
+    LogError("lua_bridge: bootstrap load failed: %s", TopError(L));
+    LuaSetTop(L, top0);
+    return false;
+  }
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhLog), 0);
+  if (g_pcall(L, 1, 0, 0) != 0) {
+    LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
+    LuaSetTop(L, top0);
+    return false;
+  }
+  LuaSetTop(L, top0);
+  return true;
+}
+
+void Tick(void* L, std::uint64_t frame) {
+  if (g_in_tick != 0) return;
+  const int top0 = LuaGetTop(L);
+  char src[96];
+  std::snprintf(src, sizeof(src), "if DBH and DBH._tick then DBH._tick(%llu) end",
+                static_cast<unsigned long long>(frame));
+  if (g_loadbuffer(L, src, std::strlen(src), "=dbh_tick") == 0) {
+    ++g_in_tick;
+    const int rc = g_pcall(L, 0, 0, 0);
+    --g_in_tick;
+    if (rc != 0) {
+      LogError("lua_bridge: DBH._tick error: %s", TopError(L));
+    }
+  }
+  LuaSetTop(L, top0);
+}
+
+// --- Mod loading ------------------------------------------------------------
+
+void LoadOneMod(void* L, const std::wstring& full, const std::string& name) {
+  FILE* f = _wfopen(full.c_str(), L"rb");
+  if (f == nullptr) {
+    LogWarn("lua_bridge: cannot open mod '%s'", name.c_str());
+    return;
+  }
+  std::fseek(f, 0, SEEK_END);
+  const long sz = std::ftell(f);
+  std::fseek(f, 0, SEEK_SET);
+  if (sz <= 0) {
+    std::fclose(f);
+    LogWarn("lua_bridge: mod '%s' is empty", name.c_str());
+    return;
+  }
+  std::string buf(static_cast<std::size_t>(sz), '\0');
+  const std::size_t got = std::fread(&buf[0], 1, static_cast<std::size_t>(sz), f);
+  std::fclose(f);
+  buf.resize(got);
+
+  const int top0 = LuaGetTop(L);
+  const std::string chunk = "@" + name;
+  if (g_loadbuffer(L, buf.data(), buf.size(), chunk.c_str()) != 0) {
+    LogError("lua_bridge: mod '%s' load error: %s", name.c_str(), TopError(L));
+    LuaSetTop(L, top0);
+    return;
+  }
+  if (g_pcall(L, 0, 0, 0) != 0) {
+    LogError("lua_bridge: mod '%s' run error: %s", name.c_str(), TopError(L));
+  } else {
+    LogInfo("lua_bridge: mod '%s' loaded (%zu bytes)", name.c_str(), buf.size());
+  }
+  LuaSetTop(L, top0);
+}
+
+void LoadMods(void* L) {
+  wchar_t path[MAX_PATH];
+  const DWORD n = GetModuleFileNameW(g_self, path, MAX_PATH);
+  if (n == 0 || n == MAX_PATH) {
+    LogWarn("lua_bridge: could not resolve the DBHook directory; no mods loaded.");
+    return;
+  }
+  std::wstring dir(path, n);
+  const std::size_t slash = dir.find_last_of(L'\\');
+  if (slash == std::wstring::npos) return;
+  dir.resize(slash);
+  const std::wstring mod_dir = dir + L"\\mods";
+  const std::wstring pattern = mod_dir + L"\\*.lua";
+
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) {
+    LogInfo("lua_bridge: no mods folder (%ls); none loaded.", pattern.c_str());
+    return;
+  }
+  int loaded = 0;
+  do {
+    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+    std::wstring wname(fd.cFileName);
+    std::string name(wname.begin(), wname.end());
+    LoadOneMod(L, mod_dir + L"\\" + wname, name);
+    ++loaded;
+  } while (FindNextFileW(h, &fd) != 0);
+  FindClose(h);
+  LogInfo("lua_bridge: scanned mods folder: %d file(s).", loaded);
+}
+
+}  // namespace
+
+void LuaBridgeInit(const Runtime& rt, HMODULE self) {
+  g_self = self;
+  g_tolstring = reinterpret_cast<LuaTolStringFn>(rt.lua_tolstring);
+  g_pushcclosure = reinterpret_cast<LuaPushCClosureFn>(rt.lua_pushcclosure);
+  g_loadbuffer = reinterpret_cast<LuaLoadBufferFn>(rt.luaL_loadbuffer);
+  g_pcall = reinterpret_cast<LuaPCallFn>(rt.lua_pcall);
+  g_bound = (g_tolstring != nullptr) && (g_pushcclosure != nullptr) &&
+            (g_loadbuffer != nullptr) && (g_pcall != nullptr);
+  if (!g_bound) {
+    LogWarn("lua_bridge: Lua C API incomplete; the DBH namespace will not be injected.");
+  }
+}
+
+void LuaBridgeOnCppCall(void* L) {
+  if (L == nullptr || !g_bound) return;
+
+  if (!g_bootstrapped) {
+    g_bootstrapped = true;  // set first so a failure does not retry every call
+    if (Bootstrap(L)) {
+      LogInfo("lua_bridge: DBH namespace injected (lua_State=0x%llx)",
+              static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(L)));
+      LoadMods(L);
+    }
+    g_last_tick_frame = HookFrameCount();
+    return;
+  }
+
+  const std::uint64_t frame = HookFrameCount();
+  if (frame == g_last_tick_frame) return;
+  g_last_tick_frame = frame;
+  Tick(L, frame);
+}
+
+bool LuaBridgeReady() { return g_bootstrapped; }
+
+}  // namespace dbh

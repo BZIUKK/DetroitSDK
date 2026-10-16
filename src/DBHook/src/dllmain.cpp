@@ -17,6 +17,7 @@
 #include "guard.h"
 #include "hook_engine.h"
 #include "hooks.h"
+#include "lua_bridge.h"
 #include "plugin_host.h"
 
 namespace {
@@ -70,6 +71,11 @@ extern "C" __declspec(dllexport) unsigned long long DBHook_ScriptEventCount(void
 // Lua->C++ service-bridge invocations (the primary script-traffic probe).
 extern "C" __declspec(dllexport) unsigned long long DBHook_CppCallCount(void) {
   return dbh::HookCppCallCount();
+}
+
+// 1 once the DBH Lua namespace has been injected, else 0.
+extern "C" __declspec(dllexport) unsigned int DBHook_LuaBridgeReady(void) {
+  return dbh::LuaBridgeReady() ? 1u : 0u;
 }
 
 extern "C" __declspec(dllexport) unsigned long long DBHook_EventCount(unsigned int type) {

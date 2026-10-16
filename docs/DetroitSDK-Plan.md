@@ -1,6 +1,6 @@
 # Detroit: Become Human — SDK / Script Hook — Project Plan
 
-Status: v0.6 (Phases 0–3 done — hook framework live; Phase 4 diagnostics underway)
+Status: v0.6 (Phases 0-3 done - hook framework live; Phase 4 DBH Lua bridge built)
 Date: 2026-10-16
 Target: Detroit: Become Human, **Steam** (single build), x64, offline single-player only
 
@@ -188,9 +188,12 @@ Three eventual products, but **built hook-first**:
 - [x] Hook the game's Lua VM: capture the `lua_State*` (via the Luna VM manager)
       and decode the `CppCall(<receiver>, "Method", …)` surface — full inventory
       in `docs/phase3-hooks.md` §13.6 (77 methods, complete).
-- [ ] Expose a `DBH` namespace to Lua: `DBH.Log`, engine accessors, event subscribe, config.
+- [x] Expose a `DBH` namespace to Lua: `DBH.Log`, `DBH.OnFrame`, `DBH.version`.
+      Injected from the `CppCall` detour via a Lua chunk (`luaL_loadbuffer` +
+      `lua_pcall`); see `docs/phase3-hooks.md` §14.
 - [ ] Load and run `mods/*.lua` with `pcall` isolation; support hot-reload; single-threaded locking
       around the game VM.
+      _(loader + `pcall` isolation done — §14.4; hot-reload and locking pending.)_
 - **Exit:** sample Lua mod reads a game value and reacts to a game event.
 
 ### Phase 5 — Hardening, tooling, distribution
@@ -231,19 +234,19 @@ Three eventual products, but **built hook-first**:
 
 ## 7. Immediate next actions
 
-_(Phases 0–3 complete and verified live. Phase 4 `CppCall` decode built; one
-gameplay run pending to read the census.)_
+_(Phases 0–3 complete and verified live. Phase 4: `CppCall` surface mapped
+(§13.6); the `DBH` namespace + mod loader are built and deployed — awaiting the
+first live run of the bridge.)_
 
-1. **Run the census session.** Launch via the proxy and play gameplay; read the
-   `cppcall[n]: …` lines and the periodic `cppcall census:` block in
-   `DBHook.log`:
-   - the argument signatures reveal what the scripts actually ask of the engine
-     (`CppCall(service, method, …)`), and which `lua_State` is primary;
-   - `cpp=` confirms volume; `faults=0` and a steady frame rate confirm the
-     1-in-16 sampler adds no overhead.
-2. **Interpret the census, then expose `DBH.*`.** Use the observed
-   service/method surface to shape the `DBH` namespace; the `DBH.Log` +
-   frame-event subscription is still the first slice.
+1. **Run the bridge session.** Launch via the proxy and play; read `DBHook.log`
+   for the bridge lines:
+   - `lua_bridge: DBH namespace injected (lua_State=0x…)`,
+   - `[lua] hello from the mod sandbox (DBH 0.4.0)`,
+   - periodic `[lua] heartbeat: frame=… ticks=…`.
+   A green run proves C→Lua injection, the mod loader, and the frame event.
+2. **Grow `DBH.*` from the observed surface** (§13.6): engine accessors
+   (`DBH.Var`, object/`GetCI` access), script-event subscription, config —
+   mirroring the 77 methods.
 3. **Recon in parallel.** Enumerate the `CppCall` / `GAME_ENGINE_SERVICE`
    (`FUN_140490a10`) method surface; strengthen the three non-unique signatures
    (registrar, accessor, `SendEvent`).

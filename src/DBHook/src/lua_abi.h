@@ -1,0 +1,35 @@
+#pragma once
+
+#include <cstdint>
+
+// Lua 5.1 object layout, fixed for the engine's embedded VM. Values verified
+// against the shipped binary (see docs/phase3-hooks.md §13):
+//   * the game's `lua_tolstring` (RVA 0x6B2FE0) has a string fast-path that
+//     returns `TString+0x18` and reads the byte length from `TString+0x10`;
+//   * the `CppCall` dispatcher (RVA 0x54A030) computes the argument count as
+//     `(top - base) / 16`, pinning the `lua_State` stack fields.
+//
+// These are ABI constants (not addresses); they do not drift with the build.
+
+namespace dbh {
+namespace lua {
+
+constexpr std::uintptr_t kTopOffset = 0x10;          // lua_State.top  (StkId)
+constexpr std::uintptr_t kBaseOffset = 0x18;         // lua_State.base (StkId)
+constexpr std::uintptr_t kTValueSize = 16;           // sizeof(TValue)
+constexpr std::uintptr_t kTValueTypeOffset = 8;      // TValue.tt (int)
+constexpr std::uintptr_t kTStringLenOffset = 0x10;   // TString.len (size_t)
+constexpr std::uintptr_t kTStringDataOffset = 0x18;  // TString.data (char[])
+
+constexpr std::uint32_t kTNil = 0u;
+constexpr std::uint32_t kTBool = 1u;
+constexpr std::uint32_t kTLightUserData = 2u;
+constexpr std::uint32_t kTNumber = 3u;
+constexpr std::uint32_t kTString = 4u;
+constexpr std::uint32_t kTTable = 5u;
+constexpr std::uint32_t kTFunction = 6u;
+
+constexpr int kGlobalsIndex = -10002;  // LUA_GLOBALSINDEX
+
+}  // namespace lua
+}  // namespace dbh

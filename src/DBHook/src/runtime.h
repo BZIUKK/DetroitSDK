@@ -28,6 +28,12 @@ struct Runtime {
   std::uintptr_t cpp_call_handler = 0;
   std::uintptr_t send_event = 0;
 
+  // Lua 5.1 C API (embedded VM), used by the DBH bridge.
+  std::uintptr_t lua_tolstring = 0;
+  std::uintptr_t lua_pushcclosure = 0;
+  std::uintptr_t luaL_loadbuffer = 0;
+  std::uintptr_t lua_pcall = 0;
+
   // Provenance: true when the address came from a signature scan (the RVA
   // failed to validate), i.e. the build drifted from the keyed one.
   bool frame_dispatcher_by_sig = false;

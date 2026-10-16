@@ -72,6 +72,29 @@ constexpr TargetVersion kTargets[] = {
          "40 55 56 57 41 56 41 57 48 8D 6C 24 C9 48 81 EC D0 00 00 00 48 C7 45 C7 "
          "FE FF FF FF",
          0},
+
+        // --- Lua 5.1 C API (embedded in the exe; share prologues, so their
+        // signatures extend past the register-save block to stay unique). ---
+        // lua_tolstring(L, idx, len)
+        {0x6B2FE0,
+         "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 "
+         "49 8B F0 8B EA 48 8B F9",
+         0},
+        // lua_pushcclosure(L, fn, n)
+        {0x6B3690,
+         "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B EA 49 63 F8 "
+         "48 8B D1 48 8B D9",
+         0},
+        // luaL_loadbuffer(L, buff, sz, name)
+        {0x6B4750,
+         "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 81 EC 80 "
+         "00 00 00 4C 8B F2 48 8B E9 48 8B D1",
+         0},
+        // lua_pcall(L, nargs, nresults, errfunc)
+        {0x6B4640,
+         "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 40 "
+         "44 8B F2 48 8B F9 48 8B D1 41 8B F1",
+         0},
     },
 };
 

@@ -52,6 +52,11 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
       Resolve(rt, tv.cpp_call_handler, &rt.cpp_call_by_sig, "cpp_call_handler");
   rt.send_event = Resolve(rt, tv.send_event, &rt.send_event_by_sig, "send_event");
 
+  rt.lua_tolstring = Resolve(rt, tv.lua_tolstring, nullptr, "lua_tolstring");
+  rt.lua_pushcclosure = Resolve(rt, tv.lua_pushcclosure, nullptr, "lua_pushcclosure");
+  rt.luaL_loadbuffer = Resolve(rt, tv.luaL_loadbuffer, nullptr, "luaL_loadbuffer");
+  rt.lua_pcall = Resolve(rt, tv.lua_pcall, nullptr, "lua_pcall");
+
   // Phase 3 needs the frame loop and the script-event primitive.
   return rt.frame_dispatcher != 0 && rt.send_event != 0;
 }
