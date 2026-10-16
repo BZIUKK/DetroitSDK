@@ -185,9 +185,9 @@ Three eventual products, but **built hook-first**:
       `lua_State*` capture (`ReadLuaStates`), to find where script traffic
       actually flows and to prove the VM is reachable. See
       `docs/phase3-hooks.md` §13.
-- [ ] Hook the game's Lua registration/init path; retain the `lua_State*`.
-- [ ] Verify `lua_tolstring` (and the rest of the Lua C API) by address; decode
-      `CppCall(service, method, …)` / `SendEvent` payloads.
+- [x] Hook the game's Lua VM: capture the `lua_State*` (via the Luna VM manager)
+      and decode the `CppCall(<receiver>, "Method", …)` surface — full inventory
+      in `docs/phase3-hooks.md` §13.6 (77 methods, complete).
 - [ ] Expose a `DBH` namespace to Lua: `DBH.Log`, engine accessors, event subscribe, config.
 - [ ] Load and run `mods/*.lua` with `pcall` isolation; support hot-reload; single-threaded locking
       around the game VM.

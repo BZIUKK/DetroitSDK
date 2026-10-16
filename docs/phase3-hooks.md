@@ -510,8 +510,75 @@ Script-object globals are namespaced `_Luna_gobjs_<uuid>` / `_Luna_goCpt_<uuid>`
 script-event overrides read like `<uuid>::On` / `<uuid>::Cl` and QDR object
 refs `QDR.<uuid>`.
 
-**Next refinement.** Re-key the census on **(service pointer, method, arg-type
-pattern)** — drop argument *values* — so the surface becomes complete and
-bounded, the service objects can be grouped (methods per pointer), and the
-per-call `lua_State*` can be attributed. That turns this from "a sample" into the
-full API inventory that shapes `DBH.*`.
+**Refinement (implemented, §13.6).** The census was re-keyed on **(service
+pointer, method, arg-type pattern)** — dropping argument *values* — so the
+surface is complete and bounded, service objects can be grouped, and each call is
+attributed to a `lua_State`.
+
+### 13.6 Full `CppCall` inventory (live run, 2026-10-16)
+
+Third session: **the entire first chapter, ~13 min** (19:35:48–19:48:53).
+
+| Metric | Observed |
+|---|---|
+| frames | 45,976 (~59 fps, `+584–594/10s`) |
+| `cpp` | 1,912,005 |
+| `scriptEvents` | 0 |
+| guard faults | **0** |
+| distinct signatures | **278** (0 overflow — complete) |
+| distinct methods | **77** (0 overflow — complete) |
+
+**Argument shape (confirmed).** `CppCall(<receiver>, "Method", <args…>)`. Arg 1
+is a `LIGHTUSERDATA` pointer — the **engine object the method runs on**; arg 2 is
+the method name; args 3+ are typed (`str`/`num`/`bool`/`lud`/`ud`/`tbl`).
+
+**Receiver = engine object.** Shared subsystem objects carry most calls; the
+variable/object manager dominates:
+
+| Receiver | Methods |
+|---|---|
+| `0x83460760` | variable system: `GetVariable{Int,Bool,Float,String,ComInstance,GameObject}`, `SetVariable{Int,Bool,Float,String,ComInstance,GameObject,Vector4X,Vector4Z}`, `AddVariable{Bool,String}`, `HasVariable`, `OutputVariables`, `Duplicate` |
+| `0x859006a0` | object + globals + events: `RegisterObject`, `UnregisterObject`, `ActivateObject`, `DeactivateObject`, `DestroyObject`, `GetGlobalVariableInt`, `SetGlobalVariableInt`, `AddGlobalVariableInt`, `HasGlobalVariable`, `Register/UnregisterScriptEventOverride` |
+| `0x802683f0` | display/quality: `GetDisplayMode`, `GetDisplayResolutionWidth`, `SetFrameRateLimit`, `SetTextureFiltering`, `SetDepthOfField`, `SetAmbientOcclusion`, `StartBenchmark`, `DumpBenchmarkResults` |
+| `0x8589e970` | camera/difficulty/input: `SetCameraSphereSmoothDuration`, `SetCameraRelativeSpeedIco`, `SetCameraRemoveRollIco`, `SetCameraMouseSensibilityX`, `SetCameraInertiaIco`, `SetDifficultyMashFrequencyFactor_1`, `SetDifficultyParTimerFactor_1`, `SetInputVibrationEnabled` |
+| `0x83461b10` | script events: `FirstScriptEventOverride`, `NextScriptEventOverride`, `GetCurrentScriptEventOverrideFunction`, `GetCurrentScriptEventOverrideObjectContext`, `InstantiateObjectPack` |
+| `0x83461de0` | `Evaluate` (expression evaluation) |
+| `0x8346e2c0` | `CallFunction`, `CallFunctionAdvanced`, `CallFunctionWithVariables` |
+| `0x83464270` | `Start`, `SetFile`, `SetDebugName` |
+| `0x83b95ca0` | `AddVariableInt`, `GetVariableInt`, `SetVariableBool`, `SetVariableInt` |
+| `0x802688b0` | `SceneStart`, `SceneEnd`, `Analyze`, `LogStringEx` |
+
+`GetCI` (**181 distinct receivers**) and `GetLabel` (**13**) are **polymorphic** —
+called on per-object instances, not a shared service. So arg 1 is a genuine
+engine object handle and `<receiver, method>` is the dispatch pair.
+
+**`lua_State` attribution.** Calls come overwhelmingly from the main state:
+
+```
+cppcall state[0] = 0x84da0020 : 119341 calls
+cppcall state[1] = 0x1770763a0 :     76 calls
+cppcall state[2] = 0x1c1544e20 :     84 calls
+```
+
+So **`0x84da0020` is the game VM**; the other two are incidental (coroutine
+threads / auxiliary contexts). `SendEvent` remained at 0 all run.
+
+**Method inventory (77).** Variable/object layer: `GetVariable*`, `SetVariable*`,
+`AddVariable*`, `HasVariable`, `HasGlobalVariable`, `OutputVariables`,
+`Get/Set/AddGlobalVariableInt`, `Duplicate`, `Register/UnregisterObject`,
+`Activate/Deactivate/DestroyObject`, `RegisterObjectMapping`,
+`ClearObjectMapping`, `ActivateObjectMappings`, `InstantiateObjectPack`.
+Script control: `Start`, `Stop`, `Evaluate`, `Analyze`, `GetLabel`, `GetCI`,
+`GetObjectID`, `GetRootController`, `DispatchMessage`, `CallFunction`,
+`CallFunctionAdvanced`, `CallFunctionWithVariables`, `SetEntry`, `Initialize`,
+`SetFile`, `SetDebugName`, `Register/UnregisterScriptEventOverride`,
+`First/NextScriptEventOverride`, `GetCurrentScriptEventOverride{Function,ObjectContext}`.
+Scene: `SceneStart`, `SceneEnd`, `ActivateDevices`, `ApplyShaderController`.
+Settings/camera: `SetFrameRateLimit`, `SetTextureFiltering`, `SetDepthOfField`,
+`SetAmbientOcclusion`, `GetDisplayMode`, `GetDisplayResolutionWidth`,
+`SetCamera{SphereSmoothDuration,RelativeSpeedIco,RemoveRollIco,MouseSensibilityX,InertiaIco}`,
+`SetDifficulty{MashFrequencyFactor_1,ParTimerFactor_1}`, `SetInputVibrationEnabled`,
+`SetVariableVector4{X,Z}`. Debug: `LogStringEx`, `StartBenchmark`,
+`DumpBenchmarkResults`.
+
+This is the scripting surface `DBH.*` should mirror.
