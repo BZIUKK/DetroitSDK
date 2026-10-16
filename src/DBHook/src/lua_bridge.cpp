@@ -18,13 +18,38 @@ namespace {
 // Lua 5.1 C API, resolved from the version DB (see version_db.h).
 using LuaTolStringFn = const char* (*)(void* L, int idx, std::size_t* len);
 using LuaPushCClosureFn = void (*)(void* L, void* fn, int n);
-using LuaLoadBufferFn = int (*)(void* L, const char* buff, std::size_t sz, const char* name);
+using LuaLoadFn = int (*)(void* L, void* reader, void* data, const char* chunkname);
 using LuaPCallFn = int (*)(void* L, int nargs, int nresults, int errfunc);
 
 LuaTolStringFn g_tolstring = nullptr;
 LuaPushCClosureFn g_pushcclosure = nullptr;
-LuaLoadBufferFn g_loadbuffer = nullptr;
+LuaLoadFn g_load = nullptr;
 LuaPCallFn g_pcall = nullptr;
+
+// The engine exposes Lua 5.1's `lua_load` (RVA 0x6B4750) — the game inlines
+// `luaL_loadbuffer` at its call sites, building a `LoadS` and passing lauxlib's
+// `getS` reader. We mirror that: pull the source through our own `lua_Reader`
+// over a `LoadS`, exactly as `luaL_loadbuffer` would.
+struct LoadS {
+  const char* s;
+  std::size_t size;
+};
+
+extern "C" const char* DbhChunkReader(void* L, void* ud, std::size_t* sz) {
+  (void)L;
+  LoadS* ls = static_cast<LoadS*>(ud);
+  if (ls->size == 0) return nullptr;  // EOF
+  *sz = ls->size;
+  ls->size = 0;
+  return ls->s;
+}
+
+// Compile `src` onto the Lua stack (pushes the chunk function), like
+// luaL_loadbuffer. Returns 0 on success, else leaves an error string on top.
+int LoadChunk(void* L, const char* src, std::size_t len, const char* name) {
+  LoadS ls{src, len};
+  return g_load(L, reinterpret_cast<void*>(&DbhChunkReader), &ls, name);
+}
 
 HMODULE g_self = nullptr;
 bool g_bound = false;
@@ -102,7 +127,7 @@ const char* const kBootSrc =
 bool Bootstrap(void* L) {
   const int top0 = LuaGetTop(L);
   const std::size_t sz = std::strlen(kBootSrc);
-  if (g_loadbuffer(L, kBootSrc, sz, "=dbh_boot") != 0) {
+  if (LoadChunk(L, kBootSrc, sz, "=dbh_boot") != 0) {
     LogError("lua_bridge: bootstrap load failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;
@@ -123,7 +148,7 @@ void Tick(void* L, std::uint64_t frame) {
   char src[96];
   std::snprintf(src, sizeof(src), "if DBH and DBH._tick then DBH._tick(%llu) end",
                 static_cast<unsigned long long>(frame));
-  if (g_loadbuffer(L, src, std::strlen(src), "=dbh_tick") == 0) {
+  if (LoadChunk(L, src, std::strlen(src), "=dbh_tick") == 0) {
     ++g_in_tick;
     const int rc = g_pcall(L, 0, 0, 0);
     --g_in_tick;
@@ -157,7 +182,7 @@ void LoadOneMod(void* L, const std::wstring& full, const std::string& name) {
 
   const int top0 = LuaGetTop(L);
   const std::string chunk = "@" + name;
-  if (g_loadbuffer(L, buf.data(), buf.size(), chunk.c_str()) != 0) {
+  if (LoadChunk(L, buf.data(), buf.size(), chunk.c_str()) != 0) {
     LogError("lua_bridge: mod '%s' load error: %s", name.c_str(), TopError(L));
     LuaSetTop(L, top0);
     return;
@@ -208,10 +233,10 @@ void LuaBridgeInit(const Runtime& rt, HMODULE self) {
   g_self = self;
   g_tolstring = reinterpret_cast<LuaTolStringFn>(rt.lua_tolstring);
   g_pushcclosure = reinterpret_cast<LuaPushCClosureFn>(rt.lua_pushcclosure);
-  g_loadbuffer = reinterpret_cast<LuaLoadBufferFn>(rt.luaL_loadbuffer);
+  g_load = reinterpret_cast<LuaLoadFn>(rt.lua_load);
   g_pcall = reinterpret_cast<LuaPCallFn>(rt.lua_pcall);
   g_bound = (g_tolstring != nullptr) && (g_pushcclosure != nullptr) &&
-            (g_loadbuffer != nullptr) && (g_pcall != nullptr);
+            (g_load != nullptr) && (g_pcall != nullptr);
   if (!g_bound) {
     LogWarn("lua_bridge: Lua C API incomplete; the DBH namespace will not be injected.");
   }

@@ -85,7 +85,8 @@ constexpr TargetVersion kTargets[] = {
          "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B EA 49 63 F8 "
          "48 8B D1 48 8B D9",
          0},
-        // luaL_loadbuffer(L, buff, sz, name)
+        // lua_load(L, reader, data, chunkname) — the game inlines
+        // luaL_loadbuffer and calls lua_load with lauxlib's getS reader.
         {0x6B4750,
          "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 81 EC 80 "
          "00 00 00 4C 8B F2 48 8B E9 48 8B D1",

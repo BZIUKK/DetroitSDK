@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
       {"send_event", &tv->send_event, false},
       {"lua_tolstring", &tv->lua_tolstring, false},
       {"lua_pushcclosure", &tv->lua_pushcclosure, false},
-      {"luaL_loadbuffer", &tv->luaL_loadbuffer, false},
+      {"lua_load", &tv->lua_load, false},
       {"lua_pcall", &tv->lua_pcall, false},
       {"runtime_context", &tv->runtime_context, true},
       {"luna_vm_manager", &tv->luna_vm_manager, true},

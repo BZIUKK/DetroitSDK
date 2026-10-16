@@ -585,8 +585,8 @@ This is the scripting surface `DBH.*` should mirror.
 
 ## 14. The DBH Lua bridge (Phase 4)
 
-The `CppCall` surface (§13.6) showed where scripts talk *to* the engine; §14 is
-the reverse direction — a `DBH` namespace the engine's Lua can call.
+The `CppCall` surface (ï¿½13.6) showed where scripts talk *to* the engine; ï¿½14 is
+the reverse direction ï¿½ a `DBH` namespace the engine's Lua can call.
 
 ### 14.1 Injection point
 
@@ -595,11 +595,12 @@ The VM is only safe to touch from the Lua thread, so the bridge is driven from t
 the `lua_State` is live, `L->base`/`L->top` are consistent, and the stack can be
 pushed and restored without disturbing the caller.
 
-* **First call** — bootstrap. A Lua chunk (below) is compiled with
-  `luaL_loadbuffer` and run with `lua_pcall`; it receives the `DBH.Log` C function
+* **First call** ï¿½ bootstrap. A Lua chunk (below) is compiled with
+  `lua_load` (through our own reader) and run with `lua_pcall`; it receives the
+  `DBH.Log` C function
   as its vararg. Then every `<dll_dir>\mods\*.lua` is loaded and run, each
   isolated in its own `lua_pcall`.
-* **Later calls** — `DBH._tick`. When the frame counter (`HookFrameCount`)
+* **Later calls** ï¿½ `DBH._tick`. When the frame counter (`HookFrameCount`)
   advances, a one-line chunk `if DBH and DBH._tick then DBH._tick(<frame>) end` is
   compiled and run, invoking the callback registered via `DBH.OnFrame(fn)`.
 
@@ -609,20 +610,33 @@ the game's own `CppCall` never sees our pushes.
 ### 14.2 Why a Lua chunk instead of raw API calls
 
 Only four Lua C functions were needed, and all four were already identified in
-§9/§13:
+ï¿½9/ï¿½13:
 
 | function | RVA |
 |---|---|
 | `lua_tolstring` | `0x6B2FE0` |
 | `lua_pushcclosure` | `0x6B3690` |
-| `luaL_loadbuffer` | `0x6B4750` |
+| `lua_load` | `0x6B4750` |
 | `lua_pcall` | `0x6B4640` |
 
 Defining the namespace in a Lua chunk (rather than hand-rolling `lua_newtable` /
 `lua_setfield` / `lua_setglobal`) drops the need to anchor those functions and
 keeps policy in Lua, where it is easier to extend. The four functions share
 near-identical prologues, so their AOB patterns extend past the register-save
-block; all four verify uniquely (§10).
+block; all four verify uniquely (ï¿½10).
+
+**Correction (found live at the first run).** `0x6B4750` is
+**`lua_load(L, reader, data, chunkname)`**, *not* `luaL_loadbuffer`. The game
+inlines `luaL_loadbuffer` at its call sites: the registration routine builds a
+lauxlib `LoadS { const char* s; size_t size; }` on the stack and calls `lua_load`
+with lauxlib's `getS` reader (RVA `0x6B60B0` - reads `s`/`size`, then zeroes
+`size` to signal EOF). Calling it as `luaL_loadbuffer(L, buff, sz, name)` passed
+the source *string* where a reader *function* was expected, so `lua_load` jumped
+into data and the game died at the first `CppCall` (log ended at `cppmethod[1]`).
+The bridge now supplies its own reader (`DbhChunkReader`) over a `LoadS`,
+reproducing `luaL_loadbuffer`'s behaviour. `lua_tolstring`, `lua_pushcclosure`
+and `lua_pcall` were re-verified against their call sites in the registration
+routine and the `AOB`/disassembly.
 
 ### 14.3 Surface (v0.4.0)
 
@@ -639,12 +653,12 @@ so it depends on the `CppCall` hook being enabled (mask bit `1<<5`).
 ### 14.4 Mods
 
 `<dll_dir>\mods\*.lua` are scanned once at bootstrap and run. A load or run error
-is caught by the `lua_pcall` and logged — it never reaches the game. The sample
+is caught by the `lua_pcall` and logged ï¿½ it never reaches the game. The sample
 `mods/hello.lua` logs at load and then a heartbeat every 300 frames.
 
 ### 14.5 Provenance / exports
 
-* Version DB anchors added: `lua_tolstring`, `lua_pushcclosure`, `luaL_loadbuffer`,
+* Version DB anchors added: `lua_tolstring`, `lua_pushcclosure`, `lua_load`,
   `lua_pcall` (RVA + unique AOB); `verify_anchors` reports 0 failures.
 * New export `DBHook_LuaBridgeReady()` -> 1 once `DBH` is injected.
 * Lua ABI constants factored into `src/DBHook/src/lua_abi.h` (shared with the

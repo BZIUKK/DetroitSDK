@@ -70,7 +70,7 @@ struct TargetVersion {
   // past the frame setup to stay unique.
   Anchor lua_tolstring;     // const char* lua_tolstring(L, idx, size_t* len)
   Anchor lua_pushcclosure;  // void lua_pushcclosure(L, fn, n)
-  Anchor luaL_loadbuffer;   // int luaL_loadbuffer(L, buff, sz, name)
+  Anchor lua_load;          // int lua_load(L, reader, data, chunkname)
   Anchor lua_pcall;         // int lua_pcall(L, nargs, nresults, errfunc)
 };
 

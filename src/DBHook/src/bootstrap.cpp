@@ -87,7 +87,7 @@ void Bootstrap(HMODULE self) {
   LogAnchor("luna vm manager", rt.luna_vm_manager, false);
   LogAnchor("lua_tolstring", rt.lua_tolstring, false);
   LogAnchor("lua_pushcclosure", rt.lua_pushcclosure, false);
-  LogAnchor("luaL_loadbuffer", rt.luaL_loadbuffer, false);
+  LogAnchor("lua_load", rt.lua_load, false);
   LogAnchor("lua_pcall", rt.lua_pcall, false);
 
   // Lua VM probe (read-only). Injected at process start the manager usually does
