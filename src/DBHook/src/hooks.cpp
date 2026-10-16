@@ -133,10 +133,10 @@ std::uint64_t g_method_overflow = 0;
 // the first string argument is the variable *name*: stable across runs and the
 // key to named reads/writes from Lua. Values are still dropped. Bounded,
 // deduped, and sampled at its own (cheaper) rate.
-constexpr int kMaxCppNames = 512;
+constexpr int kMaxCppNames = 768;
 constexpr unsigned kVarSampleMask = 0x03u;  // capture 1 call in 4
 struct CppVarName {
-  char text[120];
+  char text[176];
   std::uint64_t count;
 };
 CppVarName g_cpp_names[kMaxCppNames];
@@ -336,8 +336,29 @@ void ProbeCppCall(void* L) {
   }
 }
 
+// Most of what the scripts pass as a "variable name" is a compiler-minted GUID
+// or engine bookkeeping (`_Luna_goCpt_<uuid>`): useless as an API, and common
+// enough to swamp the bounded table (72k unique in one chapter). Keep only the
+// human-readable ones, which is where the real settings live.
+bool IsHexDigit(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+bool LooksLikeGuid(const char* s) {
+  for (int i = 0; i < 8; ++i) {
+    if (!IsHexDigit(s[i])) return false;
+  }
+  if (s[8] != '-') return false;
+  for (int i = 9; i < 13; ++i) {
+    if (!IsHexDigit(s[i])) return false;
+  }
+  return s[13] == '-';
+}
+
 // Variable-name probe: cheaper than ProbeCppCall and sampled separately. Reads
-// only arg 2 (method) and the first string argument after it.
+// arg 1 (the service handle), arg 2 (the method), and the first string argument
+// after it - which the census patterns show is always the variable *name* in the
+// Get/Set/Add/Has*Variable* forms (`(str,lud)`, `(str,num,lud)`, `(str,str,lud)`).
 void ProbeVarName(void* L) {
   if (L == nullptr) return;
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
@@ -355,20 +376,36 @@ void ProbeVarName(void* L) {
   if (method[0] == '\0') return;
   if (std::strstr(method, "Variable") == nullptr) return;
 
-  char name[64] = {0};
+  char name[80] = {0};
   const int limit = (n > kMaxCppArgs) ? kMaxCppArgs : n;
   for (int i = 2; i < limit; ++i) {
     std::uint32_t tt = 0;
     const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * kLuaTValueSize;
     if (!ReadTag(slot, tt)) break;
     if (tt != kLuaTString) continue;
-    if (!ReadStringValue(slot, name, 56)) return;
+    if (!ReadStringValue(slot, name, 72)) return;
     break;
   }
   if (name[0] == '\0') return;
+  if (std::strncmp(name, "_Luna_", 6) == 0) return;
+  if (LooksLikeGuid(name)) return;
 
-  char key[120];
-  std::snprintf(key, sizeof(key), "%s = %s", method, name);
+  // Arg 1 is the service the variables live on: it says *which* container a name
+  // belongs to (the script-context container, the engine service, ...), so keep
+  // it in the key.
+  std::uintptr_t svc = 0;
+  std::uint32_t tt0 = 0;
+  if (ReadTag(base, tt0) && tt0 == kLuaTLightUserData) {
+    SafeReadPtr(base, svc);
+  }
+
+  char key[176];
+  if (svc != 0) {
+    std::snprintf(key, sizeof(key), "svc=0x%llx \"%s\" = %s",
+                  static_cast<unsigned long long>(svc), method, name);
+  } else {
+    std::snprintf(key, sizeof(key), "\"%s\" = %s", method, name);
+  }
 
   int index = 0;
   bool is_new = false;

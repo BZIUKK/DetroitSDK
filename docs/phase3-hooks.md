@@ -876,3 +876,76 @@ classes carry a singleton, all distinct). Joining that map with the census's
   (`GS_3D_ENGINE`: display mode/resolution, HDR, VSync, shadow/particle/texture
   quality, FPS limit), `GS_TELEMETRY`, and the GUI classes (`GC_GUI_2D/3D`,
   `GS_GUI`).
+
+## 17. Phase 4 follow-up: variable names and the real call convention (2026-10-16)
+
+Two probes ran together: a C-side variable-name capture (bounded, deduped,
+sampled 1-in-4) and `mods/deepapi.lua`, which tried to reach the class
+singletons' methods. Session: 25,622 frames, ~58 fps, **`faults=0`**, no errors.
+
+```
+cppcall census: 198 sigs (0 overflow), 68 methods (0 overflow), 512 var names (72377 overflow)
+```
+
+### 17.1 Game "variable names" are mostly compiler-minted GUIDs
+
+Of the first 512 unique names captured, only **19 are human-readable**:
+
+```
+iDifficultySet, LockFrameRate, TSDone, QDF_initAllStates,
+iKeyBinding_{Cross,Cross_Choice,L1,R1,Square,Square_Choice,Move_Forward,Move_Left},
+iKeybinding_Switch_Cam
+```
+
+Everything else is `_Luna_goCpt_<uuid>`, `_Luna_gobjs_<uuid><uuid>`, or a bare
+GUID — the script compiler mangles a script's own variables into UUIDs, and the
+engine registers each component/object under a UUID-keyed variable. 72,377 more
+unique names went past the cap in one chapter.
+
+So the variable layer is *not* a friendly named API, with the exception of the
+engine's own settings/flags (`iDifficultySet`, `iKeyBinding_*`, `LockFrameRate`,
+`TSDone`). The capture now **drops** GUID/`_Luna_` names (they would swamp the
+table) and keys what remains by the service pointer, so the table stays small and
+says *which container* a name lives on.
+
+### 17.2 The class singletons are bare handles
+
+`getmetatable(QDScript.<CLASS>[""])` is **nil** for all 16 classes probed, so
+`handle:Method()` fails (`attempt to index upvalue 'obj' (a userdata value)`).
+Methods are not reachable through the singleton. The game's own scripts call
+
+```lua
+CppCall(handle, "Method", ...)
+```
+
+directly. `QDR.GameManager` is the exception: it carries its own 168-method
+metatable, so named variable access should go through it.
+
+### 17.3 The census doubles as a signature oracle
+
+Because we sample `CppCall`, the census tells us each method's real arity. That
+is how a mod can call an engine method correctly without guessing:
+
+```
+svc=0x802683f0 "GetFrameRateLimit"                 <- no args at all
+svc=0x83460760 "GetVariableInt" (str,lud)          <- name, then owner
+svc=0x83460760 "SetVariableInt" (str,num,lud)      <- name, value, owner
+```
+
+### 17.4 Receiver addresses: fixed arena vs heap
+
+Receivers below ~`0x90000000` are engine service singletons allocated from a
+deterministic arena and are **stable across runs** (`GC_VARIABLE_CONTAINER`
+`0x83460760`, `GAME_ENGINE_SERVICE` `0x859006A0`, `GS_3D_ENGINE` `0x802683F0`,
+`GC_SCRIPT_CONTEXT` `0x83461B10`, ...). Heap receivers (usually `> 0x100000000`,
+and the `...F8` component instances) move with ASLR, so only 17 of 146 receivers
+repeated between runs. **Class resolution must therefore happen inside the run**
+(`mods/classmap.lua`), never from a stored address.
+
+New surfaces seen this run, pending a name from the map: `0x83B95CA0`
+(`AddVariableInt(str,num)` with *no* owner argument, plus `AddVariableBool`/
+`SetVariableInt` — a second, ownerless variable container), `0x83461DE0`
+(`Evaluate(str,lud)` x13 — a script expression evaluator), `0x8346E2C0`
+(`CallFunction`/`CallFunctionAdvanced` — the script function registry),
+`0x8589E970` (camera/difficulty settings), `0x859E0170` (`RegisterObjectMapping`,
+`GetObjectID`, `ActivateObjectMappings`).
