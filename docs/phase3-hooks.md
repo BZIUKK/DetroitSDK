@@ -1215,3 +1215,221 @@ long after boot. It is read-only; `DBH.SetVariable` exists but nothing calls it.
 three mods. The generated boot chunk and `vars.lua` are both checked for balanced
 blocks/brackets by `tools/check_boot_chunk.py` before deploy - a broken boot chunk
 would kill the bridge silently.
+
+## 21. The 00:07 crash was ours: a cached owner went stale (2026-10-17 00:00-00:08)
+
+### 21.1 Observation
+
+Three launches in one log (00:00:37, 00:01:34, 00:03:33). The last one ended at
+00:07:52.947, immediately after `heartbeat: frame=15000`, mid-stream, at a steady
+~59 fps with `faults=0` - and with no stall report, so the main thread had not
+stopped. The user reported the game crashing as the storyboard/flowchart loaded
+after a chapter completed.
+
+Windows recorded nothing at all: no Application Error, no `Windows Error
+Reporting` 1001, no AppHang, no `%LOCALAPPDATA%\CrashDumps` entry.
+
+### 21.2 Why nothing was recorded: the game writes its own minidumps
+
+The game installs its own unhandled-exception handler and writes a minidump into
+the game directory as `<guid>.dmp`, so the fault never reaches WER. Two dumps
+correspond to these sessions:
+
+```
+00:01:14  e845e768-95a1-4699-bd13-73de5001dbb1.dmp   (session 1)
+00:07:53  f1979084-32fd-43c3-bfac-9d26477d562c.dmp   (session 3 - the crash)
+```
+
+Our own guard is not a fallback either: `guard.cpp` only recovers a fault whose
+RIP is inside DBHook's own module range (`InSelf`), and a fault inside the engine
+is deliberately left to propagate. So `DBHook.crash.log` stayed at 20:09.
+
+`tools/dumpinfo.py` (new) pulls the decisive facts out of these dumps: the
+exception record, the faulting thread's registers, and the stack.
+
+### 21.3 The dump
+
+```
+EXCEPTION : code=0xc0000005  addr=DetroitBecomeHuman.exe + 0x54a5c5  thread=17128
+AV        : read at 0x147b23400  -> not in any module
+```
+
+Thread `17128` is the main/Lua thread (every `[lua]` and census line in the log
+carries it). `0x54a5c5` is RVA `0x54a5c5`; the exe's preferred base was
+`0x7ff7f7fb0000`, matching the `base=` line of every earlier crash log.
+
+### 21.4 The fault site
+
+```
+14054a588:  call 0x1406b2590      ; lua: read the value at stack index edi
+14054a592:  mov  0x8(%rax),%ecx   ; its Lua type tag
+14054a595:  cmp  $0x2,%ecx        ; 2 = LIGHTUSERDATA
+14054a59a:  cmp  $0x7,%ecx        ; 7 = USERDATA (adds 0x30 to the payload)
+14054a5ac:  mov  (%rax),%rcx      ; the raw pointer carried by the lightuserdata
+14054a5c1:  add  $0x8,%rcx
+14054a5c5:  mov  (%rcx),%rax      ; <-- faulted here: *(lud + 8)
+14054a5c8:  lea  0x10(%rbp),%rdx
+14054a5cc:  call *0x8(%rax)       ; virtual call through what it found
+```
+
+So this is `CppCall`'s object-argument marshaller: it takes the pointer inside a
+lightuserdata argument, reads the pointer at `+8`, and calls through `+8` of
+that. The `AV read` address is the operand address, i.e. `lud + 8`, which makes
+`lud = 0x147b23400 - 8 = 0x147b233f8`.
+
+### 21.5 The arithmetic that names us
+
+From this session's own log:
+
+```
+00:04:38.920  cppvar[49]: svc=0x83460760 "SetVariableFloat" = Listener_NearbyDistance owner=0x147b233f8
+00:04:53.229  cppvar[50]: svc=0x83460760 "GetVariableFloat" = Listener_NearbyDistance owner=0x147b233f8
+```
+
+`0x147b233f8` is exactly the owner we had recorded for `Listener_NearbyDistance`.
+The call chain is:
+
+1. `vars.lua` sweeps every 300 frames; frame 15000 is a sweep.
+2. `DBH.GetVariable` is registered last of the four mods, so its sweep runs right
+   after `hello.lua`'s heartbeat - which is the last line in the log.
+3. It resolves `Listener_NearbyDistance` through `DBH.OwnerFor`, gets the cached
+   `0x147b233f8`, and calls
+   `CppCall(0x83460760, 'GetVariableFloat', 'Listener_NearbyDistance', owner)`.
+4. The chapter had ended a moment earlier, so the object behind that pointer had
+   been destroyed and its pages released. The engine's marshaller dereferenced it
+   and faulted.
+
+No hang, no error, 59 fps to the end - exactly what an instantaneous access
+violation on a freed pointer looks like. The other three names in the sweep that
+still had owners (`TSDone`, `SceneStart`, ... on `0xe28806f8`) were last used two
+seconds before the crash, so they were fine; `Listener_NearbyDistance` had not
+been touched for ~3 minutes (~10,800 frames).
+
+### 21.6 The rule that was missing
+
+S18.2 said: never *fabricate* a value for a `lud`. It did not say: never *reuse*
+a stale one. A pointer the engine handed us is only valid while the engine is
+still using the object behind it - and an owner cache that outlives the scene it
+was captured in is the same class of mistake as an invented handle.
+
+### 21.7 The fix (DBH 0.6.1)
+
+Two layers, both in `hooks.cpp`, so nothing about the engine's behaviour changes:
+
+* **Freshness.** `VarOwner` carries `last_frame` (stamped in `RecordVarOwner`,
+  which runs ~1 in 4 engine variable calls) and a binding is refused when it is
+  older than `kOwnerTtlFrames` (1800 frames, ~30 s). A refused lookup logs one
+  line - `cppvar: owner for "X" is N frames old (ttl 1800); read refused` - so the
+  log says why a read stopped resolving.
+* **Liveness.** Before a pointer is handed back it is probed for the same shape
+  the engine needs: the object's own page must be committed and readable *right
+  now* (a fresh `VirtualQuery` - `IsReadable`'s positive region cache can outlive
+  the object), then `*(owner+8)` must be a mapped pointer whose `+8` is module
+  code (`MEM_IMAGE`), because that is what `call *0x8(%rax)` is about to execute.
+  The probe runs inside `GuardRun`, since it reads memory that could be torn down
+  between the query and the read.
+
+Both `HookVarOwnerLookup` (the path a mod reads through) and `HookVarOwnerAt`
+(the path the owner table is published through) apply the filter, so a name that
+is no longer usable also disappears from `DBH._owners` - `DBH.GetVariable` now
+reports `unknown variable (no live observed owner)` rather than attempting the
+call. Because the published table can lose entries as bindings age out, the
+republish condition in `LuaBridgeOnFrame` now fires on a live-count change as well
+as on a version change.
+
+Finally, `LuaDbhOwnerFor` logs one `lua_bridge: owner handout svc=... name=...
+owner=0x...` line per (service, variable, owner) it hands to Lua. If a session
+ever faults inside `CppCall` again, the log now says whether a pointer of ours
+was involved and which object it was.
+
+Deployed as `DBHook.dll` `A1207A35...` (`DBH.version = '0.6.1'`); the game exe hash
+is unchanged (`ECF52321...`).
+
+### 21.8 Offline test
+
+The probe's boundary is the one thing worth testing without the game, because its
+failure modes are asymmetric (accepting a freed owner crashes the session,
+rejecting a live one only costs a read). `tools/probe_check.cpp` mirrors the
+criterion against synthetic objects:
+
+```
+ok    released object (the 0.6.0 crash)              expect=dead  got=dead
+ok    live object, code target in a module           expect=live  got=live
+ok    null                                           expect=dead  got=dead
+ok    tiny address                                   expect=dead  got=dead
+ok    unmapped high address                          expect=dead  got=dead
+ok    mapped object with junk at +8                  expect=dead  got=dead
+ok    reused block pointing at cold data             expect=dead  got=dead
+ok    reused block pointing at a data page           expect=dead  got=dead
+```
+
+Build: `g++ -O1 -o probe_check.exe tools/probe_check.cpp`. Not part of the DLL
+build.
+
+### 21.9 The ground-truth harvest produced nothing
+
+Comparing a `DBH.GetVariable` result with the engine's own read for the same name
+is the acceptance test for the read path (S20.4), but that session's log contains
+**zero** `cppret` lines across all three launches, while the surrounding probes
+worked (`cppvar` 146, `cppcall` 388, `cppmethod` 190, `VAR:` 73).
+
+Two explanations fit and could not be separated after the fact:
+
+* the deployed build `B881F02E...` was written at 23:50:49, while the commit that
+  added the harvest (`8c80e0d`) is stamped 23:52:35 - so the session may simply
+  have run a binary built before the harvest existed. The old binary has since
+  been overwritten and no copy exists, so this can no longer be checked; or
+* the harvest derived its argument count from the call's return value
+  (`nargs = slots - ret`). That is only correct if `ret` is the number of results,
+  and it fails *silently* when it is not.
+
+Either way the dependency is gone: the argument count is now read from `top-base`
+*before* the call, exactly as the census does (`CppCallArgCount`), so the two
+agree by construction, and the first result-bearing call reports itself:
+
+```
+cppret: first result-bearing call: nargs=4 ret=1
+```
+
+or, when there is no result slot above the arguments:
+
+```
+cppret: first call seen with nargs=4 but no result slot above it (ret=0, ...)
+```
+
+That line settles the question on the next session rather than leaving it open.
+
+### 21.10 What the next session should show
+
+* `variable-owner table published: N binding(s) of M recorded, ... ttl 1800
+  frames, ... refused X old / Y dead` after the ~10 s publish interval.
+* `lua_bridge: owner handout ...` for each name that resolves.
+* `VAR:` lines from `vars.lua` for names the engine is currently using, and
+  `unresolved (nil)` (not a crash) for names whose owner has aged out.
+* If *every* name is refused, the liveness criterion is too strict and should be
+  relaxed - the counters in the publish line make that visible immediately.
+
+### 21.11 Other dumps in the game directory, and what they are not
+
+| dump | fault | reading |
+|---|---|---|
+| 20:09:02 / 20:09:26 / 20:09:40 | AV *execute* at `DBHook.dll + 0x42db0` | the S18 fabricated-handle incident, already fixed |
+| 22:53:39 / 22:54:14 | read `0x400000003d` at `exe + 0x46ed18`; a CppCall-region frame and several DBHook frames on the stack | unclassified, needs its own look |
+| 00:01:14 | read `0x0` at `exe + 0x4775c3`, thread 7200 (not the Lua thread), no DBHook or Lua frames | game-internal null deref on a worker thread |
+| 12.10 15:20 | write into `exe + 0x1df2a0f` | predates this work |
+
+`exe + 0x4775c3` is a plain `mov (%rcx),%eax` on a table entry that was null, and
+`exe + 0x46ed18` is reached by a `cmp %rbp,%rbp; je` (i.e. always). Neither is the
+`CppCall` object-argument path, so neither is this bug.
+
+### 21.12 Follow-ups
+
+* **Mods can still kill the process with a bad handle.** Mods call the global
+  `CppCall` directly, so any wrong argument faults the engine outside our guard.
+  Extending the guard to recover faults that occur during a *mod-issued*
+  `CppCall` (and return a Lua error) is the general fix, and belongs with the
+  Phase 5 hardening work.
+* The 22:53/22:54 pair deserves the same dump treatment; a CppCall-region frame
+  is on that stack.
+* `exe + 0x46ed18` and `exe + 0x4775c3` should be recorded in the version DB so a
+  future dump localises faster.

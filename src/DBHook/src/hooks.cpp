@@ -217,17 +217,100 @@ std::uint64_t g_cpp_name_overflow = 0;
 // same pointer back to Lua. The pointer is captured from a call the game made,
 // never synthesised.
 constexpr int kMaxVarOwners = 96;
+// An owner is only valid while the engine is still using it. The pointer is
+// captured from a call the game made, but the *object* behind it is destroyed
+// when the scene changes, and handing such a pointer back after the fact is the
+// same class of mistake as fabricating one: the engine's CppCall marshaller
+// takes an object argument, reads the vtable pointer at `*(owner + 8)` and calls
+// through it, so a freed owner faults the game. DBH 0.6.0 did exactly that with
+// an owner it had cached ~3 minutes earlier and took the session down at the
+// chapter transition (docs/phase3-hooks.md S21). So a binding is only handed
+// back while it is both recent enough and still structurally alive.
+constexpr std::uint64_t kOwnerTtlFrames = 1800;  // ~30 s at 60 fps
+
 struct VarOwner {
   std::uintptr_t service;
   std::uintptr_t owner;
   char name[80];
   char method[48];
   std::uint32_t hits;
+  std::uint64_t last_frame;  // frame count when the engine last used it
+  bool refused_logged;       // one line per binding when it stops being usable
 };
 VarOwner g_var_owners[kMaxVarOwners];
 int g_var_owner_count = 0;
 std::uint64_t g_var_owner_overflow = 0;
+std::uint64_t g_var_owner_stale = 0;  // lookups refused: binding too old
+std::uint64_t g_var_owner_dead = 0;   // lookups refused: owner not a live object
 std::uint32_t g_var_owner_version = 0;  // bumped on every change; the bridge uses it
+
+// Uncached "mapped and readable *right now*". process_util's IsReadable keeps a
+// positive region cache, and a cached 'readable' can outlive the object it was
+// taken for, so the owner check does its own VirtualQuery.
+bool FreshReadable(std::uintptr_t addr, std::size_t len) {
+  if (addr < 0x10000) return false;
+  std::uintptr_t p = addr;
+  const std::uintptr_t end = addr + len;
+  while (p < end) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(p), &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+    const std::uintptr_t region_end =
+        reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (region_end <= p) return false;  // no forward progress
+    p = region_end;
+  }
+  return true;
+}
+
+// Mirrors the two steps the engine performs on an object argument: read the
+// pointer at +8, then call the code pointer at +8 of that. If both steps hold
+// up, the engine can make its call; a freed or reused block fails them. The
+// call target must be module code - that is the one thing the engine's
+// `call *0x8(%rax)` cannot survive without - while the intermediate table is
+// only required to be mapped. Rejecting a live-but-unusual owner costs us a
+// read, accepting a freed one costs the session, so the check errs strict.
+bool OwnerLooksLiveRaw(std::uintptr_t owner) {
+  if (!FreshReadable(owner, 16)) return false;
+  std::uintptr_t vtbl = 0;
+  std::memcpy(&vtbl, reinterpret_cast<const void*>(owner + 8), sizeof(vtbl));
+  if (vtbl < 0x10000 || (vtbl & 7u) != 0) return false;
+  if (!FreshReadable(vtbl, 16)) return false;
+  std::uintptr_t fn = 0;
+  std::memcpy(&fn, reinterpret_cast<const void*>(vtbl + 8), sizeof(fn));
+  if (!FreshReadable(fn, 8)) return false;
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (VirtualQuery(reinterpret_cast<LPCVOID>(fn), &mbi, sizeof(mbi)) == 0) return false;
+  return mbi.Type == MEM_IMAGE;  // the engine is about to call this
+}
+
+struct OwnerProbe {
+  std::uintptr_t owner;
+  bool live;
+};
+
+void OwnerProbeBody(void* ctx) {
+  OwnerProbe* p = static_cast<OwnerProbe*>(ctx);
+  p->live = OwnerLooksLiveRaw(p->owner);
+}
+
+// The probe reads memory we have just validated, but the object could still be
+// torn down underneath us between the query and the read, so it runs inside the
+// guard: a fault here has its RIP inside this module, which is exactly what
+// GuardRun recovers.
+bool OwnerLooksLive(std::uintptr_t owner) {
+  OwnerProbe p{owner, false};
+  if (!GuardRun(&OwnerProbeBody, &p)) return false;
+  return p.live;
+}
+
+bool OwnerUsable(const VarOwner& e) {
+  if (e.owner == 0) return false;
+  const std::uint64_t now = HookFrameCount();
+  if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) return false;
+  return OwnerLooksLive(e.owner);
+}
 
 void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t owner,
                     const char* method) {
@@ -243,6 +326,8 @@ void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t own
         std::snprintf(e.method, sizeof(e.method), "%s", method);
       }
       ++e.hits;
+      e.last_frame = HookFrameCount();
+      e.refused_logged = false;
       return;
     }
   }
@@ -256,6 +341,8 @@ void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t own
   std::snprintf(e.name, sizeof(e.name), "%s", name);
   std::snprintf(e.method, sizeof(e.method), "%s", (method != nullptr) ? method : "");
   e.hits = 1;
+  e.last_frame = HookFrameCount();
+  e.refused_logged = false;
   ++g_var_owner_version;
 }
 
@@ -337,6 +424,22 @@ bool ReadStringValue(std::uintptr_t tv, char* out, std::size_t max) {
   }
   out[n] = '\0';
   return true;
+}
+
+// How many arguments the running Lua C function was given. Lua sets `top` to
+// `base + nargs` when it calls a C function, so this is exact at entry and is
+// what the census uses. It has to be read before the call: afterwards the
+// results sit above the arguments.
+int CppCallArgCount(void* L) {
+  if (L == nullptr) return 0;
+  const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  std::uintptr_t base = 0;
+  if (!SafeReadPtr(state + kLuaStateTopOffset, top)) return 0;
+  if (!SafeReadPtr(state + kLuaStateBaseOffset, base)) return 0;
+  if (top <= base) return 0;
+  const std::intptr_t n = static_cast<std::intptr_t>((top - base) / kLuaTValueSize);
+  return (n > kMaxCppArgs) ? kMaxCppArgs : static_cast<int>(n);
 }
 
 void ProbeCppCall(void* L) {
@@ -633,18 +736,36 @@ void FormatResult(std::uintptr_t res, char* out, std::size_t cap) {
   }
 }
 
-void ProbeCppReturn(void* L, int ret) {
-  if (L == nullptr || ret <= 0) return;
+int g_cpp_ret_diag = 0;  // one-shot: report the first result-bearing call
+
+void ProbeCppReturn(void* L, int nargs, int ret) {
+  if (L == nullptr) return;
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
   std::uintptr_t base = 0;
-  if (!SafeReadPtr(state + lua::kTopOffset, top)) return;
-  if (!SafeReadPtr(state + lua::kBaseOffset, base)) return;
+  if (!SafeReadPtr(state + kLuaStateTopOffset, top)) return;
+  if (!SafeReadPtr(state + kLuaStateBaseOffset, base)) return;
   if (top <= base) return;
-
-  const int slots = static_cast<int>((top - base) / lua::kTValueSize);
-  const int nargs = slots - ret;
   if (nargs < 3 || nargs > kMaxCppArgs) return;  // not a variable-call shape
+
+  // The first result the engine produced sits directly above the arguments it
+  // was given, if it produced one at all.
+  const std::uintptr_t result_slot =
+      base + static_cast<std::uintptr_t>(nargs) * kLuaTValueSize;
+  if (ret <= 0 || result_slot + kLuaTValueSize > top) {
+    if (g_cpp_ret_diag == 0) {
+      g_cpp_ret_diag = 1;
+      LogInfo("cppret: first call seen with nargs=%d but no result slot above it "
+              "(ret=%d, top-base=%lld); nothing to harvest",
+              nargs, ret,
+              static_cast<long long>(static_cast<std::intptr_t>(top - base)));
+    }
+    return;
+  }
+  if (g_cpp_ret_diag == 0) {
+    g_cpp_ret_diag = 1;
+    LogInfo("cppret: first result-bearing call: nargs=%d ret=%d", nargs, ret);
+  }
 
   char method[48] = {0};
   if (!ReadStringValue(base + lua::kTValueSize, method, 40)) return;
@@ -670,8 +791,7 @@ void ProbeCppReturn(void* L, int ret) {
   }
 
   char value[48] = {0};
-  FormatResult(base + static_cast<std::uintptr_t>(slots - ret) * lua::kTValueSize, value,
-               sizeof(value));
+  FormatResult(result_slot, value, sizeof(value));
 
   char key[160];
   if (svc != 0) {
@@ -789,12 +909,19 @@ extern "C" int DetourCppCall(void* L) {
   // per-frame tick. Safe here because we are inside a Lua C function on the
   // Lua thread.
   LuaBridgeOnCppCall(L);
+  // The argument count has to be taken *before* the call: afterwards the
+  // engine's results sit above the arguments, and what `CppCall` returns cannot
+  // be used to recover the argument count (the 0.6.0 harvest assumed the return
+  // value was the result count, and produced no line in any session because of
+  // it). Reading `top - base` here is exactly what the census does, so the two
+  // agree by construction.
+  const int nargs = CppCallArgCount(L);
   auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
   const int ret = fn(L);
   // Sample the *engine's own* variable reads after the call has produced them
   // (same sample window as ProbeVarName, so the two line up).
   if ((n & kVarSampleMask) == 0) {
-    ProbeCppReturn(L, ret);
+    ProbeCppReturn(L, nargs, ret);
   }
   return ret;
 }
@@ -930,33 +1057,92 @@ std::uint32_t HookVarOwnerVersion() { return g_var_owner_version; }
 
 std::uint64_t HookVarOwnerOverflow() { return g_var_owner_overflow; }
 
+std::uint64_t HookVarOwnerTtlFrames() { return kOwnerTtlFrames; }
+
+std::uint64_t HookVarOwnerStaleCount() { return g_var_owner_stale; }
+
+std::uint64_t HookVarOwnerDeadCount() { return g_var_owner_dead; }
+
+std::uint32_t HookVarOwnerLiveCount() {
+  std::lock_guard<std::mutex> lock(CppSigMutex());
+  std::uint32_t n = 0;
+  for (int i = 0; i < g_var_owner_count; ++i) {
+    if (OwnerUsable(g_var_owners[i])) ++n;
+  }
+  return n;
+}
+
 // Enumerate the recorded (service, variable) -> owner bindings. The strings are
 // copies inside hooks.cpp and are never freed, so the pointers stay valid for
-// the caller as long as DBHook is loaded.
+// the caller as long as DBHook is loaded. Only bindings that are still usable
+// (recent and alive) are returned, so a published table never carries a pointer
+// the engine could fault on.
 bool HookVarOwnerAt(std::uint32_t index, std::uintptr_t* service, const char** name,
                     std::uintptr_t* owner, const char** method, std::uint32_t* hits) {
   std::lock_guard<std::mutex> lock(CppSigMutex());
   if (index >= static_cast<std::uint32_t>(g_var_owner_count)) return false;
   const VarOwner& e = g_var_owners[index];
+  if (e.owner == 0 || !OwnerUsable(e)) return false;
   if (service != nullptr) *service = e.service;
   if (name != nullptr) *name = e.name;
   if (owner != nullptr) *owner = e.owner;
   if (method != nullptr) *method = e.method;
   if (hits != nullptr) *hits = e.hits;
-  return e.owner != 0;
+  return true;
 }
 
 // Resolve the owner the engine itself used for one (service, variable) pair.
+// Returns false when the binding is stale or the object no longer looks live,
+// which is the whole point: the caller must not hand the engine a dead pointer.
+// The one-line refusal report is emitted after the lock is dropped.
 bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner,
                         const char** method) {
   if (name == nullptr) return false;
-  std::lock_guard<std::mutex> lock(CppSigMutex());
-  for (int i = 0; i < g_var_owner_count; ++i) {
-    if (g_var_owners[i].service == service &&
-        std::strcmp(g_var_owners[i].name, name) == 0) {
-      if (owner != nullptr) *owner = g_var_owners[i].owner;
-      if (method != nullptr) *method = g_var_owners[i].method;
-      return g_var_owners[i].owner != 0;
+  const VarOwner* refused = nullptr;
+  bool refused_stale = false;
+  std::uint64_t refused_age = 0;
+  {
+    std::lock_guard<std::mutex> lock(CppSigMutex());
+    for (int i = 0; i < g_var_owner_count; ++i) {
+      VarOwner& e = g_var_owners[i];
+      if (e.service != service || std::strcmp(e.name, name) != 0) continue;
+      if (e.owner == 0) return false;
+
+      const std::uint64_t now = HookFrameCount();
+      if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) {
+        ++g_var_owner_stale;
+        if (!e.refused_logged) {
+          e.refused_logged = true;
+          refused = &e;
+          refused_stale = true;
+          refused_age = now - e.last_frame;
+        }
+      } else if (!OwnerLooksLive(e.owner)) {
+        ++g_var_owner_dead;
+        if (!e.refused_logged) {
+          e.refused_logged = true;
+          refused = &e;
+        }
+      } else {
+        if (owner != nullptr) *owner = e.owner;
+        if (method != nullptr) *method = e.method;
+        return true;
+      }
+      break;  // the first match decides
+    }
+  }
+  if (refused != nullptr) {
+    if (refused_stale) {
+      LogInfo("cppvar: owner for \"%s\" is %llu frames old (ttl %llu); read refused "
+              "(svc=0x%llx)",
+              refused->name, static_cast<unsigned long long>(refused_age),
+              static_cast<unsigned long long>(kOwnerTtlFrames),
+              static_cast<unsigned long long>(refused->service));
+    } else {
+      LogInfo("cppvar: owner 0x%llx for \"%s\" is no longer a live object; read refused "
+              "(svc=0x%llx)",
+              static_cast<unsigned long long>(refused->owner), refused->name,
+              static_cast<unsigned long long>(refused->service));
     }
   }
   return false;

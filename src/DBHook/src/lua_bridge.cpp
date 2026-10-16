@@ -168,16 +168,51 @@ int LuaDbhHandle(void* L) {
   return LuaPushLightUserdata(L, p) ? 1 : 0;
 }
 
+// Once per (service, variable, owner), record the exact pointer a mod was given.
+// The read path hands the engine a raw pointer, so if a session ever faults
+// inside CppCall again, the last handout line in the log says whether it was one
+// of ours and which object it was.
+constexpr int kMaxHandoutLogs = 64;
+struct HandoutLog {
+  std::uintptr_t service;
+  std::uintptr_t owner;
+  char name[80];
+};
+HandoutLog g_handout_logs[kMaxHandoutLogs];
+int g_handout_log_count = 0;
+
+void LogOwnerHandout(std::uintptr_t service, const char* name, std::uintptr_t owner) {
+  if (name == nullptr) return;
+  for (int i = 0; i < g_handout_log_count; ++i) {
+    if (g_handout_logs[i].service == service && g_handout_logs[i].owner == owner &&
+        std::strcmp(g_handout_logs[i].name, name) == 0) {
+      return;
+    }
+  }
+  if (g_handout_log_count >= kMaxHandoutLogs) return;
+  HandoutLog& h = g_handout_logs[g_handout_log_count++];
+  h.service = service;
+  h.owner = owner;
+  std::snprintf(h.name, sizeof(h.name), "%s", name);
+  LogInfo("lua_bridge: owner handout svc=0x%llx name=\"%s\" owner=0x%llx",
+          static_cast<unsigned long long>(service), name,
+          static_cast<unsigned long long>(owner));
+}
+
 int LuaDbhOwnerFor(void* L) {
   const char* svc_s = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
   const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 2, nullptr) : nullptr;
   const std::uintptr_t svc = ParseHex(svc_s);
   std::uintptr_t owner = 0;
   const char* method = nullptr;
+  // HookVarOwnerLookup refuses a binding the engine has not used recently or
+  // whose object no longer looks alive, so a mod can never be handed a pointer
+  // the engine would fault on (S21).
   if (svc == 0 || name == nullptr || !HookVarOwnerLookup(svc, name, &owner, &method) ||
       owner == 0) {
     return LuaPushNil(L) ? 1 : 0;
   }
+  LogOwnerHandout(svc, name, owner);
   return LuaPushLightUserdata(L, owner) ? 1 : 0;
 }
 
@@ -191,7 +226,7 @@ const char* const kBootSrc =
     "DBH.Log = log\n"
     "DBH.Handle = handle\n"
     "DBH.OwnerFor = ownerfor\n"
-    "DBH.version = '0.6.0'\n"
+    "DBH.version = '0.6.1'\n"
     "DBH._mods = DBH._mods or {}\n"
     "DBH._owners = DBH._owners or {}\n"
     "function DBH.OnFrame(fn)\n"
@@ -205,6 +240,11 @@ const char* const kBootSrc =
     // itself reads or writes it; DBH._owners (republished from C++ every few
     // seconds) says which service and owner that was, and both the service and
     // the owner are handed back as handles the engine will accept.
+    //
+    // An owner is only in that table while the engine is still using the object
+    // behind it: a scene change frees the old objects, and passing a freed owner
+    // to the engine faults it (S21). So a name stops resolving when the game
+    // stops touching it, and starts again when the game touches it again.
     "local GETTERS = { 'GetVariableInt', 'GetVariableBool', 'GetVariableFloat',"
     " 'GetVariableString' }\n"
     "local function getter_for(m)\n"
@@ -240,7 +280,7 @@ const char* const kBootSrc =
     "      end\n"
     "    end\n"
     "  end\n"
-    "  return nil, 'unknown variable (no observed owner yet)'\n"
+    "  return nil, 'unknown variable (no live observed owner)'\n"
     "end\n"
     "function DBH.HasVariable(name)\n"
     "  local svcHex = DBH.OwnerOf(name)\n"
@@ -255,7 +295,7 @@ const char* const kBootSrc =
     // from the Lua value's type.
     "function DBH.SetVariable(name, value)\n"
     "  local svcHex = DBH.OwnerOf(name)\n"
-    "  if not svcHex then return false, 'unknown variable (no observed owner yet)' end\n"
+    "  if not svcHex then return false, 'unknown variable (no live observed owner)' end\n"
     "  local svc, owner = DBH.Handle(svcHex), DBH.OwnerFor(svcHex, name)\n"
     "  if not svc or not owner then return false, 'no handle' end\n"
     "  local t, m = type(value), nil\n"
@@ -335,6 +375,7 @@ void Tick(void* L, std::uint64_t frame) {
 // calls DBH.Handle/OwnerFor to turn the addresses into real handles.
 
 std::uint32_t g_published_owner_version = 0;
+std::uint32_t g_published_owner_live = 0;
 std::uint64_t g_last_owner_publish_frame = 0;
 constexpr std::uint64_t kOwnerPublishIntervalFrames = 600;  // ~10 s at 60 fps
 
@@ -395,10 +436,13 @@ bool PublishOwnerTable(void* L) {
     return false;
   }
   LuaSetTop(L, top0);
-  LogInfo("lua_bridge: variable-owner table published: %u binding(s), version %u, "
-          "overflow %llu",
-          emitted, HookVarOwnerVersion(),
-          static_cast<unsigned long long>(HookVarOwnerOverflow()));
+  LogInfo("lua_bridge: variable-owner table published: %u binding(s) of %u recorded, "
+          "version %u, ttl %llu frames, overflow %llu, refused %llu old / %llu dead",
+          emitted, HookVarOwnerCount(), HookVarOwnerVersion(),
+          static_cast<unsigned long long>(HookVarOwnerTtlFrames()),
+          static_cast<unsigned long long>(HookVarOwnerOverflow()),
+          static_cast<unsigned long long>(HookVarOwnerStaleCount()),
+          static_cast<unsigned long long>(HookVarOwnerDeadCount()));
   return true;
 }
 
@@ -582,13 +626,19 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
   Tick(g_main_state, frame);
 
   // Republish the variable-owner bindings once the game has made some variable
-  // calls, and again whenever they change. Cheap enough to check every frame and
+  // calls, and again whenever the set changes. "Changes" includes bindings going
+  // *away*: an owner the engine has stopped using ages out of the table, and the
+  // published copy has to lose it too, or a mod would still be holding a handle
+  // the engine-side lookup now refuses. Cheap enough to check every frame and
   // rebuild at most every ~10 s.
   if (frame >= g_last_owner_publish_frame + kOwnerPublishIntervalFrames) {
     g_last_owner_publish_frame = frame;
     const std::uint32_t v = HookVarOwnerVersion();
-    if (v != g_published_owner_version && PublishOwnerTable(g_main_state)) {
+    const std::uint32_t live = HookVarOwnerLiveCount();
+    if ((v != g_published_owner_version || live != g_published_owner_live) &&
+        PublishOwnerTable(g_main_state)) {
       g_published_owner_version = v;
+      g_published_owner_live = live;
     }
   }
 }

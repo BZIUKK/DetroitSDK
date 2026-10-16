@@ -1,6 +1,6 @@
 # Detroit: Become Human — SDK / Script Hook — Project Plan
 
-Status: v0.8 (Phases 0-4 done - hook framework + Lua bridge verified live; DBH 0.6.0 adds owner-based variable reads; Phase 5 next)
+Status: v0.9 (Phases 0-4 done - hook framework + Lua bridge verified live; DBH 0.6.1 fixes a self-inflicted crash caused by a stale cached owner; Phase 5 next)
 Date: 2026-10-16
 Target: Detroit: Become Human, **Steam** (single build), x64, offline single-player only
 
@@ -239,33 +239,40 @@ Three eventual products, but **built hook-first**:
 _(Phases 0-4 complete and verified live. The Lua bridge is proven end to end, the
 frame event is decoupled from `CppCall`, and mods read real game state; the API
 surface is documented in §15/§16 and `docs/lua-api-surface.md`. The named-variable
-read path now runs on owners the engine itself passed (§20); it needs one live
-session to confirm before Phase 5.)_
+read path runs on owners the engine itself passed (§20). The 00:07 crash was that
+path reusing a *stale* owner after the scene changed; §21 documents the dump
+evidence, the freshness + liveness gate that fixes it, and the fact that the
+`cppret` acceptance harness produced no output. Next session verifies 0.6.1.)_
 
-1. **Phase 5 - hardening.** Give each mod its own environment via `setfenv` (a mod
+1. **Verify 0.6.1 live.** Expect `lua_bridge: owner handout ...` lines, `VAR:`
+   values that agree with the engine's own reads, `unresolved (nil)` (not a crash)
+   for names whose owner aged out, and the one-shot `cppret: first result-bearing
+   call: nargs=N ret=R` line. If every name is refused, the liveness criterion is
+   too strict - the `refused X old / Y dead` counters in the publish line say
+   which. _(Never guess a value for a `lud` slot - S18.2 - and never reuse a stale
+   one - S21.)_
+2. **Make mods unable to kill the process.** A mod calling the global `CppCall`
+   with a wrong handle faults the engine outside our guard (S21.11). Extend the
+   guard to recover faults that occur during a mod-issued `CppCall` and return a
+   Lua error instead. This is the general fix and belongs with the rest of
+   Phase 5 hardening.
+3. **Phase 5 - hardening.** Give each mod its own environment via `setfenv` (a mod
    currently runs in the game's globals and can stomp `DBH._mods` or another
    mod's names), add hot-reload for `mods/*.lua`, and keep the loader
    single-threaded. Boot-crash quarantine and the `mods\disabled` kill switches are
    already in (S18.3).
-2. **Verify the variable read path live.** `DBH.GetVariable`/`SetVariable`/
-   `HasVariable` now build on owners the engine itself passed (S20.3), and the
-   engine's own reads are logged as `cppret` for comparison (S20.4). Acceptance:
-   a `DBH.GetVariable('X')` result agrees with the `cppret` line for `X` in the
-   same frame, over a session. _(Never guess a value for a `lud` slot - S18.2.)_
-   Also re-probe the owner-less global store *late* in a session: S20.2 shows its
-   variables are only added long after boot, which invalidates the S18.4/S19.4
-   "dead end" reading.
-3. **Chase the hang only if it recurs.** The main-thread breadcrumb (S19.3) will
-   name the last action before the freeze; act on that rather than on the current
-   guess about the frame-dispatch reentrancy window (S19.2).
-4. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
+4. **Classify the two 22:53/22:54 dumps.** Read `0x400000003d` at `exe + 0x46ed18`
+   with a CppCall-region frame on the stack - the same dump treatment as §21 may
+   settle whether they are ours. Record `exe + 0x46ed18` and `exe + 0x4775c3` in
+   the version DB so a future dump localises faster.
+5. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
    `DBH.Class(name)`, `DBH.Settings` (the 19 ownerless `GS_3D_ENGINE` getters
    already read real values), and a live-state helper.
-5. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
+6. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
    RVAs in the version DB so the Lua surface and the binary are cross-referenced;
    strengthen the three non-unique signatures (registrar, accessor, `SendEvent`).
    `QDT` (634 type descriptors with `New`/`NewPlaced`/`_MT`) is the documented entry
    point for the object model. `GetCI` is the hottest gameplay call (S20.1) and is
    still unexplained.
-6. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
+7. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
    relocates (ASLR) - always `module_base + RVA`.

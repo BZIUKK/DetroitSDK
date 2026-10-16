@@ -60,9 +60,20 @@ void ReportMainThreadStall(int seconds);
 // passes and hands that pointer back to Lua (see docs/phase3-hooks.md S18.2).
 // A binding only exists once the game has actually used it, so these are empty
 // for the first seconds of a session.
+//
+// A recorded pointer is only *valid* while the engine is still using it: the
+// object behind it is destroyed by a scene change, and handing a freed owner
+// back faults the engine exactly like inventing one would. Both accessors below
+// therefore only return a binding that is recent (within the owner TTL) and
+// still structurally alive (the vtable pointer the engine would read at
+// `owner + 8` is present and points at module code). See S21.
 std::uint32_t HookVarOwnerCount();
 std::uint32_t HookVarOwnerVersion();  // bumps on every change; drives republish
 std::uint64_t HookVarOwnerOverflow();
+std::uint64_t HookVarOwnerTtlFrames();
+std::uint64_t HookVarOwnerStaleCount();  // lookups refused: binding too old
+std::uint64_t HookVarOwnerDeadCount();   // lookups refused: owner not live
+std::uint32_t HookVarOwnerLiveCount();   // bindings currently usable
 bool HookVarOwnerAt(std::uint32_t index, std::uintptr_t* service, const char** name,
                     std::uintptr_t* owner, const char** method, std::uint32_t* hits);
 bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner,
