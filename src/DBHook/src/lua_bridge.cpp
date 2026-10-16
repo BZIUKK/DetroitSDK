@@ -183,6 +183,29 @@ void Tick(void* L, std::uint64_t frame) {
 
 // --- Mod loading ------------------------------------------------------------
 
+// A mod that faults takes the game with it: pcall cannot catch an access
+// violation raised inside an engine call. So each mod is stamped into
+// mods\.dbh_state immediately before it runs; if the next launch finds a stamp
+// that is not "ok", that mod killed the previous session, and it is skipped.
+// Deleting mods\.dbh_state clears the quarantine.
+const wchar_t kStateFile[] = L"\\.dbh_state";
+
+std::string ReadStateFile(const std::wstring& path) {
+  FILE* f = _wfopen(path.c_str(), L"rb");
+  if (f == nullptr) return std::string();
+  char buf[128] = {0};
+  const std::size_t got = std::fread(buf, 1, sizeof(buf) - 1, f);
+  std::fclose(f);
+  return std::string(buf, got);
+}
+
+void WriteStateFile(const std::wstring& path, const char* text) {
+  FILE* f = _wfopen(path.c_str(), L"wb");
+  if (f == nullptr) return;
+  std::fwrite(text, 1, std::strlen(text), f);
+  std::fclose(f);  // flush: the stamp has to survive a hard crash
+}
+
 void LoadOneMod(void* L, const std::wstring& full, const std::string& name) {
   FILE* f = _wfopen(full.c_str(), L"rb");
   if (f == nullptr) {
@@ -231,22 +254,43 @@ void LoadMods(void* L) {
   const std::wstring mod_dir = dir + L"\\mods";
   const std::wstring pattern = mod_dir + L"\\*.lua";
 
+  // Kill switches. 'disabled' (or DBH_NO_MODS) turns every mod off without
+  // touching the folder; renaming a mod to *.lua.off disables just that one.
+  const std::wstring disabled = mod_dir + L"\\disabled";
+  wchar_t env[8] = {0};
+  if (GetFileAttributesW(disabled.c_str()) != INVALID_FILE_ATTRIBUTES ||
+      GetEnvironmentVariableW(L"DBH_NO_MODS", env, 8) > 0) {
+    LogInfo("lua_bridge: mods disabled (mods\\disabled or DBH_NO_MODS); none loaded.");
+    return;
+  }
+
   WIN32_FIND_DATAW fd;
   HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE) {
     LogInfo("lua_bridge: no mods folder (%ls); none loaded.", pattern.c_str());
     return;
   }
+  const std::wstring state_path = mod_dir + kStateFile;
+  const std::string quarantined = ReadStateFile(state_path);
   int loaded = 0;
+  int skipped = 0;
   do {
     if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
     std::wstring wname(fd.cFileName);
     std::string name(wname.begin(), wname.end());
+    if (!quarantined.empty() && name == quarantined) {
+      LogWarn("lua_bridge: skipping '%s': it crashed the previous session "
+              "(delete mods\\.dbh_state to retry)", name.c_str());
+      ++skipped;
+      continue;
+    }
+    WriteStateFile(state_path, name.c_str());
     LoadOneMod(L, mod_dir + L"\\" + wname, name);
     ++loaded;
   } while (FindNextFileW(h, &fd) != 0);
   FindClose(h);
-  LogInfo("lua_bridge: scanned mods folder: %d file(s).", loaded);
+  WriteStateFile(state_path, "ok");
+  LogInfo("lua_bridge: scanned mods folder: %d file(s), %d quarantined.", loaded, skipped);
 }
 
 }  // namespace

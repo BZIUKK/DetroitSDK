@@ -136,7 +136,7 @@ std::uint64_t g_method_overflow = 0;
 constexpr int kMaxCppNames = 768;
 constexpr unsigned kVarSampleMask = 0x03u;  // capture 1 call in 4
 struct CppVarName {
-  char text[176];
+  char text[192];
   std::uint64_t count;
 };
 CppVarName g_cpp_names[kMaxCppNames];
@@ -377,6 +377,7 @@ void ProbeVarName(void* L) {
   if (std::strstr(method, "Variable") == nullptr) return;
 
   char name[80] = {0};
+  int name_index = -1;
   const int limit = (n > kMaxCppArgs) ? kMaxCppArgs : n;
   for (int i = 2; i < limit; ++i) {
     std::uint32_t tt = 0;
@@ -384,6 +385,7 @@ void ProbeVarName(void* L) {
     if (!ReadTag(slot, tt)) break;
     if (tt != kLuaTString) continue;
     if (!ReadStringValue(slot, name, 72)) return;
+    name_index = i;
     break;
   }
   if (name[0] == '\0') return;
@@ -399,12 +401,32 @@ void ProbeVarName(void* L) {
     SafeReadPtr(base, svc);
   }
 
-  char key[176];
+  // The trailing lightuserdata is the variable's *owner* object (the game object
+  // the variable hangs off). It is the argument we must not guess at: passing a
+  // service handle where an object is expected faults the game. Record it so the
+  // real owner can be looked up from the class map instead of guessed.
+  std::uintptr_t owner = 0;
+  for (int i = name_index + 1; i < limit; ++i) {
+    std::uint32_t tt = 0;
+    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * kLuaTValueSize;
+    if (!ReadTag(slot, tt)) break;
+    if (tt != kLuaTLightUserData) continue;
+    SafeReadPtr(slot, owner);
+    break;
+  }
+
+  char own[32] = {0};
+  if (owner != 0) {
+    std::snprintf(own, sizeof(own), " owner=0x%llx",
+                  static_cast<unsigned long long>(owner));
+  }
+
+  char key[192];
   if (svc != 0) {
-    std::snprintf(key, sizeof(key), "svc=0x%llx \"%s\" = %s",
-                  static_cast<unsigned long long>(svc), method, name);
+    std::snprintf(key, sizeof(key), "svc=0x%llx \"%s\" = %s%s",
+                  static_cast<unsigned long long>(svc), method, name, own);
   } else {
-    std::snprintf(key, sizeof(key), "\"%s\" = %s", method, name);
+    std::snprintf(key, sizeof(key), "\"%s\" = %s%s", method, name, own);
   }
 
   int index = 0;

@@ -1,19 +1,19 @@
--- DBH mod: find the working path to engine state (read-only).
+-- DBH mod: read engine state via owner-less calls only (read-only).
 --
--- Context from the census, which gives us the real arities:
---   GS_GLOBAL_VARIABLES (0x83B95CA0)  AddVariableInt(str,num) SetVariableInt(str,num)
---                                     SetVariableBool(str,bool) GetVariableInt(..)
---                                     -> holds iKeyBinding_*, iDifficultySet, iControllerType, bIs*
---   GC_VARIABLE_CONTAINER (0x83460760) Get/Set*Variable*(str,[value,]lud)  HasVariable(str,lud)
---                                     -> script-context store (LockFrameRate, TSDone, iCount)
---   GS_3D_ENGINE (0x802683F0)          every Get* is zero-argument
+-- HARD RULE for probes: only call a method with an arity the CppCall census has
+-- observed the game itself use. The previous version guessed an owner for
+-- GC_VARIABLE_CONTAINER:HasVariable(str,lud) and passed a service handle where
+-- the engine expected a game object; it dereferenced it and killed the process.
+-- Positions with a `lud` argument are only safe once we know the real object,
+-- which the census now records as `owner=0x...`.
 --
--- Last run: QDR.GameManager:GetVariableInt(name) returned 7777 for *every* name
--- and GetVariableFloat returned 666.00299 - i.e. constants, so that proxy's
--- variable methods are stubs. This checks the direct paths and the owner
--- argument.
+-- Everything called here is owner-less in the census:
+--   GAME_ENGINE_SERVICE   HasGlobalVariable(str)  GetGlobalVariableInt(str)
+--   GS_GLOBAL_VARIABLES   GetVariableInt(str)
+--   GS_3D_ENGINE          Get*(...)  -- no arguments at all
 
 local say = DBH.Log
+
 local function qd(name)
   local c = QDScript and QDScript[name]
   if type(c) ~= "table" then return nil end
@@ -37,34 +37,33 @@ local function sortedKeys(t)
   return ks
 end
 
-local GV, VC, SC, G3D = qd("GS_GLOBAL_VARIABLES"), qd("GC_VARIABLE_CONTAINER"),
-                         qd("GC_SCRIPT_CONTEXT"), qd("GS_3D_ENGINE")
-local GM = (type(QDR) == "table") and QDR.GameManager or nil
+local GES = qd("GAME_ENGINE_SERVICE")
+local GV = qd("GS_GLOBAL_VARIABLES")
+local G3D = qd("GS_3D_ENGINE")
 
-local NAMES = { "iDifficultySet", "iControllerType", "iKeyBinding_Cross",
-                "bIsCircleAndCrossInverted", "bIsDeviant", "bStress",
-                "DBH_NO_SUCH_VARIABLE" }
+-- Every readable variable name the census has captured.
+local NAMES = {
+  "iDifficultySet", "iControllerType",
+  "iKeyBinding_Cross", "iKeyBinding_Cross_Choice", "iKeyBinding_Square",
+  "iKeyBinding_Square_Choice", "iKeyBinding_Triangle", "iKeyBinding_Triangle_Choice",
+  "iKeyBinding_Circle", "iKeyBinding_L1", "iKeyBinding_R1", "iKeyBinding_L2",
+  "iKeyBinding_R2", "iKeyBinding_Move_Forward", "iKeyBinding_Move_Left",
+  "iKeyBinding_Move_Right", "iKeybinding_Switch_Cam",
+  "bIsCircleAndCrossInverted", "bIsDeviant", "bStress",
+  "LockFrameRate", "TSDone", "SceneStart", "SceneActivated", "iCount",
+}
 
 local function globals()
-  say("DA: === GS_GLOBAL_VARIABLES: GetVariableInt ===")
+  say("DA: === GAME_ENGINE_SERVICE (owner-less) ===")
+  for _, n in ipairs(NAMES) do
+    try("GES.HasGlobalVariable(" .. n .. ")", GES, "HasGlobalVariable", n)
+  end
+  for _, n in ipairs(NAMES) do
+    try("GES.GetGlobalVariableInt(" .. n .. ")", GES, "GetGlobalVariableInt", n)
+  end
+  say("DA: === GS_GLOBAL_VARIABLES (owner-less) ===")
   for _, n in ipairs(NAMES) do
     try("GV.GetVariableInt(" .. n .. ")", GV, "GetVariableInt", n)
-    try("GV.GetVariableInt(" .. n .. ",gv)", GV, "GetVariableInt", n, GV)
-  end
-end
-
-local function container()
-  say("DA: === GC_VARIABLE_CONTAINER: owner matrix ===")
-  local owners = {
-    { "vc", VC }, { "sc", SC }, { "gv", GV }, { "gm", GM },
-  }
-  local names = { "LockFrameRate", "TSDone", "iCount", "DBH_NO_SUCH_VARIABLE" }
-  for _, o in ipairs(owners) do
-    for _, n in ipairs(names) do
-      local tag = "VC owner=" .. o[1] .. " " .. n
-      try(tag .. " HasVariable", VC, "HasVariable", n, o[2])
-      try(tag .. " GetVariableBool", VC, "GetVariableBool", n, o[2])
-    end
   end
 end
 
@@ -91,29 +90,11 @@ local function qdt()
   for i = 1, #ks do
     say("DA: QDTKEY " .. tostring(ks[i]))
   end
-  for i = 1, 3 do
-    local k = ks[i]
-    local d = QDT[k]
-    if type(d) == "table" then
-      -- These are plain Lua functions on the descriptor, not engine calls.
-      if type(d.GetType) == "function" then
-        local ok, v = pcall(function() return d.GetType() end)
-        say("DA: QDT." .. k .. ".GetType() -> " .. (ok and tostring(v) or ("ERR " .. tostring(v))))
-      end
-      if type(d.GetIdFromName) == "function" then
-        local ok, v = pcall(function() return d.GetIdFromName(k) end)
-        say("DA: QDT." .. k .. ".GetIdFromName(self) -> " .. (ok and tostring(v) or ("ERR " .. tostring(v))))
-      end
-    end
-  end
 end
 
 local function main()
-  say("DA: === probe begin ===")
-  say("DA: handles gv=" .. tostring(GV) .. " vc=" .. tostring(VC) ..
-      " sc=" .. tostring(SC) .. " g3d=" .. tostring(G3D))
+  say("DA: === probe begin (safe) ===")
   globals()
-  container()
   gfx()
   qdt()
   say("DA: === probe end ===")
