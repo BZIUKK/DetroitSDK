@@ -42,17 +42,33 @@ fails loudly rather than mis-reading payloads.
 
 ## 2. Where the scripts live
 
-Scanning every entry ≤ 2 MB for the Lua 5.1 signature:
+`SCRIPT_COLLECTION` (0x003F) is the primary bundle: 850 of its 855 entries hold
+**18,258 parseable Lua chunks** (~8.6 k distinct scripts; §3).
 
-| Resource type | entries with Lua |
-|---|---|
-| `SCRIPT_COLLECTION` (0x003F) | 850 of 855 |
-| `SEQUENCE` (0x10C0) | 512 |
-| `DATA_CONTAINER` (0x001D) | 94 |
+The other two types that carry embedded Lua are now swept **exhaustively** —
+every stored byte, streamed straight out of a read-only mmap (`extract_lua.py
+sweep`), rather than the earlier ≤ 2 MB sample:
 
-`SCRIPT_COLLECTION` is the primary bundle: those entries hold **18,258 parseable
-Lua chunks**. (`DATA_CONTAINER` also holds many multi-GB entries that were not
-exhaustively scanned; the same tool can be pointed at it with `--type`.)
+| Resource type | entries | bytes swept | entries w/ Lua | chunks |
+|---|---|---|---|---|
+| `SEQUENCE` (0x10C0) | 5,479 | 360,678,901 | 531 | **3,964** |
+| `DATA_CONTAINER` (0x001D) | 3,265 | 26,284,594,478 | 94 | **94** |
+
+The `SEQUENCE` chunks all share one source name,
+`VARIABLE_ASSIGNMENT_ACTION::Compile` — they are the engine's own compiled
+variable-assignment helper embedded per sequence, not named Luna scripts. The 94
+`DATA_CONTAINER` chunks are `@FXEvent` bodies inside small (≤ 31 KB) containers
+that store their sub-resources uncompressed.
+
+**The great majority of `DATA_CONTAINER` bytes are not raw-scannable.** They sit
+in containers that compress their payloads, so a raw Lua-signature scan cannot
+see through them: the `segs` variant (2,533 entries) is a zlib-deflate segment
+stream, and the larger `DC_INFO`/`DC_DATA` object containers store some of their
+sub-resources as LZMA blocks. Any Lua inside a compressed block is invisible to
+the sweep; reaching it needs the `DC_INFO`/`DC_DATA` framing decoded (a
+follow-on, §6). The raw sweep's `DATA_CONTAINER` total is therefore exactly the
+94 uncompressed `@FXEvent` chunks above — the zlib/LZMA containers are **out of
+reach of a raw scan**.
 
 ## 3. Chunk framing
 
@@ -139,6 +155,9 @@ py -3 tools/bigfile/extract_lua.py dump  --entry 1308 --chunk 14
 
 # write every chunk out as a standalone .luac (name = "{tag}_Human Name")
 py -3 tools/bigfile/extract_lua.py write --type SCRIPT_COLLECTION --out out_luac [--filter S]
+
+# exhaustively stream SEQUENCE + DATA_CONTAINER for embedded Lua (mmap, no RAM load)
+py -3 tools/bigfile/extract_lua.py sweep --types SEQUENCE,DATA_CONTAINER --out out/sweep.tsv
 ```
 
 `lua51_lundump.py` now exposes a `Lundump`/`Proto` API (`parse()`, `render()`)
@@ -303,7 +322,15 @@ code hook, not an archive rewrite.
 - The `QZIP`/`SBCHK` container header is treated as opaque framing — the reader
   locates chunks by signature, not by following the header's own index (which is
   not yet decoded).
-- `DATA_CONTAINER` was only scanned for entries ≤ 2 MB; large containers may hold
-  further scripts.
+- `SEQUENCE` and `DATA_CONTAINER` are now swept **exhaustively**: `extract_lua.py
+  sweep` streamed all 5,479 + 3,265 entries (360 MB + 26.28 GB) through a cached
+  read-only mmap, so no entry was materialised (§2). The 26.6 GB run is I/O-bound
+  (tens of seconds warm, minutes cold), not RAM-bound.
+- The sweep is a **raw byte scan**, so it only sees Lua stored uncompressed. The
+  bulk of `DATA_CONTAINER` is compressed (`segs` = zlib-deflate; the large
+  `DC_INFO`/`DC_DATA` containers hold LZMA blocks), so Lua inside those payloads
+  is **out of reach** until the container framing is decoded — a follow-on, not
+  part of this sweep. The 94 visible chunks are all uncompressed `@FXEvent`
+  bodies.
 - Resource **type names** come from prior art (`QD.BIG.Tool`); the ids and the
   table layout were re-verified against the on-disk index.

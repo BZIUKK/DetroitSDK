@@ -25,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import mmap
 import os
 import struct
 import sys
@@ -134,6 +135,7 @@ class BigFile:
             raise SystemExit("sub-magic mismatch (unexpected index variant)")
         (self.total_files,) = struct.unpack_from(">i", head, 101)
         self.entries_start = 105
+        self._archives: dict[int, mmap.mmap] = {}
         self._load_entries()
 
     def _load_entries(self):
@@ -158,6 +160,30 @@ class BigFile:
         with open(path, "rb") as f:
             f.seek(entry.offset)
             return f.read(n)
+
+    def open_archive(self, package_id: int) -> mmap.mmap:
+        """Return a cached read-only mmap of the archive for `package_id`.
+
+        Streaming paths use this instead of `read()` so multi-GB payloads are
+        paged in on demand and never materialised on the heap. The mmap is kept
+        open for the lifetime of the reader; call `close_archives()` to release.
+        """
+        mm = self._archives.get(package_id)
+        if mm is None:
+            path = self.archive_path(package_id)
+            with open(path, "rb") as f:
+                mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            self._archives[package_id] = mm
+        return mm
+
+    def entry_view(self, entry: Entry):
+        """Return `(mm, start, size)` to stream `entry`'s stored `size` bytes."""
+        return self.open_archive(entry.package_id), entry.offset, entry.size
+
+    def close_archives(self) -> None:
+        for mm in self._archives.values():
+            mm.close()
+        self._archives.clear()
 
     def find(self, type_id: int | None = None, file_id: int | None = None):
         for e in self.entries:

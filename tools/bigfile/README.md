@@ -50,6 +50,7 @@ py -3 tools/bigfile/bigfile.py scan --max-size 2000000
 py -3 tools/bigfile/extract_lua.py list  --type SCRIPT_COLLECTION --filter CppCall --limit 10
 py -3 tools/bigfile/extract_lua.py dump  --entry 1308 --chunk 14
 py -3 tools/bigfile/extract_lua.py write --type SCRIPT_COLLECTION --out out_luac [--filter S]
+py -3 tools/bigfile/extract_lua.py sweep --types SEQUENCE,DATA_CONTAINER --out out/sweep.tsv
 
 py -3 tools/bigfile/script_api.py index     --out out/index.tsv
 py -3 tools/bigfile/script_api.py cppcalls  --out out/calls.tsv --top 30

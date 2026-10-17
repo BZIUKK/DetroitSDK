@@ -8,14 +8,23 @@ reports or writes them. Read-only.
     py -3 tools/bigfile/extract_lua.py list  [--type SCRIPT_COLLECTION] [--filter CppCall] [--limit N]
     py -3 tools/bigfile/extract_lua.py dump  --entry N [--chunk K]
     py -3 tools/bigfile/extract_lua.py write --out DIR [--filter S] [--max-entries N]
+    py -3 tools/bigfile/extract_lua.py sweep [--types SEQUENCE,DATA_CONTAINER] [--out sweep.tsv]
+                                             [--stage sig|parse] [--max-size N]
 
 `list` prints one line per chunk: entry index, file id, source name (the chunk
 name, usually `{uuid}Human Name`), and string-constant count. `--filter` keeps
 only chunks whose string constants contain the substring (case-sensitive).
+
+`sweep` streams every selected entry's stored bytes straight out of a read-only
+mmap (nothing is materialised on the heap) and reports per-type totals plus a
+false-positive rate; `--stage parse` (default) emits one TSV row per chunk,
+`--stage sig` only counts the signatures found. It scans exactly `entry.size`
+bytes, so multi-GB `DATA_CONTAINER` payloads are swept without loading into RAM.
 """
 from __future__ import annotations
 
 import argparse
+import collections
 import os
 import re
 import sys
@@ -24,7 +33,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.dirname(_HERE))
 
-from bigfile import BigFile, LUA_SIG, resolve_type  # noqa: E402
+from bigfile import BigFile, LUA_SIG, resolve_type, type_name  # noqa: E402
 from lua51_lundump import Lundump  # noqa: E402
 
 try:
@@ -49,6 +58,44 @@ def iter_chunks(data: bytes):
             continue
         yield i, end, proto
         pos = end if end > i else i + 1
+
+
+def iter_chunks_view(mm, start: int, end: int, stats: dict | None = None):
+    """Stream `(offset, end, Proto)` for each parseable Lua chunk in `mm[start:end]`.
+
+    Unlike `iter_chunks`, this never copies the container into a `bytes` object:
+    it searches the read-only mmap directly and parses straight out of it, so a
+    multi-GB entry is paged in on demand and the heap only ever holds one parsed
+    prototype. Offsets are absolute archive offsets. A signature hit that fails
+    to parse (or that would run past `end`) is treated as a false positive and
+    the scan resumes one byte later. If `stats` is given it accumulates
+    `hits`, `parsed` and `fail` counts for the attempted hits.
+    """
+    pos = start
+    while True:
+        i = mm.find(LUA_SIG, pos, end)
+        if i < 0:
+            return
+        if stats is not None:
+            stats["hits"] = stats.get("hits", 0) + 1
+        try:
+            lu = Lundump(mm, i)
+            proto = lu.parse()
+            chunk_end = lu.r.p
+        except Exception:
+            if stats is not None:
+                stats["fail"] = stats.get("fail", 0) + 1
+            pos = i + 1
+            continue
+        if chunk_end > end or chunk_end <= i:
+            if stats is not None:
+                stats["fail"] = stats.get("fail", 0) + 1
+            pos = i + 1
+            continue
+        if stats is not None:
+            stats["parsed"] = stats.get("parsed", 0) + 1
+        yield i, chunk_end, proto
+        pos = chunk_end
 
 
 def safe_name(source: str | None, entry_index: int, chunk_no: int) -> str:
@@ -112,6 +159,120 @@ def cmd_dump(bf: BigFile, args):
     print(f"source: {proto.source!r}")
 
 
+def _pkg_dist(counter) -> str:
+    return " ".join(f"pkg{k}={v}" for k, v in sorted(counter.items())) if counter else "-"
+
+
+def cmd_sweep(bf: BigFile, args):
+    """Exhaustively stream every selected entry's stored bytes for Lua 5.1 chunks.
+
+    Unlike `list`/`write`, this never reads a container into memory: it mmaps the
+    archive and searches/parses in place, so the 26 GB `DATA_CONTAINER` set is
+    I/O-bound rather than RAM-bound. Scans exactly `entry.size` bytes (not
+    `padded_size` — the two differ on large containers).
+    """
+    type_ids = list(dict.fromkeys(resolve_type(t) for t in args.types.split(",")))
+    type_set = set(type_ids)
+    parse = args.stage == "parse"
+    if parse:
+        # Lazy import: script_api imports this module, so a top-level import would cycle.
+        from script_api import split_source, first_uuid
+
+    stats = {}
+    for tid in type_ids:
+        stats[tid] = {
+            "entries": 0, "bytes": 0, "with_hits": 0, "hits": 0,
+            "parsed": 0, "fail": 0, "chunks": 0,
+            "pkg_entries": collections.Counter(), "pkg_bytes": collections.Counter(),
+            "names": collections.Counter(),
+        }
+
+    out = None
+    if args.out:
+        parent = os.path.dirname(os.path.abspath(args.out))
+        os.makedirs(parent, exist_ok=True)
+        out = open(args.out, "w", encoding="utf-8", newline="\n")
+    try:
+        if out:
+            if parse:
+                out.write("type\tentry\tfileid\tpkg\tentry_size\tchunk\trel_offset\t"
+                          "size\tsource\ttag\tname\tuuid\n")
+            else:
+                out.write("type\tentry\tfileid\tpkg\tentry_size\thits\toffsets\n")
+
+        for e in bf.entries:
+            if e.type_id not in type_set or e.size == 0:
+                continue
+            if args.max_size and e.size > args.max_size:
+                continue
+            s = stats[e.type_id]
+            s["entries"] += 1
+            s["bytes"] += e.size
+            s["pkg_entries"][e.package_id] += 1
+            s["pkg_bytes"][e.package_id] += e.size
+
+            mm, start, size = bf.entry_view(e)
+            end = start + size
+            entry_hits = 0
+            if parse:
+                view_stats: dict = {}
+                for chunk_no, (off, cend, proto) in enumerate(iter_chunks_view(mm, start, end, view_stats)):
+                    entry_hits += 1
+                    tag, name = split_source(proto.source)
+                    uuid = first_uuid(proto)
+                    s["names"][name] += 1
+                    if out:
+                        out.write("\t".join(str(x) for x in (
+                            e.type_name, e.index, e.file_id, e.package_id, size,
+                            chunk_no, off - start, cend - off, proto.source or "",
+                            tag or "", name, uuid)) + "\n")
+                s["hits"] += view_stats.get("hits", 0)
+                s["parsed"] += view_stats.get("parsed", 0)
+                s["fail"] += view_stats.get("fail", 0)
+                s["chunks"] += entry_hits
+            else:
+                offsets = []
+                pos = start
+                while True:
+                    i = mm.find(LUA_SIG, pos, end)
+                    if i < 0:
+                        break
+                    offsets.append(i)
+                    pos = i + 1
+                entry_hits = len(offsets)
+                s["hits"] += entry_hits
+                if out and entry_hits:
+                    out.write("\t".join(str(x) for x in (
+                        e.type_name, e.index, e.file_id, e.package_id, size,
+                        entry_hits, ",".join(hex(o) for o in offsets))) + "\n")
+            if entry_hits:
+                s["with_hits"] += 1
+    finally:
+        if out:
+            out.close()
+
+    for tid in type_ids:
+        s = stats[tid]
+        print(f"== {type_name(tid)} (0x{tid:04X}) ==")
+        print(f"  entries scanned : {s['entries']}")
+        print(f"  bytes scanned   : {s['bytes']}")
+        print(f"  entries w/ hits : {s['with_hits']}")
+        print(f"  signature hits  : {s['hits']}")
+        if parse:
+            rate = (s["fail"] / s["hits"] * 100) if s["hits"] else 0.0
+            print(f"  chunks parsed   : {s['chunks']}")
+            print(f"  parse failures  : {s['fail']}  (false-positive rate {rate:.4f}%)")
+            print(f"  distinct names  : {len(s['names'])}")
+        print(f"  entries by pkg  : {_pkg_dist(s['pkg_entries'])}")
+        print(f"  bytes by pkg    : {_pkg_dist(s['pkg_bytes'])}")
+    tot_entries = sum(stats[t]["entries"] for t in type_ids)
+    tot_bytes = sum(stats[t]["bytes"] for t in type_ids)
+    tot_chunks = sum(stats[t]["chunks"] for t in type_ids)
+    tot_fail = sum(stats[t]["fail"] for t in type_ids)
+    print(f"-- swept {tot_entries} entries / {tot_bytes} bytes; {tot_chunks} chunk(s) parsed; "
+          f"{tot_fail} parse failure(s)")
+
+
 def cmd_write(bf: BigFile, args):
     type_id = resolve_type(args.type)
     os.makedirs(args.out, exist_ok=True)
@@ -153,6 +314,17 @@ def main(argv=None) -> int:
     p.add_argument("--filter", default=None)
     p.add_argument("--max-entries", type=int, default=0)
     p.set_defaults(func=cmd_write)
+
+    p = sub.add_parser("sweep")
+    p.add_argument("--types", default="SEQUENCE,DATA_CONTAINER",
+                   help="comma-separated type ids/names to sweep (default: %(default)s)")
+    p.add_argument("--out", default=None,
+                   help="write a TSV (one row per chunk in parse mode, per hit entry in sig mode)")
+    p.add_argument("--stage", choices=("sig", "parse"), default="parse",
+                   help="sig = signature offsets/hit counts only; parse = full parse")
+    p.add_argument("--max-size", type=int, default=0,
+                   help="skip entries larger than this many bytes")
+    p.set_defaults(func=cmd_sweep)
 
     args = ap.parse_args(argv)
     bf = BigFile(args.idx)
