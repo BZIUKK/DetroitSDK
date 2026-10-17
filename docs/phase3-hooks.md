@@ -2008,9 +2008,9 @@ scripts state the method names, arities, owners and variable names authoritative
 
 ## 26. Phase 5 hardening: mod isolation, hot reload, and mod-issued CppCall faults (DBH 0.7.0)
 
-This section closes the Phase 5 hardening items. It is a *code* change with a
-live smoke test still outstanding (§26.6), so treat the isolation and reload
-behaviour as implemented-but-unverified until a session exercises them.
+This section closes the Phase 5 hardening items. It is a *code* change, now
+exercised in a live session (§26.6): the isolation, reload and fault-recovery
+behaviour below is verified on a running game, single-player and offline.
 
 ### 26.1 Per-mod environments (`setfenv`)
 
@@ -2114,9 +2114,146 @@ not logged twice.
 
 ### 26.6 Status
 
-Implemented and building clean; **not yet exercised in a live session**. The
-smoke test that would close this out: touch a mod file while the game runs and
-confirm the reload line in `DBHook.log`; and point a mod at a bad object and
-confirm the recovered-foreign-fault line and the Lua error instead of a crash.
+Smoke-tested live with `mods/faulttest.lua` (single-player, offline). As of 0.7.2
+all of it passes:
+
+- **Hot reload: PASSED** (on 0.7.0). Touching `mods\hello.lua` mid-session
+  produced `lua_bridge: mod 'hello.lua' reloaded.` + `mod 'hello.lua' loaded
+  (565 bytes)` and re-ran the top-level chunk.
+- **Fault recovery: PASSED** (on 0.7.2). Three of the five candidates faulted
+  inside the engine and each surfaced as a catchable Lua error rather than taking
+  the process down:
+
+  ```
+  faulttest[2/5]: GetVariableInt("TSDone", object-slot = GAME_ENGINE_SERVICE)
+      -> ok=false err=faulttest.lua:36: DBH: CppCall faulted inside the engine
+  faulttest[3/5]: HasVariable("LockFrameRate", object-slot = GC_VARIABLE_CONTAINER itself)
+      -> ok=false err=faulttest.lua:41: DBH: CppCall faulted inside the engine
+  faulttest[4/5]: GetVariableInt("TSDone", object-slot = GC_SCRIPT_CONTEXT)
+      -> ok=false err=faulttest.lua:46: DBH: CppCall faulted inside the engine
+  faulttest[5/5]: GetVariableComInstance(...) -> ok=true err=nil
+  ```
+
+  Candidates 2-4 faulted at `exe+0x5a4888` and `exe+0x46ed18` (the latter is one
+  of the S22 variants, §22). Each recovery wrote exactly one
+  `guard: foreign fault ... recovered to Lua` line, `frame-watch` reported
+  `faults=3`, and the session carried on - frames advancing, mods ticking - so the
+  logging is bounded and the game survives the fault.
+- **Isolation:** the mods ran in their per-mod environments with no cross-talk.
+
+Two bugs were found on the way, neither of them in the test: §26.7 is the
+re-fault loop that hung 0.7.0, §26.8 the lost non-volatile register that crashed
+0.7.1.
+
+### 26.7 The recovery landing pad was mis-placed: a re-fault loop (DBH 0.7.1)
+
+The first live run of the §26.6 fault test did not crash, but it did not
+recover either: `mods/faulttest.lua` candidate 2 triggered the foreign fault
+(`ERROR guard: foreign fault 0xc0000005 at rip=0x...4888 recovered to Lua`), and
+then the same thread logged `guard: fault 0xc0000005 at rip=0x7ff9818643a3
+recovered (rsp 0x...d70)` **13,406,929 times**, with the same RIP and RSP every
+iteration, until the log reached 1.37 GB and the game hung (frame counter frozen).
+
+`rip = DBHook.dll+0x43a3` is `dbh::GuardRunRecoveringForeign`'s `t_frame = &f`
+store, and the loop was the guard recovering *itself* and resuming at the same
+place forever.
+
+**Root cause: an unusable recovery landing pad.** Recovery resumed at
+`f->recovery`, which is the address of the `recovered:` label taken with
+`&&recovered`. GCC 16.1.0 at `-O2/-O3/-Os` places the address of such a label in
+the frame-*arming* sequence, before the `body(ctx)` call, and never emits the
+`recovered:` block's own code:
+
+```asm
+; 0.7.0, RVA +0x4399 (the value stored in f.recovery)
+347804399: lea    0x30(%rsp),%r8
+34780439e: mov    %rdx,0x28(%rsp)
+3478043a3: mov    %r8,0xa0(%rdx)   ; t_frame = &f   <- faults here, forever
+3478043aa: call   *%rax            ; would re-run body()
+```
+
+The handler rewound `RSP` to `f.rsp` and `RIP` to `+0x4399`, so execution
+re-armed the frame using `%rdx` as it stood in the *faulting* engine frame -
+which is not the TLS block - and faulted on the very next store. A fall-through
+restructure (putting `recovered:` on the normal exit path) was mis-placed the
+same way, so `&&label` is simply unusable for this. `-O1` emitted it correctly;
+`-O2`, `-O3` and `-Os` did not.
+
+Two changes in `guard.cpp` / its `CMakeLists.txt`:
+
+1. **No code label.** The handler now unwinds through the guarded frame's own
+   frame pointer and returns straight to the guarded function's caller with the
+   "faulted" result: `ContextRecord->Rax = 0` (so `GuardRun*` returns `false`),
+   `Rip = [rbp+8]` (that caller's return address), `Rsp = rbp+16` (the stack it
+   expects on return), and `t_frame = f->prev`. `guard.cpp` is built with
+   `-fno-omit-frame-pointer`; `GuardRun` verifies `[rbp+8] ==
+   __builtin_return_address(0)` before arming and disarms recovery (one warning
+   line) if the layout ever stops holding, so a dropped flag degrades to the old
+   propagate-a-fault behaviour rather than corrupting the stack.
+2. **A recovery cap.** A single guarded call may be recovered at most
+   `kMaxFrameRecoveries` (8) times, and only the first `kMaxRecoveryLogs` (3) of
+   those are logged. Past the cap the fault propagates - dump plus one line -
+   instead of spinning and flooding the log. Any future landing-pad bug now
+   fails loudly in seconds instead of hanging the process on a 1.37 GB log.
+
+Restoring `rbp` alone turned out not to be enough to hand the caller back a
+usable context; the next live run recovered the fault and then died. That is
+§26.8.
+
+### 26.8 The unwind dropped the skipped frames' non-volatile registers (DBH 0.7.2)
+
+With §26.7 in, 0.7.1 stopped hanging - and crashed instead, ~1.4 s after mods
+loaded (the game's own reporter wrote `97ed7bcc-...dmp`):
+
+```
+EXCEPTION : code=0xc0000005  AV write at 0x8  (rax = 0)
+fault in  : DBHook.dll + 0x10d93  ->  LuaBridgeRecoveredCppCall (inlined LuaPushNil)
+Rip=+0x10d93  Rbx=0x859008f0  Rbp=0x84da0038  R14=0x802e0020  R13=exe+0x1def610
+```
+
+`LuaBridgeRecoveredCppCall` is `LuaSetTop(L, 0); LuaPushNil(L)`. It read
+`L->base` (at `L+0x18`) as 0, so `L->top` became 0 and the nil-store at `top+8`
+faulted - the `L` it was handed was not a Lua state.
+
+`DetourCppCall` keeps `L` in **rbx** (`mov %rcx,%rbx`, and it stores the same
+register into `CppCallBody.L`) and passes it to the recovery handler. The dump
+pins the real state down twice over: `Rbp = 0x84da0038` is exactly
+`L + lua::kBaseOffset`, so `L = 0x84da0020` - the state the DBH namespace was
+injected into - while `Rbx`, `R13` and `R14` held engine pointers. Only `rbp` was
+being restored.
+
+That is a hole in the §26.7 reasoning, which claimed the other non-volatile
+registers "already hold the caller's value" at the fault. They do not: the x64
+ABI only promises a callee restores the non-volatile registers **when it
+returns**, and every frame between the fault and the unwind target never
+returned. `RunCppCall` shows it directly - `mov %rcx,%rbx`, it keeps `ctx` in rbx
+- so even skipping that single DBHook frame loses it. `-ffixed-*` on `guard.cpp`
+cannot help either: the clobbering happens *below* the guard.
+
+The fix, mirroring what a normal prologue would have done:
+
+- `TlsFrame` gains `nv[7]`: `rbx, rsi, rdi, r12, r13, r14, r15`.
+- `CaptureCallerRegisters()` snapshots them with inline asm **before** `body(ctx)`
+  runs. That is sound precisely because `guard.cpp` is built with
+  `-ffixed-rbx/rsi/rdi/r12/r13/r14/r15`: the guarded function never writes those
+  registers and, needing none of them, saves none either - so at capture time they
+  still hold the *caller's* values.
+- `UnwindToGuardCaller()` writes them back into `ContextRecord` (`Rbx 0x90`,
+  `Rsi 0xA8`, `Rdi 0xB0`, `R12 0xD8`, `R13 0xE0`, `R14 0xE8`, `R15 0xF0`)
+  alongside `Rax`/`Rbp`/`Rsp`/`Rip`.
+- `-mgeneral-regs-only` keeps the guarded function off `xmm6-15`, which the unwind
+  does not restore (`DetourCppCall` uses none of them either).
+
+Verified by disassembly: the guarded body is still `push %rbp`-only, writes no
+non-volatile GPR, uses no XMM, and captures the seven registers immediately
+before `call *%r9`; the handler restores all seven plus `Rax`/`Rbp`/`Rsp`/`Rip`
+before unlinking `t_frame`.
+
+**Belt and braces.** Independently, `LuaGetTop`, `LuaSetTop`, `LuaPushNil`,
+`LuaPushBool` and `LuaPushLightUserdata` now treat a zero `base`/`top` as
+unusable. `SafeReadPtr` succeeding only means the field was *readable*, not that
+the pointer it returned is one - which is exactly how a bogus `L` became
+`*(top + 8) = 0` with `top == 0`. A bad handle now degrades to a no-op instead of
+killing the process.
 
 

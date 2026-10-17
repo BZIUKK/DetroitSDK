@@ -87,13 +87,20 @@ std::atomic<int> g_cpp_fault{0};
 std::uint64_t g_mod_cpp_faults = 0;
 
 // --- lua_State stack helpers (Lua 5.1 ABI) ---------------------------------
+//
+// Every helper below treats a zero `base`/`top` as "not usable": SafeReadPtr
+// succeeding only means the field was readable, not that the pointer it returned
+// is one. Passing a non-lua_State here is a real failure mode - a recovered fault
+// once handed the bridge a value the faulting engine frame had left in rbx, and
+// the resulting `*(top + 8) = 0` with top == 0 killed the process
+// (docs/phase3-hooks.md 26.7).
 
 int LuaGetTop(void* L) {
   const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
   std::uintptr_t base = 0;
-  if (!SafeReadPtr(s + lua::kTopOffset, top)) return 0;
-  if (!SafeReadPtr(s + lua::kBaseOffset, base)) return 0;
+  if (!SafeReadPtr(s + lua::kTopOffset, top) || top == 0) return 0;
+  if (!SafeReadPtr(s + lua::kBaseOffset, base) || base == 0) return 0;
   if (top <= base) return 0;
   return static_cast<int>((top - base) / lua::kTValueSize);
 }
@@ -101,7 +108,7 @@ int LuaGetTop(void* L) {
 void LuaSetTop(void* L, int idx) {
   const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t base = 0;
-  if (!SafeReadPtr(s + lua::kBaseOffset, base)) return;
+  if (!SafeReadPtr(s + lua::kBaseOffset, base) || base == 0) return;
   *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) =
       base + static_cast<std::uintptr_t>(idx) * lua::kTValueSize;
 }
@@ -114,7 +121,7 @@ void LuaSetTop(void* L, int idx) {
 bool LuaPushLightUserdata(void* L, std::uintptr_t p) {
   const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
-  if (!SafeReadPtr(s + lua::kTopOffset, top)) return false;
+  if (!SafeReadPtr(s + lua::kTopOffset, top) || top == 0) return false;
   *reinterpret_cast<std::uintptr_t*>(top) = p;
   *reinterpret_cast<std::uint32_t*>(top + lua::kTValueTypeOffset) = lua::kTLightUserData;
   *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = top + lua::kTValueSize;
@@ -124,7 +131,7 @@ bool LuaPushLightUserdata(void* L, std::uintptr_t p) {
 bool LuaPushNil(void* L) {
   const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
-  if (!SafeReadPtr(s + lua::kTopOffset, top)) return false;
+  if (!SafeReadPtr(s + lua::kTopOffset, top) || top == 0) return false;
   *reinterpret_cast<std::uint32_t*>(top + lua::kTValueTypeOffset) = lua::kTNil;
   *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = top + lua::kTValueSize;
   return true;
@@ -134,7 +141,7 @@ bool LuaPushNil(void* L) {
 bool LuaPushBool(void* L, bool v) {
   const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
-  if (!SafeReadPtr(s + lua::kTopOffset, top)) return false;
+  if (!SafeReadPtr(s + lua::kTopOffset, top) || top == 0) return false;
   *reinterpret_cast<int*>(top) = v ? 1 : 0;
   *reinterpret_cast<std::uint32_t*>(top + lua::kTValueTypeOffset) = lua::kTBool;
   *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = top + lua::kTValueSize;

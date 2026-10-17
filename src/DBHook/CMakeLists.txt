@@ -47,6 +47,20 @@ target_compile_definitions(DBHook PRIVATE
   _UNICODE
 )
 
+# guard.cpp's fault recovery unwinds through the guarded frame's rbp and hands the
+# caller's non-volatile registers back, so:
+#   * -fno-omit-frame-pointer keeps the frame pointer the unwind walks through
+#     (GuardRun verifies the layout at run time and disarms recovery without it);
+#   * -ffixed-rbx/rsi/rdi/r12-r15 keep the guarded function from writing those
+#     registers, which is what makes the pre-body capture in
+#     CaptureCallerRegisters the caller's values rather than the guard's; and
+#   * -mgeneral-regs-only keeps the guarded function off xmm6-15, which the unwind
+#     does not restore.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(src/guard.cpp PROPERTIES COMPILE_OPTIONS
+    "-fno-omit-frame-pointer;-ffixed-rbx;-ffixed-rsi;-ffixed-rdi;-ffixed-r12;-ffixed-r13;-ffixed-r14;-ffixed-r15;-mgeneral-regs-only")
+endif()
+
 if(MINGW)
   # Avoid a dependency on libgcc/libstdc++/libwinpthread runtime DLLs so
   # DBHook.dll can be dropped next to the game with no extra runtimes.

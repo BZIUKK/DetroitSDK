@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 
 #include "dbhsdk/aob.h"
@@ -12,11 +13,43 @@
 namespace dbh {
 namespace {
 
+// One guarded call, linked on the calling thread's list.
+//
+// Recovery deliberately does NOT resume inside the guarded function. That needs
+// an address-taken label (`&&recovered`), and GCC 16.1.0 at -O2/-O3/-Os places
+// such a label's address in the frame-arm sequence *before* the body call, so a
+// recovered fault re-armed the frame and re-ran the body - observed live as an
+// infinite re-fault loop, 13.4M log lines, a 1.33 GB log and a hung game
+// (docs/phase3-hooks.md 26.7). Both the original and a fall-through restructure
+// were mis-placed, so the mechanism is gone entirely.
+//
+// Instead the handler unwinds through the saved frame pointer straight to the
+// guarded function's caller and hands it the "faulted" result: [rbp+8] is that
+// caller's return address and rbp+16 is the stack pointer it expects on return.
+// This requires guard.cpp to be built with -fno-omit-frame-pointer, which
+// GuardRun checks at run time before arming (see there).
+//
+// The unwound caller is entitled to see the *non-volatile* registers exactly as
+// it left them, and here the ABI is no help: it only promises a callee restores
+// them when it returns, and every frame between the fault and this one never
+// returned - so at the fault they hold whatever the deepest faulting frame was
+// using. rbp is recovered from [rbp] above; the rest are captured by the guard
+// before the body runs (see CaptureCallerRegisters) and put back by the handler.
 struct TlsFrame {
-  std::uintptr_t rsp;
-  void* recovery;
+  std::uintptr_t* rbp;  // frame pointer of the guarded function; null = unarmed
+  std::uintptr_t rsp;   // guarded frame's RSP when armed (logged only)
   TlsFrame* prev;
   bool recover_foreign;
+  // Recoveries of this one guarded call. A recovery that keeps re-faulting is a
+  // bug; past the cap the handler stops recovering so the fault propagates -
+  // with a dump and one log line - instead of spinning and flooding the log.
+  std::uint32_t recoveries;
+  // The caller's non-volatile registers as they stood when the body was called:
+  // rbx, rsi, rdi, r12, r13, r14, r15. A live fault at rip=...d93 lost rbx -
+  // which DetourCppCall holds the lua_State in - so the recovery handed a bogus
+  // pointer to the Lua bridge and the game died on a write to [0+8]
+  // (docs/phase3-hooks.md 26.7).
+  std::uintptr_t nv[7];
 };
 
 #if defined(__GNUC__)
@@ -24,6 +57,12 @@ thread_local TlsFrame* t_frame = nullptr;
 #else
 __declspec(thread) TlsFrame* t_frame = nullptr;
 #endif
+
+// A recovery whose landing pad re-faults would otherwise spin at ~100k/s and
+// grow the log without bound (observed live: 13.4M lines, 1.33 GB, and a hung
+// game). Cap the recoveries of a single guarded call, and log only the first few.
+constexpr std::uint32_t kMaxFrameRecoveries = 8;
+constexpr std::uint32_t kMaxRecoveryLogs = 3;
 
 std::atomic<std::uint64_t> g_faults{0};
 std::atomic<std::uint64_t> g_foreign_recovered{0};
@@ -173,6 +212,36 @@ void ReportForeignFault(EXCEPTION_POINTERS* ep) {
   InterlockedExchange(&g_crash_log_busy, 0);
 }
 
+// Resume in the guarded call's caller with the "faulted" result (false), skipping
+// the remainder of the guarded function and its epilogue.
+//
+// The unwind assumes the standard frame-pointer layout that guard.cpp's
+// -fno-omit-frame-pointer guarantees: [rbp] is our caller's rbp, [rbp+8] its
+// return address and rbp+16 the stack pointer it expects on return.
+//
+// Every non-volatile register has to be handed back as the caller left it. rbp
+// comes from [rbp]; the rest were captured by CaptureCallerRegisters before the
+// body ran, because the frames this unwind skips never returned and so cannot
+// restore them (see the TlsFrame note).
+//
+// The TLS frame is unlinked here because the epilogue that normally does that is
+// being skipped.
+void UnwindToGuardCaller(TlsFrame* f, EXCEPTION_POINTERS* ep) {
+  CONTEXT* c = ep->ContextRecord;
+  c->Rax = 0;  // false: the guarded body did not complete
+  c->Rbx = static_cast<DWORD64>(f->nv[0]);
+  c->Rsi = static_cast<DWORD64>(f->nv[1]);
+  c->Rdi = static_cast<DWORD64>(f->nv[2]);
+  c->R12 = static_cast<DWORD64>(f->nv[3]);
+  c->R13 = static_cast<DWORD64>(f->nv[4]);
+  c->R14 = static_cast<DWORD64>(f->nv[5]);
+  c->R15 = static_cast<DWORD64>(f->nv[6]);
+  c->Rbp = static_cast<DWORD64>(f->rbp[0]);
+  c->Rip = static_cast<DWORD64>(f->rbp[1]);
+  c->Rsp = static_cast<DWORD64>(reinterpret_cast<std::uintptr_t>(f->rbp + 2));
+  t_frame = f->prev;
+}
+
 LONG CALLBACK VehHandler(EXCEPTION_POINTERS* ep) {
   if (ep == nullptr || ep->ExceptionRecord == nullptr || ep->ContextRecord == nullptr) {
     return EXCEPTION_CONTINUE_SEARCH;
@@ -194,20 +263,24 @@ LONG CALLBACK VehHandler(EXCEPTION_POINTERS* ep) {
     // exception the engine raises and catches on purpose.
     if (ForeignFaultRecoverable(ep)) {
       for (TlsFrame* f = t_frame; f != nullptr; f = f->prev) {
-        if (f->recovery == nullptr || !f->recover_foreign) continue;
+        if (f->rbp == nullptr || !f->recover_foreign) continue;
+        // A recovery that re-faults is a bug; stop recovering past the cap and
+        // let the fault propagate rather than spin and flood the log.
+        if (f->recoveries >= kMaxFrameRecoveries) break;
+        ++f->recoveries;
         g_faults.fetch_add(1, std::memory_order_relaxed);
         g_foreign_recovered.fetch_add(1, std::memory_order_relaxed);
-        if (InterlockedCompareExchange(&g_in_handler, 1, 0) == 0) {
+        if (f->recoveries <= kMaxRecoveryLogs &&
+            InterlockedCompareExchange(&g_in_handler, 1, 0) == 0) {
           LogError("guard: foreign fault 0x%08lx at rip=0x%llx recovered to Lua "
-                   "(rsp 0x%llx)",
+                   "(rsp 0x%llx, attempt %u)",
                    static_cast<unsigned long>(code),
                    static_cast<unsigned long long>(rip),
-                   static_cast<unsigned long long>(f->rsp));
+                   static_cast<unsigned long long>(f->rsp),
+                   static_cast<unsigned>(f->recoveries));
           InterlockedExchange(&g_in_handler, 0);
         }
-        ep->ContextRecord->Rsp = static_cast<DWORD64>(f->rsp);
-        ep->ContextRecord->Rip =
-            static_cast<DWORD64>(reinterpret_cast<std::uintptr_t>(f->recovery));
+        UnwindToGuardCaller(f, ep);
         return EXCEPTION_CONTINUE_EXECUTION;
       }
     }
@@ -221,17 +294,21 @@ LONG CALLBACK VehHandler(EXCEPTION_POINTERS* ep) {
   // Count only faults we actually recover, so a fault without an armed frame
   // (which propagates) is not double-counted by the SEH fallback.
   for (TlsFrame* f = t_frame; f != nullptr; f = f->prev) {
-    if (f->recovery == nullptr) continue;
+    if (f->rbp == nullptr) continue;
+    if (f->recoveries >= kMaxFrameRecoveries) break;
+    ++f->recoveries;
     g_faults.fetch_add(1, std::memory_order_relaxed);
-    if (InterlockedCompareExchange(&g_in_handler, 1, 0) == 0) {
-      LogError("guard: fault 0x%08lx at rip=0x%llx recovered (rsp 0x%llx)",
+    if (f->recoveries <= kMaxRecoveryLogs &&
+        InterlockedCompareExchange(&g_in_handler, 1, 0) == 0) {
+      LogError("guard: fault 0x%08lx at rip=0x%llx recovered (rsp 0x%llx, "
+               "attempt %u)",
                static_cast<unsigned long>(code),
                static_cast<unsigned long long>(rip),
-               static_cast<unsigned long long>(f->rsp));
+               static_cast<unsigned long long>(f->rsp),
+               static_cast<unsigned>(f->recoveries));
       InterlockedExchange(&g_in_handler, 0);
     }
-    ep->ContextRecord->Rsp = static_cast<DWORD64>(f->rsp);
-    ep->ContextRecord->Rip = static_cast<DWORD64>(reinterpret_cast<std::uintptr_t>(f->recovery));
+    UnwindToGuardCaller(f, ep);
     return EXCEPTION_CONTINUE_EXECUTION;
   }
   return EXCEPTION_CONTINUE_SEARCH;
@@ -244,6 +321,31 @@ std::uintptr_t CurrentRsp() {
   return sp;
 #else
   return reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
+#endif
+}
+
+// Capture the caller's non-volatile GPRs into the armed frame, before the body
+// runs.
+//
+// This is sound only because guard.cpp is built with -ffixed-rbx/rsi/rdi/
+// r12/r13/r14/r15 (see CMakeLists.txt): the guarded function never writes those
+// registers and, needing none of them, does not save them either - so at this
+// point they still hold the values the guarded function's *caller* had when it
+// called in, which is exactly what the caller is entitled to see again.
+void CaptureCallerRegisters(TlsFrame& f) {
+#if defined(__GNUC__)
+  __asm__ __volatile__(
+      "movq %%rbx, %0\n\t"
+      "movq %%rsi, %1\n\t"
+      "movq %%rdi, %2\n\t"
+      "movq %%r12, %3\n\t"
+      "movq %%r13, %4\n\t"
+      "movq %%r14, %5\n\t"
+      "movq %%r15, %6"
+      : "=m"(f.nv[0]), "=m"(f.nv[1]), "=m"(f.nv[2]), "=m"(f.nv[3]),
+        "=m"(f.nv[4]), "=m"(f.nv[5]), "=m"(f.nv[6]));
+#else
+  (void)f;
 #endif
 }
 
@@ -286,6 +388,19 @@ void GuardUninstall() {
   }
 }
 
+#if defined(__GNUC__)
+// Emitted once if the frame-pointer layout that recovery unwinds through is not
+// actually in effect (see GuardRun).
+void GuardWarnNoFramePointer() {
+  static std::atomic<bool> warned{false};
+  bool expected = false;
+  if (warned.compare_exchange_strong(expected, true)) {
+    LogError("guard: frame-pointer layout unavailable; fault recovery disabled "
+             "(guard.cpp must be built with -fno-omit-frame-pointer)");
+  }
+}
+#endif
+
 bool GuardRun(void (*body)(void*), void* ctx) {
   if (body == nullptr) return true;
   if (!g_enabled.load(std::memory_order_relaxed)) {
@@ -294,21 +409,31 @@ bool GuardRun(void (*body)(void*), void* ctx) {
   }
 
 #if defined(__GNUC__)
+  // Recovery unwinds through f.rbp (see the TlsFrame note); it never resumes
+  // inside this function.
   TlsFrame f;
   f.rsp = CurrentRsp();
-  f.recovery = &&recovered;
+  f.rbp = reinterpret_cast<std::uintptr_t*>(__builtin_frame_address(0));
+  // The unwind reads [rbp+8] and rbp+16, so the frame-pointer layout must really
+  // hold. This file is built with -fno-omit-frame-pointer; verify that here and
+  // disarm rather than corrupt the stack if the flag is ever dropped.
+  if (f.rbp == nullptr ||
+      f.rbp[1] != reinterpret_cast<std::uintptr_t>(__builtin_return_address(0))) {
+    GuardWarnNoFramePointer();
+    f.rbp = nullptr;
+  }
   f.prev = t_frame;
   f.recover_foreign = false;
+  f.recoveries = 0;
   t_frame = &f;
+  // Take the caller's non-volatile registers while they are still the caller's;
+  // an unwind out of this frame has to give them back (see TlsFrame).
+  CaptureCallerRegisters(f);
 
   body(ctx);
 
   t_frame = f.prev;
   return true;
-
-recovered:
-  t_frame = f.prev;
-  return false;
 #else
   __try {
     body(ctx);
@@ -329,21 +454,26 @@ bool GuardRunRecoveringForeign(void (*body)(void*), void* ctx, bool allow_foreig
   }
 
 #if defined(__GNUC__)
+  // Same shape as GuardRun() above; recovery unwinds through f.rbp.
   TlsFrame f;
   f.rsp = CurrentRsp();
-  f.recovery = &&recovered;
+  f.rbp = reinterpret_cast<std::uintptr_t*>(__builtin_frame_address(0));
+  if (f.rbp == nullptr ||
+      f.rbp[1] != reinterpret_cast<std::uintptr_t>(__builtin_return_address(0))) {
+    GuardWarnNoFramePointer();
+    f.rbp = nullptr;
+  }
   f.prev = t_frame;
   f.recover_foreign = true;
+  f.recoveries = 0;
   t_frame = &f;
+  // Same as GuardRun: capture before the body can clobber anything.
+  CaptureCallerRegisters(f);
 
   body(ctx);
 
   t_frame = f.prev;
   return true;
-
-recovered:
-  t_frame = f.prev;
-  return false;
 #else
   // MSVC's __except already catches faults raised anywhere in the guarded
   // region, including inside an engine call the body made, so this is the same
