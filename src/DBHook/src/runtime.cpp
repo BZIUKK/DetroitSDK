@@ -1,7 +1,5 @@
 #include "runtime.h"
 
-#include <cstring>
-
 #include "dbhsdk/aob.h"
 #include "log.h"
 #include "process_util.h"
@@ -45,7 +43,8 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   rt.luna_vm_manager = Resolve(rt, tv.luna_vm_manager, nullptr, "luna_vm_manager");
   rt.gs_vm_service = Resolve(rt, tv.gs_vm_service, nullptr, "gs_vm_service");
   rt.gcp_script_event = Resolve(rt, tv.gcp_script_event, nullptr, "gcp_script_event");
-  rt.gcp_script_event_accessor = Resolve(rt, tv.gcp_script_event_accessor, nullptr, "gcp_script_event_accessor");
+  rt.gcp_script_event_accessor =
+      Resolve(rt, tv.gcp_script_event_accessor, nullptr, "gcp_script_event_accessor");
   rt.gcp_script_event_registrar =
       Resolve(rt, tv.gcp_script_event_registrar, &rt.registrar_by_sig, "gcp_script_event_registrar");
   rt.cpp_call_handler =
@@ -57,7 +56,7 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   rt.lua_load = Resolve(rt, tv.lua_load, nullptr, "lua_load");
   rt.lua_pcall = Resolve(rt, tv.lua_pcall, nullptr, "lua_pcall");
 
-  // Phase 3 needs the frame loop and the script-event primitive.
+  // The hook layer needs the frame loop and the script-event primitive.
   return rt.frame_dispatcher != 0 && rt.send_event != 0;
 }
 

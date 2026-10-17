@@ -3,9 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 
-// A tiny, allocation-free publish/subscribe bus used by the Phase 3 hook
-// framework. Hooks publish typed events from game threads; plugins subscribe
-// through the stable C ABI in plugin_api.h.
+// A tiny, allocation-free publish/subscribe bus used by the hook framework.
+// Hooks publish typed events from game threads; plugins subscribe through the
+// stable C ABI in plugin_api.h.
 //
 // Publishing never holds the registry lock while invoking handlers, so a
 // handler may subscribe/unsubscribe or publish reentrantly. The subscriber
@@ -35,7 +35,6 @@ using EventFn = void (*)(const Event* ev, void* user);
 
 constexpr std::size_t kEventMaxSubscribers = 64;
 
-void EventsInit();
 void EventsShutdown();
 
 // Subscribe/unsubscribe `fn` for `type`. Returns false on bad input or a full

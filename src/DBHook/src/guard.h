@@ -25,9 +25,15 @@ namespace dbh {
 bool GuardInstall();
 void GuardUninstall();
 
+// True while the guard is installed and enabled. Reflects configuration, not
+// whether any thread currently has an armed GuardRun frame.
+bool GuardEnabled();
+
 // Enable/disable the guard at runtime. Disabling removes the vectored handler
 // and turns GuardRun into a direct call, so its cost can be isolated during
-// overhead experiments.
+// overhead experiments. Only safe to disable when no other thread is inside
+// GuardRun: a frame armed at that moment loses its handler mid-body, and a fault
+// in it then propagates instead of being recovered.
 void GuardSetEnabled(bool enabled);
 
 // Run `body(ctx)`. Returns true when it completed normally; false when a fault

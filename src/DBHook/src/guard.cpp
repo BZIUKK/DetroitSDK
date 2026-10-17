@@ -407,7 +407,14 @@ bool GuardInstall() {
   // DBHook code page (and nothing else). Shared with the version database so
   // the PE-header parsing lives in one place.
   const std::size_t size = dbhsdk::ModuleImageSize(g_self_begin);
-  g_self_end = (size != 0) ? g_self_begin + size : g_self_begin + (64u << 20);
+  if (size == 0) {
+    // Do not guess a window: an oversized one would cover engine code and
+    // misclassify engine faults as DBHook faults, while a small one would leave
+    // our own code unguarded. Without a trustworthy range, recovery is unsafe.
+    LogError("guard: cannot determine the DBHook image size; crash guard not installed.");
+    return false;
+  }
+  g_self_end = g_self_begin + size;
 
   // Remember the game's own image so a faulting RIP can be printed as
   // `exe + RVA` - the form the docs and the version database use.
@@ -553,14 +560,18 @@ void GuardNoteCall(std::uintptr_t svc, int nargs, std::uint32_t frame,
   g_last_call_seq.store(s + 2, std::memory_order_relaxed);  // even: stable again
 }
 
+bool GuardEnabled() { return g_enabled.load(std::memory_order_relaxed); }
+
 void GuardSetEnabled(bool enabled) {
   if (enabled == g_enabled.load(std::memory_order_relaxed)) return;
   if (enabled) {
-    GuardInstall();
-  } else {
-    GuardUninstall();
+    // Record what actually happened: GuardInstall can refuse (no image size), and
+    // GuardEnabled()/HookMask() must not claim a guard that is not installed.
+    g_enabled.store(GuardInstall(), std::memory_order_relaxed);
+    return;
   }
-  g_enabled.store(enabled, std::memory_order_relaxed);
+  GuardUninstall();
+  g_enabled.store(false, std::memory_order_relaxed);
 }
 
 }  // namespace dbh

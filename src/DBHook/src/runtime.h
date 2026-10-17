@@ -21,6 +21,9 @@ struct Runtime {
   std::uintptr_t frame_task_advance = 0;
   std::uintptr_t runtime_context = 0;
   std::uintptr_t luna_vm_manager = 0;
+  // Resolved and reported for diagnostics; the hook layer does not read these
+  // three directly (the accessor is ambiguous in the version DB, the other two
+  // are data globals the current feature set does not need).
   std::uintptr_t gs_vm_service = 0;
   std::uintptr_t gcp_script_event = 0;
   std::uintptr_t gcp_script_event_accessor = 0;
@@ -44,7 +47,7 @@ struct Runtime {
 };
 
 // Resolve every anchor for `tv` at `base`. Returns true when the two anchors
-// required for Phase 3 (frame dispatcher and SendEvent) resolved.
+// required for the hook framework (frame dispatcher and SendEvent) resolved.
 bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtime& rt);
 
 // `scheduler = *(*((base + runtime_context) + field))`; 0 until it exists.

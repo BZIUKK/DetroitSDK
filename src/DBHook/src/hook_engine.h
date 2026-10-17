@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 
 // Hook engine: a thin, CFG-aware wrapper over MinHook (vendored, BSD-2).
 //
@@ -11,7 +10,7 @@
 //     mid-function instruction boundaries alike), returning the trampoline;
 //   - register detour code as a valid CFG call target when the process enables
 //     Control Flow Guard;
-//   - track installed hooks by name so they can be reported and removed.
+//   - track installed hooks by name so they can be reported and disabled.
 
 namespace dbh {
 
@@ -27,10 +26,18 @@ bool HookInstall(const char* name, unsigned bit, void* target, void* detour, voi
 // when no hook carries that bit. Lets overhead be attributed to one detour.
 bool HookSetEnabled(unsigned bit, bool enabled);
 
-// Remove every hook created through this module (safe to call repeatedly).
-void HookRemoveAll();
+// Disable every installed hook but keep the hooks and their trampolines
+// registered. This is the safe live-teardown path: MinHook refuses to patch
+// under a thread inside the target, new entries stop, and an in-flight detour
+// can still reach a valid trampoline. The hooks stay until the process exits.
+void HookDisableAll();
 
 std::size_t HookCount();
+
+// OR of the bits of every currently enabled hook. `HookDisableAll` clears them;
+// `HookSetEnabled` maintains them. Used to report the real mask rather than the
+// last requested one.
+unsigned HookEnabledBits();
 
 // True when the host process enforces Control Flow Guard.
 bool CfgEnforced();

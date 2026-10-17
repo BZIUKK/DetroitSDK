@@ -1,6 +1,7 @@
 #include "plugin_host.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -21,11 +22,37 @@ static_assert(offsetof(DBH_Event, task) == offsetof(Event, task), "DBH_Event.tas
 static_assert(offsetof(DBH_Event, frame) == offsetof(Event, frame), "DBH_Event.frame offset");
 static_assert(offsetof(DBH_Event, data) == offsetof(Event, data), "DBH_Event.data offset");
 
+// The C enum mirrors must stay numerically identical on both sides of the ABI;
+// a silent renumbering would route every plugin callback to the wrong event.
+// (Compared as integers: they are distinct enum types on the C++ side.)
+static_assert(static_cast<std::uint32_t>(DBH_EVENT_NONE) ==
+                  static_cast<std::uint32_t>(kEventNone), "DBH_EVENT_NONE");
+static_assert(static_cast<std::uint32_t>(DBH_EVENT_FRAME_BEGIN) ==
+                  static_cast<std::uint32_t>(kEventFrameBegin), "DBH_EVENT_FRAME_BEGIN");
+static_assert(static_cast<std::uint32_t>(DBH_EVENT_FRAME_END) ==
+                  static_cast<std::uint32_t>(kEventFrameEnd), "DBH_EVENT_FRAME_END");
+static_assert(static_cast<std::uint32_t>(DBH_EVENT_FRAME_TASK) ==
+                  static_cast<std::uint32_t>(kEventFrameTask), "DBH_EVENT_FRAME_TASK");
+static_assert(static_cast<std::uint32_t>(DBH_EVENT_SCRIPT_EVENT) ==
+                  static_cast<std::uint32_t>(kEventScriptEvent), "DBH_EVENT_SCRIPT_EVENT");
+static_assert(static_cast<std::uint32_t>(DBH_EVENT_SCRIPT_SYSTEM_READY) ==
+                  static_cast<std::uint32_t>(kEventScriptSystemReady),
+              "DBH_EVENT_SCRIPT_SYSTEM_READY");
+static_assert(static_cast<std::uint32_t>(DBH_EVENT_TYPE_COUNT) ==
+                  static_cast<std::uint32_t>(kEventTypeCount), "DBH_EVENT_TYPE_COUNT");
+static_assert(DBH_LOG_INFO == 0 && DBH_LOG_WARN == 1 && DBH_LOG_ERROR == 2,
+              "DBH_LOG_* levels");
+
 struct LoadedPlugin {
-  HMODULE module;
   DBH_PluginShutdownFn shutdown;
-  std::wstring name;
 };
+
+// See hook_engine.cpp: route the FARPROC through void* so the typed function
+// pointer conversion states its intent instead of tripping -Wcast-function-type.
+template <typename Fn>
+Fn ProcAddr(HMODULE mod, const char* name) {
+  return reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(mod, name)));
+}
 
 std::vector<LoadedPlugin> g_plugins;
 
@@ -89,7 +116,7 @@ void LoadOne(const std::wstring& full) {
     return;
   }
 
-  auto init = reinterpret_cast<DBH_PluginInitFn>(GetProcAddress(mod, DBH_PLUGIN_INIT_NAME));
+  auto init = ProcAddr<DBH_PluginInitFn>(mod, DBH_PLUGIN_INIT_NAME);
   if (init == nullptr) {
     LogWarn("plugins: '%ls' has no %s export; skipped.", name.c_str(), DBH_PLUGIN_INIT_NAME);
     FreeLibrary(mod);
@@ -98,14 +125,17 @@ void LoadOne(const std::wstring& full) {
 
   const int rc = init(&g_api);
   if (rc == 0) {
-    LogWarn("plugins: '%ls' rejected the host (init returned 0).", name.c_str());
-    FreeLibrary(mod);
+    // Do not FreeLibrary here: init may already have subscribed (or stored the
+    // API pointer) before deciding to reject the host, and unloading would leave
+    // dangling callbacks behind. Like every plugin, it stays mapped; a rejected
+    // plugin is simply not tracked for shutdown.
+    LogWarn("plugins: '%ls' rejected the host (init returned 0); left loaded, not tracked.",
+            name.c_str());
     return;
   }
 
-  auto shutdown =
-      reinterpret_cast<DBH_PluginShutdownFn>(GetProcAddress(mod, DBH_PLUGIN_SHUTDOWN_NAME));
-  g_plugins.push_back(LoadedPlugin{mod, shutdown, name});
+  auto shutdown = ProcAddr<DBH_PluginShutdownFn>(mod, DBH_PLUGIN_SHUTDOWN_NAME);
+  g_plugins.push_back(LoadedPlugin{shutdown});
   LogInfo("plugins: loaded '%ls'%s", name.c_str(), (shutdown != nullptr) ? "" : " (no shutdown fn)");
 }
 

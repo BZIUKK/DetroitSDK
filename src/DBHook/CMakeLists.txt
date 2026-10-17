@@ -1,8 +1,8 @@
 # DBHook.dll — the injected hook spine.
 #
-# Phase 3 adds the hook engine (MinHook), event bus, crash guard, version-keyed
-# runtime resolver and the native plugin host. The two assembly thunks in
-# thunks.S implement the mid-function / arity-agnostic detours; they need an
+# Builds the hook engine (MinHook), event bus, crash guard, version-keyed
+# runtime resolver, Lua bridge and native plugin host. The two assembly thunks
+# in thunks.S implement the mid-function / arity-agnostic detours; they need an
 # x64 assembler, which the MinGW toolchain (gcc) provides.
 
 set(DBHOOK_ASM_SOURCES)
@@ -68,9 +68,14 @@ if(MINGW)
   # Avoid a dependency on libgcc/libstdc++/libwinpthread runtime DLLs so
   # DBHook.dll can be dropped next to the game with no extra runtimes.
   target_link_options(DBHook PRIVATE -static -static-libgcc -static-libstdc++)
-  target_link_libraries(DBHook PRIVATE user32)
+endif()
+target_link_libraries(DBHook PRIVATE user32)
+
+# Keep the module warning-clean by policy, not by convention.
+if(MSVC)
+  target_compile_options(DBHook PRIVATE /W4)
 else()
-  target_link_libraries(DBHook PRIVATE user32)
+  target_compile_options(DBHook PRIVATE -Wall -Wextra)
 endif()
 
 set_target_properties(DBHook PROPERTIES PREFIX "")

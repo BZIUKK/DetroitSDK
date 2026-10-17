@@ -15,7 +15,7 @@
 #include "lua_bridge.h"
 #include "process_util.h"
 
-// The Phase 3 detours. Two shapes are used:
+// The detours. Two shapes are used:
 //
 //   * function-entry hooks (frame dispatcher, Luna SendEvent) are ordinary C
 //     detours: they take the register arguments, run the observer, call the
@@ -45,7 +45,6 @@ std::atomic<std::uint64_t> g_frame_count{0};
 std::atomic<std::uint64_t> g_task_count{0};
 std::atomic<std::uint64_t> g_script_event_count{0};
 std::atomic<std::uint64_t> g_cpp_call_count{0};
-std::atomic<unsigned> g_hook_mask{kHookAll};
 
 // Last engine frame seen by the dispatcher detour. The per-task detour reads
 // this instead of touching the scheduler, so the task path does no memory
@@ -72,6 +71,7 @@ enum : std::uint32_t {
 
 const char* ActionName(std::uint32_t kind) {
   switch (kind) {
+    case kActionNone: return "none";
     case kActionFrameDispatch: return "frame-dispatcher";
     case kActionTaskAdvance: return "task-advance";
     case kActionCppCall: return "cpp-call";
@@ -143,23 +143,14 @@ std::uint32_t FrameOf(const Runtime& rt, std::uintptr_t scheduler) {
 // `TString+0x18` and reads length from `TString+0x10`.)
 //
 // `CppCall`'s arguments are the Lua stack slots 1..(top-base)/16, shaped
-// `CppCall(<service handle>, "Method", <args...>)`. We read them directly — no
-// call back into game Lua — and sample 1 call in 16 so the hot path stays cheap.
+// `CppCall(<service handle>, "Method", <args...>)`. We read them directly ??? no
+// call back into game Lua ??? and sample 1 call in 16 so the hot path stays cheap.
 //
 // The census key is **(service pointer, method name, argument type pattern)**:
 // argument *values* are dropped because they are per-object UUIDs and would make
 // the signature space unbounded. This yields the full, bounded call surface,
 // groups methods by service object, and (separately) attributes calls per
 // `lua_State*`.
-
-constexpr std::uintptr_t kLuaStateTopOffset = lua::kTopOffset;
-constexpr std::uintptr_t kLuaStateBaseOffset = lua::kBaseOffset;
-constexpr std::uintptr_t kLuaTValueSize = lua::kTValueSize;
-constexpr std::uintptr_t kLuaTValueTypeOffset = lua::kTValueTypeOffset;
-constexpr std::uintptr_t kLuaTStringLenOffset = lua::kTStringLenOffset;
-constexpr std::uintptr_t kLuaTStringDataOffset = lua::kTStringDataOffset;
-constexpr std::uint32_t kLuaTString = lua::kTString;
-constexpr std::uint32_t kLuaTLightUserData = lua::kTLightUserData;
 
 constexpr int kMaxCppArgs = 8;
 // A varied 11-minute session produced 400 distinct signatures and overflowed the
@@ -351,21 +342,21 @@ void AppendLiteral(char* out, std::size_t cap, std::size_t& used, const char* s)
 }
 
 bool ReadTag(std::uintptr_t tv, std::uint32_t& tt) {
-  return SafeReadU32(tv + kLuaTValueTypeOffset, tt);
+  return SafeReadU32(tv + lua::kTValueTypeOffset, tt);
 }
 
 // Short human name for a Lua 5.1 value tag.
 const char* TagName(std::uint32_t tt) {
   switch (tt) {
-    case 0: return "nil";
-    case 1: return "bool";
-    case 2: return "lud";
-    case 3: return "num";
-    case 4: return "str";
-    case 5: return "tbl";
-    case 6: return "fn";
-    case 7: return "ud";
-    case 8: return "thr";
+    case lua::kTNil: return "nil";
+    case lua::kTBool: return "bool";
+    case lua::kTLightUserData: return "lud";
+    case lua::kTNumber: return "num";
+    case lua::kTString: return "str";
+    case lua::kTTable: return "tbl";
+    case lua::kTFunction: return "fn";
+    case lua::kTUserData: return "ud";
+    case lua::kTThread: return "thr";
     default: return "?";
   }
 }
@@ -385,14 +376,14 @@ void AppendTypeTag(std::uintptr_t tv, char* out, std::size_t cap, std::size_t& u
 // sanitized string. Returns false when the slot is not a string.
 bool ReadStringValue(std::uintptr_t tv, char* out, std::size_t max) {
   std::uint32_t tt = 0;
-  if (!ReadTag(tv, tt) || tt != kLuaTString) return false;
+  if (!ReadTag(tv, tt) || tt != lua::kTString) return false;
   out[0] = '\0';
   std::uintptr_t ts = 0;
   if (!SafeReadPtr(tv, ts) || ts == 0) return true;
   std::uintptr_t len = 0;
-  SafeReadPtr(ts + kLuaTStringLenOffset, len);
+  SafeReadPtr(ts + lua::kTStringLenOffset, len);
   const std::size_t n = len > max ? max : static_cast<std::size_t>(len);
-  const void* data = reinterpret_cast<const void*>(ts + kLuaTStringDataOffset);
+  const void* data = reinterpret_cast<const void*>(ts + lua::kTStringDataOffset);
   if (!IsReadable(data, n) || n == 0) return true;
   const char* s = static_cast<const char*>(data);
   for (std::size_t i = 0; i < n; ++i) {
@@ -414,13 +405,13 @@ void NoteCrashCall(void* L, int nargs) {
   if (L != nullptr) {
     const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
     std::uintptr_t base = 0;
-    if (SafeReadPtr(state + kLuaStateBaseOffset, base) && base != 0) {
+    if (SafeReadPtr(state + lua::kBaseOffset, base) && base != 0) {
       std::uint32_t tt = 0;
       std::uintptr_t v = 0;
-      if (ReadTag(base, tt) && tt == kLuaTLightUserData && SafeReadPtr(base, v)) {
+      if (ReadTag(base, tt) && tt == lua::kTLightUserData && SafeReadPtr(base, v)) {
         svc = v;
       }
-      ReadStringValue(base + kLuaTValueSize, method, sizeof(method) - 1);
+      ReadStringValue(base + lua::kTValueSize, method, sizeof(method) - 1);
     }
   }
   GuardNoteCall(svc, nargs,
@@ -437,10 +428,10 @@ int CppCallArgCount(void* L) {
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
   std::uintptr_t base = 0;
-  if (!SafeReadPtr(state + kLuaStateTopOffset, top)) return 0;
-  if (!SafeReadPtr(state + kLuaStateBaseOffset, base)) return 0;
+  if (!SafeReadPtr(state + lua::kTopOffset, top)) return 0;
+  if (!SafeReadPtr(state + lua::kBaseOffset, base)) return 0;
   if (top <= base) return 0;
-  const std::intptr_t n = static_cast<std::intptr_t>((top - base) / kLuaTValueSize);
+  const std::intptr_t n = static_cast<std::intptr_t>((top - base) / lua::kTValueSize);
   return (n > kMaxCppArgs) ? kMaxCppArgs : static_cast<int>(n);
 }
 
@@ -449,11 +440,11 @@ void ProbeCppCall(void* L) {
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
   std::uintptr_t base = 0;
-  if (!SafeReadPtr(state + kLuaStateTopOffset, top)) return;
-  if (!SafeReadPtr(state + kLuaStateBaseOffset, base)) return;
+  if (!SafeReadPtr(state + lua::kTopOffset, top)) return;
+  if (!SafeReadPtr(state + lua::kBaseOffset, base)) return;
   if (top <= base) return;
 
-  int n = static_cast<int>((top - base) / kLuaTValueSize);
+  int n = static_cast<int>((top - base) / lua::kTValueSize);
   if (n <= 0) return;
   if (n > kMaxCppArgs) n = kMaxCppArgs;
 
@@ -465,7 +456,7 @@ void ProbeCppCall(void* L) {
   const std::uintptr_t slot0 = base;
   std::uint32_t tt0 = 0;
   std::uintptr_t svc = 0;
-  if (ReadTag(slot0, tt0) && tt0 == kLuaTLightUserData) {
+  if (ReadTag(slot0, tt0) && tt0 == lua::kTLightUserData) {
     std::uintptr_t p = 0;
     SafeReadPtr(slot0, p);
     svc = p;
@@ -481,13 +472,13 @@ void ProbeCppCall(void* L) {
   bool have_method = false;
   if (n >= 2) {
     AppendLiteral(sig, sizeof(sig), used, " ");
-    if (ReadStringValue(base + kLuaTValueSize, method, 40)) {
+    if (ReadStringValue(base + lua::kTValueSize, method, 40)) {
       have_method = method[0] != '\0';
       AppendLiteral(sig, sizeof(sig), used, "\"");
       AppendLiteral(sig, sizeof(sig), used, method);
       AppendLiteral(sig, sizeof(sig), used, "\"");
     } else {
-      AppendTypeTag(base + kLuaTValueSize, sig, sizeof(sig), used);
+      AppendTypeTag(base + lua::kTValueSize, sig, sizeof(sig), used);
     }
   }
 
@@ -497,7 +488,7 @@ void ProbeCppCall(void* L) {
     for (int i = 2; i < n; ++i) {
       if (i != 2) AppendLiteral(sig, sizeof(sig), used, ",");
       std::uint32_t tt = 0;
-      ReadTag(base + static_cast<std::uintptr_t>(i) * kLuaTValueSize, tt);
+      ReadTag(base + static_cast<std::uintptr_t>(i) * lua::kTValueSize, tt);
       AppendLiteral(sig, sizeof(sig), used, TagName(tt));
     }
     AppendLiteral(sig, sizeof(sig), used, ")");
@@ -604,15 +595,15 @@ void ProbeVarName(void* L) {
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
   std::uintptr_t base = 0;
-  if (!SafeReadPtr(state + kLuaStateTopOffset, top)) return;
-  if (!SafeReadPtr(state + kLuaStateBaseOffset, base)) return;
+  if (!SafeReadPtr(state + lua::kTopOffset, top)) return;
+  if (!SafeReadPtr(state + lua::kBaseOffset, base)) return;
   if (top <= base) return;
 
-  const int n = static_cast<int>((top - base) / kLuaTValueSize);
+  const int n = static_cast<int>((top - base) / lua::kTValueSize);
   if (n < 3) return;
 
   char method[48] = {0};
-  if (!ReadStringValue(base + kLuaTValueSize, method, 40)) return;
+  if (!ReadStringValue(base + lua::kTValueSize, method, 40)) return;
   if (method[0] == '\0') return;
   if (std::strstr(method, "Variable") == nullptr) return;
 
@@ -621,9 +612,9 @@ void ProbeVarName(void* L) {
   const int limit = (n > kMaxCppArgs) ? kMaxCppArgs : n;
   for (int i = 2; i < limit; ++i) {
     std::uint32_t tt = 0;
-    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * kLuaTValueSize;
+    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * lua::kTValueSize;
     if (!ReadTag(slot, tt)) break;
-    if (tt != kLuaTString) continue;
+    if (tt != lua::kTString) continue;
     if (!ReadStringValue(slot, name, 72)) return;
     name_index = i;
     break;
@@ -637,7 +628,7 @@ void ProbeVarName(void* L) {
   // it in the key.
   std::uintptr_t svc = 0;
   std::uint32_t tt0 = 0;
-  if (ReadTag(base, tt0) && tt0 == kLuaTLightUserData) {
+  if (ReadTag(base, tt0) && tt0 == lua::kTLightUserData) {
     SafeReadPtr(base, svc);
   }
   PublishMainAction(kActionVarProbe, svc, method);
@@ -649,9 +640,9 @@ void ProbeVarName(void* L) {
   std::uintptr_t owner = 0;
   for (int i = name_index + 1; i < limit; ++i) {
     std::uint32_t tt = 0;
-    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * kLuaTValueSize;
+    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * lua::kTValueSize;
     if (!ReadTag(slot, tt)) break;
-    if (tt != kLuaTLightUserData) continue;
+    if (tt != lua::kTLightUserData) continue;
     SafeReadPtr(slot, owner);
     break;
   }
@@ -722,14 +713,14 @@ void FormatResult(std::uintptr_t res, char* out, std::size_t cap) {
   } else if (tt == lua::kTNumber) {
     std::uint32_t raw = 0;
     SafeReadU32(res, raw);
-    float f = 0.0f;
+    lua::lua_Number f = 0.0f;
     std::memcpy(&f, &raw, sizeof(f));
     std::snprintf(out, cap, "%.6g", static_cast<double>(f));
   } else if (tt == lua::kTString) {
     char s[32] = {0};
     ReadStringValue(res, s, sizeof(s) - 1);
     std::snprintf(out, cap, "\"%s\"", s);
-  } else if (tt == kLuaTLightUserData) {
+  } else if (tt == lua::kTLightUserData) {
     std::uintptr_t p = 0;
     SafeReadPtr(res, p);
     std::snprintf(out, cap, "lud 0x%llx", static_cast<unsigned long long>(p));
@@ -759,16 +750,16 @@ void CaptureCppArgs(void* L, int nargs, CppCallSnapshot& out) {
   if (L == nullptr || nargs < 3) return;
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t base = 0;
-  if (!SafeReadPtr(state + kLuaStateBaseOffset, base) || base == 0) return;
+  if (!SafeReadPtr(state + lua::kBaseOffset, base) || base == 0) return;
   std::uint32_t tt = 0;
-  if (ReadTag(base, tt) && tt == kLuaTLightUserData) {
+  if (ReadTag(base, tt) && tt == lua::kTLightUserData) {
     SafeReadPtr(base, out.svc);
   }
-  ReadStringValue(base + kLuaTValueSize, out.method, sizeof(out.method) - 1);
+  ReadStringValue(base + lua::kTValueSize, out.method, sizeof(out.method) - 1);
   for (int i = 2; i < nargs && i <= kMaxCppArgs; ++i) {
-    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * kLuaTValueSize;
+    const std::uintptr_t slot = base + static_cast<std::uintptr_t>(i) * lua::kTValueSize;
     if (!ReadTag(slot, tt)) break;
-    if (tt != kLuaTString) continue;
+    if (tt != lua::kTString) continue;
     if (!ReadStringValue(slot, out.name, sizeof(out.name) - 1)) return;
     break;
   }
@@ -797,7 +788,7 @@ void LogStackShape(const CppCallSnapshot& snap, int nargs, int ret,
   slots_txt[0] = '\0';
   for (int i = 0; i < total; ++i) {
     char v[40];
-    FormatResult(base + static_cast<std::uintptr_t>(i) * kLuaTValueSize, v, sizeof(v));
+    FormatResult(base + static_cast<std::uintptr_t>(i) * lua::kTValueSize, v, sizeof(v));
     // '^' marks a slot the call still has above base (an argument); '*' marks a
     // slot inside the top `ret` that Lua will take as a result.
     const char arg = (i < nargs) ? '^' : ' ';
@@ -836,8 +827,8 @@ void ProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap) {
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
   std::uintptr_t base = 0;
-  if (!SafeReadPtr(state + kLuaStateTopOffset, top)) return;
-  if (!SafeReadPtr(state + kLuaStateBaseOffset, base)) return;
+  if (!SafeReadPtr(state + lua::kTopOffset, top)) return;
+  if (!SafeReadPtr(state + lua::kBaseOffset, base)) return;
   if (top < base) return;
 
   // Lua 5.1 takes a C function's results from the *top* of the stack
@@ -847,7 +838,7 @@ void ProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap) {
   // one sitting above `nargs` untouched arguments, which is what the 0.6.0/0.6.1
   // harvest assumed and why it never harvested anything.
   const std::intptr_t slots =
-      static_cast<std::intptr_t>(top - base) / static_cast<std::intptr_t>(kLuaTValueSize);
+      static_cast<std::intptr_t>(top - base) / static_cast<std::intptr_t>(lua::kTValueSize);
   const std::intptr_t first = slots - ret;  // index of the first result, from base
   LogStackShape(snap, nargs, ret, slots, base);
   if (g_cpp_ret_diag == 0) {
@@ -864,7 +855,7 @@ void ProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap) {
   if (ret <= 0 || first < 0) return;
 
   const std::uintptr_t result_slot =
-      base + static_cast<std::uintptr_t>(first) * kLuaTValueSize;
+      base + static_cast<std::uintptr_t>(first) * lua::kTValueSize;
   const std::uintptr_t svc = snap.svc;
   const char* method = snap.method;
   const char* name = snap.name;
@@ -986,7 +977,7 @@ extern "C" int DetourSendEvent(void* L) {
   return fn(L);
 }
 
-// Luna `CppCall(service, method, ...)` — the Lua->C++ service bridge. This runs
+// Luna `CppCall(service, method, ...)` ??? the Lua->C++ service bridge. This runs
 // for every script-initiated engine call, so it is the primary "is script
 // traffic flowing, and where" probe. We count every invocation and sample the
 // stack arguments (1 in 16) to build a census of what the scripts ask of the
@@ -1085,23 +1076,25 @@ bool InstallHooks(const Runtime& rt) {
     ok = false;
   }
 
+  // cpp_call is optional: a failure here costs one event source, not the hook
+  // framework, so it does not fail InstallHooks.
   if (rt.cpp_call_handler != 0) {
     if (!HookInstall("cpp_call", kHookCppCall, reinterpret_cast<void*>(rt.cpp_call_handler),
                      reinterpret_cast<void*>(&DetourCppCall), &g_cpp_call_trampoline)) {
-      LogError("hooks: cpp-call detour failed: %s", LastHookError());
-      ok = false;
+      LogWarn("hooks: optional cpp-call detour failed: %s", LastHookError());
     }
   } else {
     LogWarn("hooks: no cpp-call anchor; cpp-call counter disabled.");
   }
 
 #if defined(__GNUC__)
+  // Optional too: the task and registrar events are extras, so a failure (or an
+  // unresolved anchor) only logs.
   if (rt.frame_task_advance != 0) {
     if (!HookInstall("frame_task_advance", kHookFrameTask,
                      reinterpret_cast<void*>(rt.frame_task_advance),
                      reinterpret_cast<void*>(&dbh_task_thunk), &g_task_trampoline)) {
-      LogError("hooks: task-advance detour failed: %s", LastHookError());
-      ok = false;
+      LogWarn("hooks: optional task-advance detour failed: %s", LastHookError());
     }
   } else {
     LogWarn("hooks: no task-advance anchor; per-task events disabled.");
@@ -1111,8 +1104,7 @@ bool InstallHooks(const Runtime& rt) {
     if (!HookInstall("gcp_script_event_registrar", kHookRegistrar,
                      reinterpret_cast<void*>(rt.gcp_script_event_registrar),
                      reinterpret_cast<void*>(&dbh_registrar_thunk), &g_registrar_trampoline)) {
-      LogError("hooks: script-event registrar detour failed: %s", LastHookError());
-      ok = false;
+      LogWarn("hooks: optional script-event registrar detour failed: %s", LastHookError());
     }
   } else {
     LogWarn("hooks: no registrar anchor; script-system-ready event disabled.");
@@ -1137,12 +1129,18 @@ bool InstallHooks(const Runtime& rt) {
 }
 
 void RemoveHooks() {
-  HookRemoveAll();
-  g_dispatcher_trampoline = nullptr;
-  g_send_event_trampoline = nullptr;
-  g_cpp_call_trampoline = nullptr;
-  g_task_trampoline = nullptr;
-  g_registrar_trampoline = nullptr;
+  // Disable, then leave the hooks and their trampolines registered.
+  //
+  // MH_RemoveHook frees the trampoline. A game thread already inside a detour
+  // past its entry point has not jumped through the trampoline yet, so removing
+  // it out from under that thread is a use-after-free - and nulling the g_*
+  // pointers first only turns the same race into a null dereference. Disabling
+  // stops new entries (MinHook checks thread instruction pointers before
+  // patching), while the trampolines stay valid for the life of the process.
+  // This is process teardown, not hot-unplug: the DLL has to stay loaded until
+  // the process exits, so an explicit FreeLibrary while the game runs is not
+  // supported (call DBHook_RequestShutdown first if you must).
+  HookDisableAll();
 }
 
 std::uint64_t HookFrameCount() { return g_frame_count.load(std::memory_order_relaxed); }
@@ -1357,18 +1355,32 @@ void LogCppCallCensus(int top_n) {
 void SetHookMask(unsigned mask) {
   mask &= kHookAll;
   GuardSetEnabled((mask & kHookGuard) != 0);
-  HookSetEnabled(kHookFrameDispatcher, (mask & kHookFrameDispatcher) != 0);
-  HookSetEnabled(kHookFrameTask, (mask & kHookFrameTask) != 0);
-  HookSetEnabled(kHookSendEvent, (mask & kHookSendEvent) != 0);
-  HookSetEnabled(kHookRegistrar, (mask & kHookRegistrar) != 0);
-  HookSetEnabled(kHookCppCall, (mask & kHookCppCall) != 0);
-  g_hook_mask.store(mask, std::memory_order_relaxed);
-  LogInfo("hooks: mask set to 0x%x (guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u)",
-          mask, (mask & kHookGuard) ? 1u : 0u, (mask & kHookFrameDispatcher) ? 1u : 0u,
-          (mask & kHookFrameTask) ? 1u : 0u, (mask & kHookSendEvent) ? 1u : 0u,
-          (mask & kHookRegistrar) ? 1u : 0u, (mask & kHookCppCall) ? 1u : 0u);
+
+  // Enable/disable each bit; a requested bit with no installed hook (unresolved
+  // anchor, or the MSVC thunk hooks) has nothing to switch, so warn and move on.
+  const unsigned bits[] = {kHookFrameDispatcher, kHookFrameTask, kHookSendEvent,
+                           kHookRegistrar, kHookCppCall};
+  for (const unsigned bit : bits) {
+    const bool want = (mask & bit) != 0;
+    if (!HookSetEnabled(bit, want) && want) {
+      LogWarn("hooks: mask bit 0x%x requested but no hook carries it (not installed).", bit);
+    }
+  }
+  // Report what is enabled now, not what was requested: the guard is whatever
+  // GuardSetEnabled left in place, and the hook bits come from the engine.
+  const unsigned applied = HookMask();
+  LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
+          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u)",
+          mask, applied, (applied & kHookGuard) ? 1u : 0u,
+          (applied & kHookFrameDispatcher) ? 1u : 0u, (applied & kHookFrameTask) ? 1u : 0u,
+          (applied & kHookSendEvent) ? 1u : 0u, (applied & kHookRegistrar) ? 1u : 0u,
+          (applied & kHookCppCall) ? 1u : 0u);
 }
 
-unsigned HookMask() { return g_hook_mask.load(std::memory_order_relaxed); }
+unsigned HookMask() {
+  unsigned mask = HookEnabledBits();
+  if (GuardEnabled()) mask |= kHookGuard;
+  return mask;
+}
 
 }  // namespace dbh

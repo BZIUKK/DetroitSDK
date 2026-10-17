@@ -28,8 +28,13 @@ constexpr std::uint32_t kTNumber = 3u;
 constexpr std::uint32_t kTString = 4u;
 constexpr std::uint32_t kTTable = 5u;
 constexpr std::uint32_t kTFunction = 6u;
+constexpr std::uint32_t kTUserData = 7u;
+constexpr std::uint32_t kTThread = 8u;
 
-constexpr int kGlobalsIndex = -10002;  // LUA_GLOBALSINDEX
+// The engine's lua_Number is a 4-byte float, not a double: CppCall results and
+// the bridge's own number reads (hooks.cpp FormatResult) assume the 32-bit type.
+// Reading one as double yields garbage and a wrong stack stride.
+using lua_Number = float;
 
 }  // namespace lua
 }  // namespace dbh

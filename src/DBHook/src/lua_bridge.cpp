@@ -61,7 +61,7 @@ bool g_bootstrapped = false;
 // is set before Bootstrap() so a failed bootstrap is not retried every call, so
 // it reports "attempted", not "injected": callers that care about the namespace
 // (DBHook_LuaBridgeReady) must use this instead.
-bool g_namespace_ok = false;
+std::atomic<bool> g_namespace_ok{false};
 std::uint64_t g_last_tick_frame = 0;
 int g_in_tick = 0;
 
@@ -412,6 +412,32 @@ const char* const kBootSrc =
     "  if ok and v ~= nil then return v end\n"
     "  return nil\n"
     "end\n"
+    // Frame dispatch. Defined once here rather than rebuilt per frame: the tick
+    // chunk then only has to say `DBH._tick(<frame>)`, so the loop is parsed
+    // once at bootstrap instead of ~60 times a second. Every callback stays
+    // isolated in its own pcall and is bracketed by _enter_mod/_leave_mod, so a
+    // CppCall it issues is recognised as mod-issued (and a fault inside the
+    // engine becomes a Lua error instead of a crash). A failing callback is
+    // reported once per session, not once per frame.
+    "function DBH._tick(f)\n"
+    "  if not DBH._mods then return end\n"
+    "  DBH._errs = DBH._errs or {}\n"
+    "  for name, list in pairs(DBH._mods) do\n"
+    "    for i = 1, #list do\n"
+    "      DBH._enter_mod()\n"
+    "      local ok, e = pcall(list[i], f)\n"
+    "      DBH._leave_mod()\n"
+    "      if not ok then\n"
+    "        local k = name .. '#' .. i\n"
+    "        if not DBH._errs[k] then\n"
+    "          DBH._errs[k] = true\n"
+    "          DBH.Log('DBH.OnFrame[' .. name .. '] callback ' .. i ..\n"
+    "            ' error (reported once): ' .. tostring(e))\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "  end\n"
+    "end\n"
     "return true\n";
 
 bool Bootstrap(void* L) {
@@ -441,25 +467,13 @@ bool Bootstrap(void* L) {
 void Tick(void* L, std::uint64_t frame) {
   if (g_in_tick != 0) return;
   const int top0 = LuaGetTop(L);
-  char src[1024];
-  // Every callback is isolated in its own pcall and bracketed by
-  // _enter_mod/_leave_mod, so a CppCall it issues is recognised as mod-issued
-  // (and a fault inside the engine becomes a Lua error instead of a crash). A
-  // failing callback is reported once per session, not once per frame.
-  std::snprintf(src, sizeof(src),
-                "if DBH and DBH._mods then "
-                "local f=%llu "
-                "DBH._errs = DBH._errs or {} "
-                "for name,list in pairs(DBH._mods) do "
-                "for i=1,#list do "
-                "DBH._enter_mod() "
-                "local ok,e=pcall(list[i],f) "
-                "DBH._leave_mod() "
-                "if not ok then local k=name..'#'..i "
-                "if not DBH._errs[k] then DBH._errs[k]=true "
-                "DBH.Log('DBH.OnFrame['..name..'] callback '..i"
-                "..' error (reported once): '..tostring(e)) "
-                "end end end end end",
+  // The loop itself lives in DBH._tick (defined once in kBootSrc). Only this
+  // tiny dispatch expression is compiled per frame; the alternative - a full
+  // generated chunk every frame - costs a parse and a bytecode allocation on
+  // the dispatcher path at 60 Hz. lua_load is still needed because the version
+  // DB carries no lua_getglobal/pushvalue to call a stored function directly.
+  char src[64];
+  std::snprintf(src, sizeof(src), "if DBH and DBH._tick then DBH._tick(%llu) end",
                 static_cast<unsigned long long>(frame));
   if (LoadChunk(L, src, std::strlen(src), "=dbh_tick") == 0) {
     ++g_in_tick;
@@ -568,6 +582,20 @@ std::string ReadStateFile(const std::wstring& path) {
   return std::string(buf, got);
 }
 
+// Convert a wide filename to UTF-8, which is what the state file stores and what
+// the Lua loader sees. Narrowing with std::string(wbegin, wend) would use the
+// active code page and make a non-ASCII name fail the quarantine comparison.
+std::string NarrowUtf8(const std::wstring& w) {
+  if (w.empty()) return std::string();
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                                    nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return std::string();
+  std::string s(static_cast<std::size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                      &s[0], n, nullptr, nullptr);
+  return s;
+}
+
 void WriteStateFile(const std::wstring& path, const char* text) {
   FILE* f = _wfopen(path.c_str(), L"wb");
   if (f == nullptr) return;
@@ -586,13 +614,16 @@ const char* const kModEnvSrc =
     "local env = setmetatable({}, { __index = _G })\n"
     "local cppclear, cppfaulted = DBH._cpp_clear, DBH._cpp_faulted\n"
     "local real_call = _G.CppCall\n"
+    // Pack with an explicit count so trailing/middle nils in a multi-return
+    // survive the round-trip; `{ real_call(...) }` would collapse them.
+    "local function pack(...) return { n = select('#', ...), ... } end\n"
     "env.CppCall = function(...)\n"
     "  cppclear()\n"
-    "  local r = { real_call(...) }\n"
+    "  local r = pack(real_call(...))\n"
     "  if cppfaulted() then cppclear()\n"
     "    error('DBH: CppCall faulted inside the engine', 2)\n"
     "  end\n"
-    "  return unpack(r)\n"
+    "  return unpack(r, 1, r.n)\n"
     "end\n"
     "setfenv(f, env)\n"
     "return f()\n";
@@ -628,11 +659,21 @@ bool ClearLoadingMod(void* L) {
   return RunLuaSource(L, src, std::strlen(src), "=dbh_loading");
 }
 
-// Drop a mod's callbacks from DBH._mods (unload and reload both need this).
+// Drop a mod's callbacks from DBH._mods (unload and reload both need this), and
+// its report-once error flags with them - otherwise a callback that failed
+// before a reload would stay silently suppressed for the rest of the session.
 bool ClearModCallbacks(void* L, const std::string& name) {
-  std::string src = "if DBH and DBH._mods then DBH._mods['";
+  const std::string key = name + "#";
+  std::string src = "if DBH then\n";
+  src += "if DBH._mods then DBH._mods['";
   AppendLuaSingleQuoted(src, name.c_str());
   src += "'] = nil end\n";
+  src += "if DBH._errs then local p = '";
+  AppendLuaSingleQuoted(src, key.c_str());
+  src += "'\n";
+  src += "for k in pairs(DBH._errs) do\n";
+  src += "  if type(k) == 'string' and k:sub(1, #p) == p then DBH._errs[k] = nil end\n";
+  src += "end end end\n";
   return RunLuaSource(L, src.data(), src.size(), "=dbh_unload");
 }
 
@@ -657,7 +698,11 @@ bool RunOneMod(void* L, const std::wstring& full, const std::string& name) {
   std::fclose(f);
   buf.resize(got);
 
-  SetLoadingMod(L, name);  // restored by ClearLoadingMod below
+  const bool set_loading = SetLoadingMod(L, name);  // restored by ClearLoadingMod below
+  if (!set_loading) {
+    LogWarn("lua_bridge: could not mark '%s' as the loading mod; its OnFrame callbacks "
+            "will be grouped under '<anonymous>'.", name.c_str());
+  }
   const int top0 = LuaGetTop(L);
   bool ok = true;
   const std::size_t env_len = std::strlen(kModEnvSrc);
@@ -702,11 +747,40 @@ bool g_mod_dir_ready = false;
 std::uint64_t g_last_mod_poll_frame = 0;
 constexpr std::uint64_t kModPollIntervalFrames = 120;  // ~2 s at 60 fps
 
+// A mod named in .dbh_state stays skipped on every scan, not only the bootstrap
+// one. Without this the first hot-reload poll would find no entry in
+// g_loaded_mods for the skipped mod, treat it as new, and load the crashing file
+// ~2 s into the session. The stamp records the file it applies to, so editing
+// the mod clears the skip and tries it once more.
+std::string g_quarantine_name;
+std::uint64_t g_quarantine_mtime = 0;
+std::uint64_t g_quarantine_size = 0;
+bool g_quarantine_stamped = false;
+
+bool QuarantineMatches(const std::string& name, std::uint64_t mtime, std::uint64_t size) {
+  if (g_quarantine_name.empty() || name != g_quarantine_name) return false;
+  if (!g_quarantine_stamped) {
+    // First sighting since the state file was read: pin the file it refers to.
+    g_quarantine_mtime = mtime;
+    g_quarantine_size = size;
+    g_quarantine_stamped = true;
+    return true;
+  }
+  if (mtime != g_quarantine_mtime || size != g_quarantine_size) {
+    LogInfo("lua_bridge: '%s' changed since it crashed; clearing the quarantine and retrying.",
+            name.c_str());
+    g_quarantine_name.clear();
+    g_quarantine_stamped = false;
+    return false;
+  }
+  return true;
+}
+
 bool ResolveModDir() {
   if (g_mod_dir_ready) return true;
-  wchar_t path[MAX_PATH];
-  const DWORD n = GetModuleFileNameW(g_self, path, MAX_PATH);
-  if (n == 0 || n == MAX_PATH) return false;
+  wchar_t path[MAX_PATH * 2];
+  const DWORD n = GetModuleFileNameW(g_self, path, static_cast<DWORD>(std::size(path)));
+  if (n == 0 || n >= std::size(path)) return false;
   std::wstring dir(path, n);
   const std::size_t slash = dir.find_last_of(L'\\');
   if (slash == std::wstring::npos) return false;
@@ -750,7 +824,17 @@ void ScanMods(void* L, bool initial) {
 
   const std::wstring pattern = g_mod_dir + L"\\*.lua";
   const std::wstring state_path = g_mod_dir + kStateFile;
-  const std::string quarantined = initial ? ReadStateFile(state_path) : std::string();
+  if (initial) {
+    std::string stamp = ReadStateFile(state_path);
+    while (!stamp.empty() &&
+           (stamp.back() == '\r' || stamp.back() == '\n' || stamp.back() == ' ')) {
+      stamp.pop_back();
+    }
+    // The file holds "ok" when nothing is quarantined; treat it as empty so
+    // `g_quarantine_name` means "a mod is quarantined" everywhere it is read.
+    g_quarantine_name = (stamp == "ok") ? std::string() : stamp;
+    g_quarantine_stamped = false;
+  }
 
   struct Found {
     std::string name;
@@ -771,9 +855,8 @@ void ScanMods(void* L, bool initial) {
       if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
       std::wstring wname(fd.cFileName);
       Found fo;
-      fo.name.assign(wname.begin(), wname.end());
+      fo.name = NarrowUtf8(wname);
       fo.full = g_mod_dir + L"\\" + wname;
-      fo.skip = (!quarantined.empty() && fo.name == quarantined);
       ULARGE_INTEGER t;
       ULARGE_INTEGER s;
       t.LowPart = fd.ftLastWriteTime.dwLowDateTime;
@@ -782,6 +865,7 @@ void ScanMods(void* L, bool initial) {
       s.HighPart = fd.nFileSizeHigh;
       fo.mtime = t.QuadPart;
       fo.size = s.QuadPart;
+      fo.skip = QuarantineMatches(fo.name, fo.mtime, fo.size);
       found.push_back(fo);
     } while (FindNextFileW(h, &fd) != 0);
     FindClose(h);
@@ -792,14 +876,22 @@ void ScanMods(void* L, bool initial) {
   int unloaded = 0;
   int skipped = 0;
   std::vector<LoadedMod> now;
+  bool wrote_ok = false;
   for (const Found& fo : found) {
     if (fo.skip) {
-      LogWarn("lua_bridge: skipping '%s': it crashed the previous session "
-              "(delete mods\\.dbh_state to retry)", fo.name.c_str());
+      // Only announce on the bootstrap scan: the poll runs every ~2 s and the
+      // answer does not change until the file or the state file does.
+      if (initial) {
+        LogWarn("lua_bridge: skipping '%s': it crashed the previous session "
+                "(delete mods\\.dbh_state to retry)",
+                fo.name.c_str());
+      }
       ++skipped;
       continue;
     }
     const LoadedMod* prev = nullptr;
+    // Linear search: the mod folder holds tens of files at most, and this runs
+    // once per poll interval rather than per frame.
     for (const LoadedMod& m : g_loaded_mods) {
       if (m.name == fo.name) {
         prev = &m;
@@ -816,6 +908,7 @@ void ScanMods(void* L, bool initial) {
     WriteStateFile(state_path, fo.name.c_str());
     const bool ok = RunOneMod(L, fo.full, fo.name);
     WriteStateFile(state_path, "ok");
+    wrote_ok = true;
     // Remember the file either way: a mod that fails to load is not retried on
     // every poll, but a later change still reloads it.
     now.push_back(LoadedMod{fo.name, fo.mtime, fo.size});
@@ -827,6 +920,14 @@ void ScanMods(void* L, bool initial) {
         ++loaded;
       }
     }
+  }
+
+  // "ok" proves that a mod ran to completion (a crash never reaches it), but it
+  // also erases an earlier mod's crash stamp when any mod loads after a
+  // quarantined file. Put the still-active quarantine back so it survives into
+  // the next launch.
+  if (wrote_ok && !g_quarantine_name.empty()) {
+    WriteStateFile(state_path, g_quarantine_name.c_str());
   }
 
   for (const LoadedMod& m : g_loaded_mods) {
@@ -986,6 +1087,13 @@ int LuaBridgeRecoveredCppCall(void* L) {
   return LuaPushNil(L) ? 1 : 0;
 }
 
-bool LuaBridgeReady() { return g_namespace_ok; }
+bool LuaBridgeReady() { return g_namespace_ok.load(std::memory_order_relaxed); }
+
+void LuaBridgeShutdown() {
+  // No VM calls here: the game's Lua thread is still running and the VM is not
+  // ours to touch from the shutdown thread. Stop reporting ready instead; the
+  // hooks are disabled by the time this runs, so no new frame ticks arrive.
+  g_namespace_ok.store(false, std::memory_order_relaxed);
+}
 
 }  // namespace dbh

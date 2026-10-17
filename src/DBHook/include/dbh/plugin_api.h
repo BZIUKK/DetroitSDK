@@ -77,7 +77,11 @@ typedef struct DBH_Api {
 } DBH_Api;
 
 /* Plugin entry point. Return non-zero on success. `api` is valid for the
- * lifetime of the process. */
+ * lifetime of the process.
+ *
+ * If the plugin returns 0 it must not leave anything installed: the host does
+ * not unload a rejected plugin (it may already have subscribed before deciding
+ * to fail), so a subscription without a matching shutdown call would outlive it. */
 typedef int (*DBH_PluginInitFn)(const DBH_Api* api);
 
 /* Optional: called during host shutdown, in reverse load order. */

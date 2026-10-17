@@ -54,6 +54,7 @@ std::wstring MainModulePath() {
 bool IsReadable(const void* addr, std::size_t len) {
   if (addr == nullptr || len == 0) return false;
   auto base = reinterpret_cast<std::uintptr_t>(addr);
+  if (base < 0x10000) return false;  // same low-address guard as FreshReadable
   const auto end = base + len;
 
   if (RegionCached(base, end)) return true;
@@ -68,6 +69,8 @@ bool IsReadable(const void* addr, std::size_t len) {
     if (mbi.State != MEM_COMMIT) return false;
     if ((mbi.Protect & PAGE_GUARD) != 0) return false;
     if ((mbi.Protect & (PAGE_NOACCESS)) != 0) return false;
+    // PAGE_EXECUTE is accepted: x64 has no execute-only page protection in
+    // practice, and callers use this to validate code pointers as well as data.
     const auto region_end =
         reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     if (region_end <= base) return false;  // no forward progress

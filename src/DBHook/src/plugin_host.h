@@ -17,7 +17,9 @@ namespace dbh {
 bool PluginHostInit(HMODULE self);
 
 // Call each plugin's DBH_PluginShutdown (best effort). Does not unload the
-// modules, which keeps shutdown safe under the loader lock.
+// modules: a plugin may still hold host callbacks, and unlinking code that could
+// be on another thread's stack is never safe. (Shutdown itself no longer runs
+// under the loader lock; see dllmain.cpp.)
 void PluginHostShutdown();
 
 std::size_t PluginCount();

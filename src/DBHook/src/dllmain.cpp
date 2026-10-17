@@ -1,12 +1,13 @@
 // DBHook.dll — Detroit: Become Human script hook.
 //
-// Phase 3 (hook framework): DBHook identifies the host build by SHA-256,
-// resolves its version-database anchors, and installs the frame-loop and
-// script-event hooks that publish onto an in-process event bus. Native plugins
-// under plugins\ subscribe through a stable C ABI (dbh/plugin_api.h).
+// DBHook identifies the host build by SHA-256, resolves its version-database
+// anchors, and installs the frame-loop, script-event, task and CppCall detours
+// that publish onto an in-process event bus. It also hosts the DBH Lua bridge
+// and native plugins under plugins\, which subscribe through a stable C ABI
+// (dbh/plugin_api.h).
 //
 // Everything security-sensitive happens off the loader lock: DllMain only
-// spawns a bootstrap thread that does the work.
+// spawns worker threads; hook installation and teardown do not run inline.
 
 #include <windows.h>
 
@@ -51,7 +52,7 @@ extern "C" __declspec(dllexport) unsigned int DBHook_GetFrameCounter(void) {
   return dbh::LastFrameSnapshot().frame_counter;
 }
 
-// Hooks installed and events observed (Phase 3 diagnostics).
+// Hooks installed and events observed (diagnostics).
 extern "C" __declspec(dllexport) unsigned int DBHook_HookCount(void) {
   return static_cast<unsigned int>(dbh::HookCount());
 }
@@ -111,12 +112,18 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
     HANDLE t = ::CreateThread(nullptr, 0, &BootstrapThread, nullptr, 0, nullptr);
     if (t) ::CloseHandle(t);
   } else if (reason == DLL_PROCESS_DETACH) {
-    // Only tear down on explicit unload. During process termination the loader
-    // lock is held and every module is going away anyway, so touching hooks or
-    // plugins here would be unsafe.
-    if (reserved == nullptr && g_self != nullptr) {
-      dbh::RequestShutdown();
-    }
+    // Process termination (reserved != nullptr): every module is going away and
+    // other threads are already frozen, so there is nothing worth touching here.
+    //
+    // Explicit unload (reserved == nullptr): also do nothing. DllMain holds the
+    // loader lock, and RequestShutdown waits for the frame-watch thread and runs
+    // plugin shutdown, which can deadlock against a thread suspended inside a
+    // hook or plugin. A helper thread is not a fix either: this image can be
+    // unmapped before the thread is scheduled. The supported contract is that the
+    // launcher calls DBHook_RequestShutdown before FreeLibrary (DBHLauncher
+    // does); hot-unplugging a live hooking DLL is inherently unsafe by design
+    // (see RemoveHooks in hooks.cpp).
+    (void)reserved;
   }
   return TRUE;
 }

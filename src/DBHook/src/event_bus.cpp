@@ -1,7 +1,5 @@
 #include "event_bus.h"
 
-#include <windows.h>
-
 #include <atomic>
 #include <mutex>
 
@@ -14,62 +12,43 @@ struct Subscriber {
   void* user;
 };
 
-CRITICAL_SECTION g_lock;
-std::once_flag g_lock_once;
-bool g_lock_ready = false;
+// std::mutex is already linked through the rest of the module (hooks.cpp,
+// lua_bridge.cpp); a CRITICAL_SECTION plus hand-rolled one-time init added a
+// second locking idiom for no gain.
+std::mutex g_lock;
 Subscriber g_subs[kEventMaxSubscribers];
 std::size_t g_sub_count = 0;
 
 std::atomic<std::uint64_t> g_counts[kEventTypeCount];
 std::atomic<std::uint64_t> g_total{0};
 
-// Explicit, thread-safe one-time init (D1): lazy `InitializeCriticalSection`
-// guarded by a plain bool was not itself safe. `std::call_once` makes the
-// "initialized before any publish" invariant explicit, which matters now that
-// the Lua bridge can publish from the Lua thread.
-void EnsureLock() {
-  std::call_once(g_lock_once, [] {
-    InitializeCriticalSection(&g_lock);
-    g_lock_ready = true;
-  });
-}
-
 }  // namespace
 
-void EventsInit() { EnsureLock(); }
-
 void EventsShutdown() {
-  if (!g_lock_ready) return;
-  EnterCriticalSection(&g_lock);
+  std::lock_guard<std::mutex> lock(g_lock);
   g_sub_count = 0;
-  LeaveCriticalSection(&g_lock);
 }
 
 bool EventsSubscribe(std::uint32_t type, EventFn fn, void* user) {
   if (fn == nullptr || type == kEventNone || type >= kEventTypeCount) return false;
-  EnsureLock();
-  EnterCriticalSection(&g_lock);
+  std::lock_guard<std::mutex> lock(g_lock);
   // Idempotent: ignore a duplicate (type, fn, user).
   for (std::size_t i = 0; i < g_sub_count; ++i) {
     if (g_subs[i].type == type && g_subs[i].fn == fn && g_subs[i].user == user) {
-      LeaveCriticalSection(&g_lock);
       return true;
     }
   }
   if (g_sub_count >= kEventMaxSubscribers) {
-    LeaveCriticalSection(&g_lock);
     return false;
   }
   g_subs[g_sub_count++] = Subscriber{type, fn, user};
-  LeaveCriticalSection(&g_lock);
   return true;
 }
 
 bool EventsUnsubscribe(std::uint32_t type, EventFn fn, void* user) {
   if (fn == nullptr) return false;
-  EnsureLock();
+  std::lock_guard<std::mutex> lock(g_lock);
   bool removed = false;
-  EnterCriticalSection(&g_lock);
   for (std::size_t i = 0; i < g_sub_count; ++i) {
     if (g_subs[i].type == type && g_subs[i].fn == fn && g_subs[i].user == user) {
       g_subs[i] = g_subs[g_sub_count - 1];
@@ -78,7 +57,6 @@ bool EventsUnsubscribe(std::uint32_t type, EventFn fn, void* user) {
       break;
     }
   }
-  LeaveCriticalSection(&g_lock);
   return removed;
 }
 
@@ -88,14 +66,16 @@ void EventsPublish(const Event& ev) {
   g_total.fetch_add(1, std::memory_order_relaxed);
 
   // Snapshot the matching subscribers under the lock, then invoke outside it.
+  // Consequence: a handler that unsubscribes during a publish still receives
+  // that in-flight event, and a handler added during one waits for the next.
   Subscriber local[kEventMaxSubscribers];
   std::size_t n = 0;
-  EnsureLock();
-  EnterCriticalSection(&g_lock);
-  for (std::size_t i = 0; i < g_sub_count && n < kEventMaxSubscribers; ++i) {
-    if (g_subs[i].type == ev.type) local[n++] = g_subs[i];
+  {
+    std::lock_guard<std::mutex> lock(g_lock);
+    for (std::size_t i = 0; i < g_sub_count && n < kEventMaxSubscribers; ++i) {
+      if (g_subs[i].type == ev.type) local[n++] = g_subs[i];
+    }
   }
-  LeaveCriticalSection(&g_lock);
 
   for (std::size_t i = 0; i < n; ++i) {
     local[i].fn(&ev, local[i].user);
@@ -112,11 +92,8 @@ std::uint64_t EventsTotalPublished() {
 }
 
 std::size_t EventsSubscriberCount() {
-  EnsureLock();
-  EnterCriticalSection(&g_lock);
-  const std::size_t n = g_sub_count;
-  LeaveCriticalSection(&g_lock);
-  return n;
+  std::lock_guard<std::mutex> lock(g_lock);
+  return g_sub_count;
 }
 
 }  // namespace dbh

@@ -6,19 +6,22 @@
 
 namespace dbh {
 
-// DBH Lua bridge (Phase 4).
+// DBH Lua bridge.
 //
 // Injects a `DBH` namespace into the game's Lua 5.1 VM and loads mods. The VM
 // is only safely touchable from the Lua thread, so the bridge is driven from the
 // `CppCall` detour (see hooks.cpp), which runs at the entry of a Lua C function.
 //
-//   * First call: bootstrap `DBH` (a Lua chunk, via luaL_loadbuffer + lua_pcall)
-//     and load every `mods/*.lua` next to the DLL.
-//   * Later calls: when the frame counter advances, dispatch one `DBH._tick`
-//     callback (set by `DBH.OnFrame(fn)`).
-
-// Bind the resolved Lua C API from the runtime view. Call once, after
-// ResolveRuntime, before any CppCall can fire.
+//   * First call: bootstrap `DBH` (a Lua chunk, via lua_load + lua_pcall) and
+//     load every `mods/*.lua` next to the DLL.
+//   * Later frames: once the frame dispatcher has proven it runs on the Lua
+//     thread, `DBH._tick(frame)` dispatches the callbacks registered with
+//     `DBH.OnFrame(fn)`. Until then the tick runs on the CppCall cadence.
+//
+// Ordering: LuaBridgeInit binds the API and must run before the first CppCall
+// reaches LuaBridgeOnCppCall. Bootstrap calls it right after InstallHooks; that
+// is safe because the detour returns while the API is still unbound, but the
+// requirement on the caller stands.
 void LuaBridgeInit(const Runtime& rt, HMODULE self);
 
 // Entry point from the CppCall detour. `L` is the live `lua_State*`. Used to
@@ -46,5 +49,9 @@ int LuaBridgeRecoveredCppCall(void* L);
 
 // True once the `DBH` namespace has been injected.
 bool LuaBridgeReady();
+
+// Stop reporting ready during process teardown. Deliberately does not touch the
+// VM: the Lua thread is still live and mods stay registered in it.
+void LuaBridgeShutdown();
 
 }  // namespace dbh

@@ -3,8 +3,8 @@
 #include <windows.h>
 
 // DBHook bootstrap: identifies the host build, resolves the version-DB entry
-// and (on a known target) starts the Phase 2 frame watch. Runs on its own
-// thread, never under the loader lock.
+// and (on a known target) installs the hooks, Lua bridge, plugin host and the
+// 1 Hz frame watch. Runs on its own thread, never under the loader lock.
 
 namespace dbh {
 

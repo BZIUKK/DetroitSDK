@@ -4,7 +4,8 @@
 
 #include "runtime.h"
 
-// Phase 3 hook set: the frame loop and the script-event send primitive.
+// Hook set: the frame loop, the script-event send primitive, the mid-function
+// task/registrar thunks and the CppCall detour.
 //
 //   * frame dispatcher entry  -> kEventFrameBegin / kEventFrameEnd (per frame)
 //   * dispatcher task advance -> kEventFrameTask (per FP task slot, 144/frame)
@@ -29,7 +30,8 @@ enum HookBit : unsigned {
   kHookRegistrar = 1u << 3,
   kHookGuard = 1u << 4,
   kHookCppCall = 1u << 5,
-  kHookAll = 0x3Fu,
+  kHookAll = kHookFrameDispatcher | kHookFrameTask | kHookSendEvent | kHookRegistrar | kHookGuard |
+             kHookCppCall,
 };
 
 // Enable exactly the detours (and crash guard) named by `mask` and disable the

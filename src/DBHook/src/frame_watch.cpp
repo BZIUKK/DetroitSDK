@@ -8,7 +8,6 @@
 #include "guard.h"
 #include "hooks.h"
 #include "log.h"
-#include "process_util.h"
 #include "runtime.h"
 
 namespace dbh {
@@ -60,15 +59,15 @@ DWORD WINAPI WatchProc(LPVOID) {
     g_have_snapshot.store(true);
 
     // Report the very first script event immediately: it is the signal we are
-    // hunting for during Phase 3 live validation.
+    // hunting for during live validation.
     if (!announced_script && script > 0) {
       LogInfo("frame-watch: first script event observed (scriptEvents=%llu).",
               static_cast<unsigned long long>(script));
       announced_script = true;
     }
 
-    // Once the Luna VM exists, log every live lua_State* exactly once. This is
-    // the Phase 4 capture handle (the game's Lua 5.1 states).
+    // Once the Luna VM exists, log every live lua_State* exactly once: these are
+    // the game's Lua 5.1 states, the handles the bridge needs.
     if (!announced_lua) {
       std::uintptr_t states[8];
       const std::size_t n = ReadLuaStates(rt, states, 8);
@@ -159,7 +158,12 @@ bool StartFrameWatch() {
 void StopFrameWatch() {
   if (g_stop_event != nullptr) SetEvent(g_stop_event);
   if (g_thread != nullptr) {
-    WaitForSingleObject(g_thread, 3000);
+    // If the worker is wedged, do not close handles it may still use: leaking
+    // them at process teardown is harmless, a use-after-close is not.
+    if (WaitForSingleObject(g_thread, 3000) != WAIT_OBJECT_0) {
+      LogWarn("frame-watch: worker did not stop within 3 s; leaving it and its handles alone.");
+      return;
+    }
     CloseHandle(g_thread);
     g_thread = nullptr;
   }
