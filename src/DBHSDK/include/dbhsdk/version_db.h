@@ -27,6 +27,18 @@ struct Anchor {
   bool has_rva() const { return rva != 0; }
 };
 
+// One named RVA in the target build (Phase 4 recon; docs/script-model.md §3.5).
+// These entries cross-reference the *live* Lua surface - the engine C functions
+// registered into Lua `_G` (docs/lua-api-surface.md §1) and the
+// `GAME_ENGINE_SERVICE` methods reached through Luna's `CppCall` (§4) - back to
+// the binary. They drive no hooks and carry no runtime behaviour of their own;
+// they exist so the Lua names observed at runtime and the RVAs recovered from
+// the shipped exe can be verified against one another.
+struct NamedAnchor {
+  const char* name;  // Lua-visible name, e.g. "SendEvent" or "GES.RegisterObject"
+  Anchor anchor;     // RVA plus an image-unique signature (aob_offset is 0)
+};
+
 struct TargetVersion {
   const char* sha256_hex;  // lowercase hex SHA-256 of the executable; primary key
   const char* label;       // human-readable build label for logs
@@ -72,6 +84,16 @@ struct TargetVersion {
   Anchor lua_pushcclosure;  // void lua_pushcclosure(L, fn, n)
   Anchor lua_load;          // int lua_load(L, reader, data, chunkname)
   Anchor lua_pcall;         // int lua_pcall(L, nargs, nresults, errfunc)
+
+  // --- Phase 4 recon: named anchors for the live Lua surface --------------
+  // 40 engine C functions (docs/lua-api-surface.md §1) and 43
+  // GAME_ENGINE_SERVICE methods (§4), recovered from FUN_140544860,
+  // FUN_140702d50 and FUN_140490a10. Each signature is the shortest exact
+  // byte prefix at its RVA that occurs exactly once in the image. Nothing in
+  // DBHook consumes these yet; they are the binary<->Lua cross-reference
+  // required by plan §7.7 and are surfaced by tools/verify_anchors.
+  const NamedAnchor* named_anchors;
+  std::size_t named_anchor_count;
 };
 
 // Returns the entry whose sha256_hex matches (case-insensitive), or nullptr.

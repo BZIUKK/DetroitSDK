@@ -368,11 +368,18 @@ for the reconciliation against the on-disk game logs and §25 for the harvest ru
    route: `GAME_ENGINE_SERVICE.GetGlobalVariableInt` returns **no** result
    (`ret=0`), so the owner-less reader is `GS_GLOBAL_VARIABLES.GetVariableInt`
    (`0x83b95ca0`, 2-arg form, returns a value).
-7. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
-   RVAs in the version DB so the Lua surface and the binary are cross-referenced;
-   strengthen the three non-unique signatures (registrar, accessor, `SendEvent`).
-   `QDT` (634 type descriptors with `New`/`NewPlaced`/`_MT`) is the documented entry
-   point for the object model. `GetCI` is the hottest gameplay call (S20.1) and is
-   still unexplained.
+7. **Recon - done (2026-10-17).** The 40 engine C functions (§1 of
+   `docs/lua-api-surface.md`) and the 43 `GAME_ENGINE_SERVICE` methods are
+   mapped to RVAs and carried as a table-driven `NamedAnchor[]` in the version
+   DB; the three non-unique signatures (registrar, accessor, `SendEvent`) are
+   hardened to exact image-unique prefixes. `tools/verify_anchors` proves 97/97
+   anchors resolve and 93/93 signature-bearing anchors self-locate uniquely
+   (failures 0). Full evidence and the name→RVA tables are in
+   `docs/script-model.md` §3.5. `QDScript` class-method mapping and `GetCI`
+   (the hottest gameplay call, S20.1) remain **unresolved** and were left out of
+   this slice: `GetCI` is seen only on per-object `GO_*` receivers with no
+   single statically-readable handler. `QDT` (634 type descriptors with
+   `New`/`NewPlaced`/`_MT`) is still the documented entry point for the object
+   model.
 8. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
    relocates (ASLR) - always `module_base + RVA`.

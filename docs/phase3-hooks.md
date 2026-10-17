@@ -60,10 +60,11 @@ prologues), and hooking the wrong site is worse than not hooking at all.
 
 `tools/verify_anchors.exe <exe>` maps the executable as an image and exercises
 the real resolution code. The block below is the **Phase-3 ten-anchor snapshot**
-(historical); Phase 4 added the four Lua 5.1 C API anchors, so the database now
-holds **fourteen** and `verify_anchors` resolves all fourteen with 0 failures
-(the four additions are listed in §14.5). Result on the keyed Steam build at the
-end of Phase 3:
+(historical). Phase 4 added the four Lua 5.1 C API anchors (§14.5), and the
+Phase-4 recon then added the 83 table-driven `NamedAnchor` rows
+(`docs/script-model.md` §3.5), so the database now holds **97 anchors** and
+`verify_anchors` resolves all of them with 0 failures. Result on the keyed
+Steam build at the end of Phase 3:
 
 ```
 frame_dispatcher             rva=0x005C40A0 -> OK
@@ -86,12 +87,20 @@ signature-only fallback (RVA forced to 0):
   send_event                 ambiguous (refused, by design)
 ```
 
-All ten Phase-3 anchors resolve by RVA. For a drifted build, the three unique
-signatures (frame dispatcher, task-advance, `CppCall`) still self-locate; the
-other three are deliberately RVA-only (their signatures are not unique in this
-image). The four `.data` globals are RVA-only by nature (no code signature). The
-four anchors added in Phase 4 (`lua_tolstring`, `lua_pushcclosure`, `lua_load`,
-`lua_pcall`) also resolve by RVA and each self-locates by signature (§14.5).
+All ten Phase-3 anchors resolve by RVA. At the end of Phase 3 the three
+hook-driving signatures (registrar, accessor, `SendEvent`) were deliberately
+RVA-only because their *wildcarded* prologues were not unique in this image;
+`frame_dispatcher`, `frame_task_advance` and `CppCall` already self-located. The
+four `.data` globals are RVA-only by nature (no code signature), and the four
+Phase-4 Lua anchors (`lua_tolstring`, `lua_pushcclosure`, `lua_load`,
+`lua_pcall`) resolve and self-locate (§14.5).
+
+**Phase-4 recon update (2026-10-17).** The registrar/accessor/`SendEvent`
+signatures are hardened to exact image-unique prefixes (34/28/40 bytes; §3.5 of
+`docs/script-model.md`), and 83 named anchors (40 engine C functions + 43
+`GAME_ENGINE_SERVICE` methods) were added. `verify_anchors` now reports **97/97
+resolve, 93/93 signature-bearing anchors `sig-unique`, failures 0** (4 data
+globals are RVA-only).
 
 ---
 
@@ -358,10 +367,10 @@ Tooling added for this investigation: `DBHook_SetHookMask(mask)` /
 - **Script-event payloads are still opaque.** `kEventScriptEvent` carries the
   `lua_State*`; extracting names/arguments needs a verified `lua_tolstring`
   (Phase 4).
-- **Three signatures are not unique** (registrar, accessor, `SendEvent`); their
-  signature fallback is refused by design. If a future build drifts, strengthen
-  these signatures from disassembly (or add a bounded window scan around the
-  RVA).
+- **Three signatures were not unique** (registrar, accessor, `SendEvent`); their
+  signature fallback was refused by design. **Fixed in the Phase-4 recon**
+  (2026-10-17): each is hardened to an exact image-unique prefix, so all three
+  now self-locate (§3.5 of `docs/script-model.md`).
 - **CFG is not enforced on this build** (`GuardCFFunctionTable = 0`), but the
   engine still calls `SetProcessValidCallTargets` when the mitigation reports
   enforcement, as policy.
@@ -674,6 +683,11 @@ is caught by the `lua_pcall` and logged — it never reaches the game. The sampl
 
 * Version DB anchors added: `lua_tolstring`, `lua_pushcclosure`, `lua_load`,
   `lua_pcall` (RVA + unique AOB); `verify_anchors` reports 0 failures.
+* Phase-4 recon (2026-10-17): 83 named anchors (`NamedAnchor[]`) for the 40
+  engine C functions and 43 `GAME_ENGINE_SERVICE` methods, plus hardened
+  registrar/accessor/`SendEvent` signatures; `verify_anchors` reports 97/97
+  resolve with every signature-bearing anchor unique (`docs/script-model.md`
+  §3.5).
 * New export `DBHook_LuaBridgeReady()` -> 1 once `DBH` is injected.
 * The DBHook version is a single constant
   (`src/DBHook/src/dbh_version.h`, `DBHOOK_VERSION_STRING`) read by both the
@@ -1854,7 +1868,7 @@ steady ~59 fps with `faults=0`.
 | Area | Status |
 |---|---|
 | Injection (proxy + launcher) | **Done, verified live** |
-| Version DB + anchor resolution | **Done** (14/14 anchors; 3 signatures RVA-only) |
+| Version DB + anchor resolution | **Done** (97 anchors: 14 fields + 83 recon; every signature unique - §3.5) |
 | Hook framework + event bus + plugin ABI | **Done, verified live** |
 | Lua bridge infrastructure (namespace, OnFrame, mods, quarantine) | **Done, verified live** |
 | `CppCall` surface mapping | **In progress** — 428 sigs / 76 methods after one chapter, still growing |

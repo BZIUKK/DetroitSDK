@@ -342,6 +342,159 @@ Registered Luna C functions (name → handler), in order:
 hash-table base (`+0x16588`/`+0x16590` bucket array for scripts, `+0x165b0`/
 `+0x165b8` for the VM service).
 
+### 3.5 Lua-surface cross-reference (Phase 4 recon, plan §7.7)
+
+_Recovered clean-room from the shipped exe - no live game, no hooks, no
+behaviour change. The authoritative name lists are the introspection tables in
+`docs/lua-api-surface.md` §1 and §4; this section ties each name to an RVA in
+the binary and to an image-unique signature, so the Lua surface observed at
+runtime and the disassembly can be checked against one another._
+
+**Where the names come from.** `FUN_140544860` (`VM::RegisterLibraries`, §3.4)
+registers 41 C functions into Lua `_G` with
+`lua_pushcclosure(L, handler, 0)` (`FUN_1406b3690`) followed by
+`lua_setfield(L, LUA_GLOBALSINDEX /* 0xffffd8ee */, "name")`
+(`FUN_1406b3fe0`). Three of those - `assert`, `collectgarbage`, `getgccount` -
+are stock/runtime helpers and are excluded from §1, leaving 38 engine
+functions. The two remaining §1 names, `GetGameManager` and `InvokeFXEvent`,
+are registered separately by `FUN_140702d50`. The 43 `GAME_ENGINE_SERVICE`
+methods are published by `FUN_140490a10` as
+`FUN_14059e0d0(param_1, "Name", "desc", &handler)`.
+
+**Signature policy.** Every recon anchor stores its RVA plus the *shortest
+exact byte prefix at that RVA that occurs exactly once in the image* (mapped
+`LOAD_LIBRARY_AS_IMAGE_RESOURCE`-style; uniqueness proven offline by
+`tools/aob_lab.py`, 16-69 bytes). The RVA is authoritative for this build
+(SHA-256 key); the signature is the cross-build fallback and the self-check.
+No non-unique signature was accepted, and no absolute VA is hardcoded: the
+table stores `module_base + RVA`.
+
+**Verification.** `tools/verify_anchors` resolves every named field anchor and
+every table row through the real DBHSDK path (`ModuleImageSize` +
+`ParseBytePattern` + `VerifyAnchor`/`ScanModule`), then re-locates each
+signature with its RVA forced to 0. Result: **97/97 anchors resolve (83 recon +
+14 hook anchors), all 93 signature-bearing anchors are image-unique, failures
+0.**
+
+**Three hook-driving signatures hardened** (plan §7.7). The `GCP_SCRIPT_EVENT`
+registrar (`FUN_14045e8a0`) and accessor (`FUN_1404341b0`) and `SendEvent`
+(`FUN_140549c30`) shared a *wildcarded* large-frame prologue with 263 / 295 / 9
+other sites. Those wildcards are now replaced by the exact image-unique tail
+(34 / 28 / 40 bytes); the associated hook behaviour is unchanged, only the
+verify/fallback signature differs. The other 8 non-data fields were already
+unique and are left byte-for-byte as they were.
+
+**Confidence.** All 83 rows are RVA decompiler-confirmed *and*
+signature-unique. Two RVA collisions are genuine registrations that reuse one
+handler under several names: `QDT_Error`/`QDT_Warning` share the stock
+`assert` handler `FUN_140547280`, and
+`ForceBreak`/`SetForceBreakOnAssert`/`ErrorHandler` share the retail `return 0`
+stub `FUN_140131250`.
+
+**Out of scope / still unresolved.** `QDScript` class-method mapping (§2,
+2,872 singletons) and the hot `GetCI` call (`docs/phase3-hooks.md` §20) are
+**not** part of this slice. `GetCI` is observed only on per-object `GO_*`
+receivers (§4) with no single statically-readable handler, so it is left
+explicitly unresolved rather than guessed.
+
+#### 3.5.1 The 40 §1 engine C functions (name -> RVA -> signature length)
+
+| Lua name | RVA | sig (B) | registered by |
+|---|---|---:|---|
+| `AddBreakpoint` | `0x5490D0` | 27 | `FUN_140544860` |
+| `AddDynAction` | `0x549610` | 69 | `FUN_140544860` |
+| `AddDynAttribute` | `0x548D10` | 41 | `FUN_140544860` |
+| `AddDynEvent` | `0x549750` | 69 | `FUN_140544860` |
+| `AddDynEventParam` | `0x549890` | 19 | `FUN_140544860` |
+| `bitmask` | `0x547170` | 30 | `FUN_140544860` |
+| `CppCall` | `0x549E90` | 16 | `FUN_140544860` |
+| `CreateController` | `0x5460C0` | 16 | `FUN_140544860` |
+| `CreateDynCommunicator` | `0x548BD0` | 32 | `FUN_140544860` |
+| `DestroyController` | `0x546440` | 16 | `FUN_140544860` |
+| `ErrorHandler` | `0x131250` | 18 | `FUN_140544860` |
+| `ForceBreak` | `0x131250` | 18 | `FUN_140544860` |
+| `GetBreakpointCount` | `0x549240` | 61 | `FUN_140544860` |
+| `GetBreakpointInfo` | `0x549410` | 16 | `FUN_140544860` |
+| `GetDbIdFromTypeAndName` | `0x5456B0` | 26 | `FUN_140544860` |
+| `GetDbTypeFromName` | `0x545570` | 36 | `FUN_140544860` |
+| `GetFunc` | `0x5458B0` | 23 | `FUN_140544860` |
+| `GetGameManager` | `0x7C74E0` | 38 | `FUN_140702d50` |
+| `GetLuaMem` | `0x547010` | 63 | `FUN_140544860` |
+| `GetRegMetatable` | `0x548440` | 36 | `FUN_140544860` |
+| `GetSimpleTypeBuffer` | `0x548590` | 31 | `FUN_140544860` |
+| `HasHandle` | `0x546C80` | 23 | `FUN_140544860` |
+| `InvokeFXEvent` | `0x217D30` | 32 | `FUN_140702d50` |
+| `IsCompatible` | `0x545DF0` | 16 | `FUN_140544860` |
+| `NewOS` | `0x545E60` | 43 | `FUN_140544860` |
+| `NewSimpleType` | `0x547850` | 16 | `FUN_140544860` |
+| `NewSimpleTypeFromBuffer` | `0x5486B0` | 16 | `FUN_140544860` |
+| `QDT_Error` | `0x547280` | 25 | `FUN_140544860` |
+| `QDT_Warning` | `0x547280` | 25 | `FUN_140544860` |
+| `ReadBufferFromFile` | `0x547FF0` | 30 | `FUN_140544860` |
+| `RegisterDynCommunicator` | `0x549A60` | 25 | `FUN_140544860` |
+| `RemoveBreakpoint` | `0x549300` | 63 | `FUN_140544860` |
+| `Retrieve` | `0x546880` | 16 | `FUN_140544860` |
+| `RetrieveByName` | `0x546A10` | 38 | `FUN_140544860` |
+| `SendEvent` | `0x549C30` | 40 | `FUN_140544860` |
+| `SetForceBreakOnAssert` | `0x131250` | 18 | `FUN_140544860` |
+| `SetUserDataMetatable` | `0x548570` | 16 | `FUN_140544860` |
+| `TryNewOS` | `0x546600` | 33 | `FUN_140544860` |
+| `UnRegisterDynCommunicator` | `0x549B50` | 61 | `FUN_140544860` |
+| `WriteBufferToFile` | `0x547D90` | 22 | `FUN_140544860` |
+
+#### 3.5.2 The 43 `GAME_ENGINE_SERVICE` methods (name -> RVA -> signature length)
+
+| Method | RVA | sig (B) | registered by |
+|---|---|---:|---|
+| `ActivateObject` | `0x45D5E0` | 16 | `FUN_140490a10` |
+| `DeactivateObject` | `0x45D5F0` | 16 | `FUN_140490a10` |
+| `IsObjectActivated` | `0x45D600` | 16 | `FUN_140490a10` |
+| `CreateObjectInstance` | `0x45D610` | 16 | `FUN_140490a10` |
+| `CreateObjectInstanceEx` | `0x45D620` | 16 | `FUN_140490a10` |
+| `DestroyObject` | `0x45D630` | 16 | `FUN_140490a10` |
+| `DestroyAllObjects` | `0x45D640` | 16 | `FUN_140490a10` |
+| `RegisterObject` | `0x45D660` | 16 | `FUN_140490a10` |
+| `UnregisterObject` | `0x45D670` | 16 | `FUN_140490a10` |
+| `IsObjectRegistered` | `0x45D680` | 16 | `FUN_140490a10` |
+| `SetObjectMapping` | `0x45D690` | 16 | `FUN_140490a10` |
+| `ClearObjectMapping` | `0x45D6A0` | 16 | `FUN_140490a10` |
+| `ClearObjectMappings` | `0x45D6B0` | 16 | `FUN_140490a10` |
+| `GetObjectFromComInstance` | `0x45D6D0` | 16 | `FUN_140490a10` |
+| `TestObject` | `0x45D6E0` | 16 | `FUN_140490a10` |
+| `GetObjectToTest` | `0x45D6F0` | 16 | `FUN_140490a10` |
+| `RegisterScriptEventOverride` | `0x45D750` | 16 | `FUN_140490a10` |
+| `UnregisterScriptEventOverride` | `0x45D760` | 16 | `FUN_140490a10` |
+| `UnregisterScriptEventOverrides` | `0x45D770` | 16 | `FUN_140490a10` |
+| `AddGlobalVariableBool` | `0x45D780` | 19 | `FUN_140490a10` |
+| `AddGlobalVariableInt` | `0x45D7F0` | 19 | `FUN_140490a10` |
+| `AddGlobalVariableFloat` | `0x45D860` | 16 | `FUN_140490a10` |
+| `AddGlobalVariableString` | `0x45D8E0` | 16 | `FUN_140490a10` |
+| `AddGlobalVariableComInstance` | `0x45D8F0` | 16 | `FUN_140490a10` |
+| `AddGlobalVariableGameObject` | `0x45D900` | 16 | `FUN_140490a10` |
+| `AddGlobalVariableVector4` | `0x45D910` | 16 | `FUN_140490a10` |
+| `RemoveGlobalVariable` | `0x45D980` | 16 | `FUN_140490a10` |
+| `HasGlobalVariable` | `0x45D9D0` | 16 | `FUN_140490a10` |
+| `GetGlobalVariableBool` | `0x45DA10` | 23 | `FUN_140490a10` |
+| `GetGlobalVariableInt` | `0x45DA70` | 24 | `FUN_140490a10` |
+| `GetGlobalVariableFloat` | `0x45DAE0` | 23 | `FUN_140490a10` |
+| `GetGlobalVariableString` | `0x45DB40` | 16 | `FUN_140490a10` |
+| `GetGlobalVariableComInstance` | `0x45DB50` | 16 | `FUN_140490a10` |
+| `GetGlobalVariableGameObject` | `0x45DB60` | 16 | `FUN_140490a10` |
+| `GetGlobalVariableVector4` | `0x45DB70` | 23 | `FUN_140490a10` |
+| `SetGlobalVariableBool` | `0x45DBE0` | 19 | `FUN_140490a10` |
+| `SetGlobalVariableInt` | `0x45DC30` | 19 | `FUN_140490a10` |
+| `SetGlobalVariableFloat` | `0x45DC80` | 19 | `FUN_140490a10` |
+| `SetGlobalVariableString` | `0x45DCD0` | 20 | `FUN_140490a10` |
+| `SetGlobalVariableComInstance` | `0x45DD20` | 16 | `FUN_140490a10` |
+| `SetGlobalVariableGameObject` | `0x45DD30` | 16 | `FUN_140490a10` |
+| `SetGlobalVariableVector4` | `0x45DD40` | 19 | `FUN_140490a10` |
+| `GetGameDeltaTime` | `0x45DD90` | 16 | `FUN_140490a10` |
+
+`sig (B)` is the length of the exact-prefix signature; the literal bytes live in
+`kNamedAnchors[]` in `src/DBHSDK/src/version_db.cpp`. The 43 methods are the
+*complete* published table, a superset of the 10-method live census in
+`docs/lua-api-surface.md` §4.
+
 ---
 
 ## 4. Hook-point shortlist (drives Phase 3/4)

@@ -1,17 +1,22 @@
-// verify_anchors — offline validation of the version database (Phase 3).
+// verify_anchors — offline validation of the version database (Phase 3/4).
 //
 // Maps the target executable as an image (no execution, no dependency loading)
 // and resolves every anchor through the *real* DBHSDK code path
-// (ModuleImageSize + ParseBytePattern + VerifyAnchor / ScanModule). Two things
-// are checked:
+// (ModuleImageSize + ParseBytePattern + VerifyAnchor / ScanModule). For each
+// anchor it checks:
 //
-//   1. every anchor's RVA validates against its signature and resolves to
+//   1. the RVA validates against the anchor's signature and resolves to
 //      module_base + RVA (the authoritative, version-keyed path), and
-//   2. the signature-only fallback (used when a build drifts) either finds the
-//      exact same address (unique signature) or refuses an ambiguous one.
+//   2. whether the signature is image-unique: forcing the RVA to 0 must make
+//      the signature scan land on exactly the same address (the fallback used
+//      when a build drifts). A non-unique or wrong signature is a failure.
+//
+// This covers both the named fields that drive hooks and the Phase 4 recon
+// NamedAnchor table (the 40 engine C functions and the 43 GAME_ENGINE_SERVICE
+// methods; docs/script-model.md §3.5).
 //
 // Usage: verify_anchors <path-to-DetroitBecomeHuman.exe>
-// Exit code 0 when every anchor resolves by RVA.
+// Exit code 0 when every anchor resolves by RVA and every signature is unique.
 
 #include <windows.h>
 
@@ -20,6 +25,36 @@
 #include "dbhsdk/aob.h"
 #include "dbhsdk/version.h"
 #include "dbhsdk/version_db.h"
+
+namespace {
+
+int g_failures = 0;
+
+void Check(const char* name, const dbhsdk::Anchor& a, std::uintptr_t base, std::size_t size) {
+  bool by_sig = false;
+  const std::uintptr_t addr = dbhsdk::ResolveAnchor(base, size, a, &by_sig);
+  const std::uintptr_t want = base + a.rva;
+  const bool rva_ok = (addr == want);
+  if (!rva_ok) ++g_failures;
+
+  // Data globals (null aob) carry no signature to prove; everything else must
+  // re-locate uniquely with the RVA forced to 0.
+  bool sig_ok = true;
+  const bool has_sig = (a.aob != nullptr);
+  if (has_sig) {
+    dbhsdk::Anchor scan = a;
+    scan.rva = 0;
+    sig_ok = (dbhsdk::ResolveAnchor(base, size, scan, nullptr) == want);
+    if (!sig_ok) ++g_failures;
+  }
+
+  std::printf("%-34s rva=0x%08X -> 0x%llx%s  %-8s %s\n", name, a.rva,
+              static_cast<unsigned long long>(addr), by_sig ? " (sig)" : "",
+              rva_ok ? "OK" : "MISMATCH",
+              has_sig ? (sig_ok ? "sig-unique" : "SIG-NOT-UNIQUE") : "(data)");
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 2) {
@@ -48,50 +83,34 @@ int main(int argc, char** argv) {
   struct Item {
     const char* name;
     const dbhsdk::Anchor* a;
-    bool data;  // data globals have no signature; RVA-only
   };
   const Item items[] = {
-      {"frame_dispatcher", &tv->frame_dispatcher, false},
-      {"frame_task_advance", &tv->frame_task_advance, false},
-      {"gcp_script_event_registrar", &tv->gcp_script_event_registrar, false},
-      {"gcp_script_event_accessor", &tv->gcp_script_event_accessor, false},
-      {"cpp_call_handler", &tv->cpp_call_handler, false},
-      {"send_event", &tv->send_event, false},
-      {"lua_tolstring", &tv->lua_tolstring, false},
-      {"lua_pushcclosure", &tv->lua_pushcclosure, false},
-      {"lua_load", &tv->lua_load, false},
-      {"lua_pcall", &tv->lua_pcall, false},
-      {"runtime_context", &tv->runtime_context, true},
-      {"luna_vm_manager", &tv->luna_vm_manager, true},
-      {"gs_vm_service", &tv->gs_vm_service, true},
-      {"gcp_script_event", &tv->gcp_script_event, true},
+      {"frame_dispatcher", &tv->frame_dispatcher},
+      {"frame_task_advance", &tv->frame_task_advance},
+      {"gcp_script_event_registrar", &tv->gcp_script_event_registrar},
+      {"gcp_script_event_accessor", &tv->gcp_script_event_accessor},
+      {"cpp_call_handler", &tv->cpp_call_handler},
+      {"send_event", &tv->send_event},
+      {"lua_tolstring", &tv->lua_tolstring},
+      {"lua_pushcclosure", &tv->lua_pushcclosure},
+      {"lua_load", &tv->lua_load},
+      {"lua_pcall", &tv->lua_pcall},
+      {"runtime_context", &tv->runtime_context},
+      {"luna_vm_manager", &tv->luna_vm_manager},
+      {"gs_vm_service", &tv->gs_vm_service},
+      {"gcp_script_event", &tv->gcp_script_event},
   };
 
-  int failures = 0;
-  for (const Item& it : items) {
-    bool by_sig = false;
-    const std::uintptr_t addr = dbhsdk::ResolveAnchor(base, size, *it.a, &by_sig);
-    const std::uintptr_t want = base + it.a->rva;
-    const bool ok = (addr == want);
-    if (!ok) ++failures;
-    std::printf("%-28s rva=0x%08X -> 0x%llx%s  %s\n", it.name, it.a->rva,
-                static_cast<unsigned long long>(addr), by_sig ? " (sig)" : "",
-                ok ? "OK" : "MISMATCH");
+  std::printf("named field anchors:\n");
+  for (const Item& it : items) Check(it.name, *it.a, base, size);
+
+  std::printf("\nrecon named anchors (%zu):\n", tv->named_anchor_count);
+  for (std::size_t i = 0; i < tv->named_anchor_count; ++i) {
+    const dbhsdk::NamedAnchor& na = tv->named_anchors[i];
+    Check(na.name, na.anchor, base, size);
   }
 
-  std::printf("\nsignature-only fallback (RVA forced to 0):\n");
-  for (const Item& it : items) {
-    if (it.a->aob == nullptr) continue;
-    dbhsdk::Anchor scan = *it.a;
-    scan.rva = 0;
-    const std::uintptr_t addr = dbhsdk::ResolveAnchor(base, size, scan, nullptr);
-    const bool eq = (addr == base + it.a->rva);
-    std::printf("  %-28s %s\n", it.name,
-                eq ? "unique (matches RVA)"
-                   : (addr == 0 ? "ambiguous (refused, by design)" : "WRONG ADDRESS"));
-  }
-
-  std::printf("\nfailures: %d\n", failures);
+  std::printf("\nfailures: %d\n", g_failures);
   FreeLibrary(h);
-  return failures == 0 ? 0 : 1;
+  return g_failures == 0 ? 0 : 1;
 }
