@@ -7,6 +7,12 @@ runs; object addresses are not (ASLR) and are deliberately omitted.
 
 Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-op.
 
+> **Status (2026-10-17).** The introspection-derived tables (the `_G` scan, the
+> `QDR.GameManager` method list, the `QDScript` class registry) are *complete*
+> enumerations read from the live VM. The `CppCall`-derived material (the
+> method-by-receiver census in §4) is **not** complete - the census was still
+> growing at the end of a full chapter. See `docs/phase3-hooks.md` §13.6 and §24.
+
 ## 1. Native C functions visible to Lua
 
 40 engine functions (the stock Lua 5.1 library excluded).

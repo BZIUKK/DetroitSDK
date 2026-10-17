@@ -512,8 +512,9 @@ refs `QDR.<uuid>`.
 
 **Refinement (implemented, §13.6).** The census was re-keyed on **(service
 pointer, method, arg-type pattern)** — dropping argument *values* — so the
-surface is complete and bounded, service objects can be grouped, and each call is
-attributed to a `lua_State`.
+surface is **bounded** (argument values are gone), service objects can be grouped,
+and each call is attributed to a `lua_State`. It is bounded but not yet *saturated*;
+see the correction under §13.6.
 
 ### 13.6 Full `CppCall` inventory (live run, 2026-10-16)
 
@@ -525,8 +526,15 @@ Third session: **the entire first chapter, ~13 min** (19:35:48–19:48:53).
 | `cpp` | 1,912,005 |
 | `scriptEvents` | 0 |
 | guard faults | **0** |
-| distinct signatures | **278** (0 overflow — complete) |
-| distinct methods | **77** (0 overflow — complete) |
+| distinct signatures | **278** (0 overflow — that session) |
+| distinct methods | **77** (0 overflow — that session) |
+
+**Correction (2026-10-17): the census is a running measurement, not a saturated
+surface.** These counts are one session's snapshot. A later full-chapter run
+(`docs/phase3-hooks.md` §24) reached **428 signatures / 76 methods** and was still
+climbing when the log ended; `0 overflow` only means the current cap was not hit,
+not that the surface is complete. Read "complete" here as "complete for this
+chapter".
 
 **Argument shape (confirmed).** `CppCall(<receiver>, "Method", <args…>)`. Arg 1
 is a `LIGHTUSERDATA` pointer — the **engine object the method runs on**; arg 2 is
@@ -777,14 +785,14 @@ through `QDT_Error` / `QDT_Warning`.
 
 The bridge was built around a single function (`CppCall`). The VM actually hands
 mods a full API: a class registry (`QDScript`), a runtime root with a live
-`GameManager` userdata (`QDR`), a script debugger, and file I/O. `mods/introspect2.lua`
+`GameManager` userdata (`QDR`), a script debugger, and file I/O. `mods/archive/introspect2.lua`
 (pass 2) dumps the registry and the internals of the key classes.
 
 One limitation to keep in mind: Lua 5.1 does not expose the *address* of a C
 function (`tostring` yields the `CClosure`, `debug.getinfo` yields `what=C`), so
 this surface complements the version DB rather than replacing it.
 
-### 15.4 Pass 2: the structures (`mods/introspect2.lua`)
+### 15.4 Pass 2: the structures (`mods/archive/introspect2.lua`)
 
 `QDScript` - all 2,872 entries are tables, and every one has exactly the same
 shape:
@@ -816,11 +824,16 @@ plumbing. (Pass 2 listed 80 of the 168; pass 3 lists all.)
 Net effect: `DBH` is a *convenience* namespace, not the API. Mods already have
 the game's own script API because they run in the game's global environment.
 
-## 16. Phase 4 closed: live game-state reads (2026-10-16)
+## 16. Phase 4 exit criterion met: live game-state reads (2026-10-16)
 
 `mods/gamestate.lua` reads real engine state every 300 frames, and
-`mods/classmap.lua` resolves engine addresses to class names. Together with
+`mods/archive/classmap.lua` resolves engine addresses to class names. Together with
 `DBH.OnFrame`, the Phase 4 exit criterion is met.
+
+**Note (2026-10-17).** "Exit criterion met" is narrower than "Phase 4 done". The
+reads here go through the engine's *own* API (`QDR.GameManager`,
+`QDScript.<CLASS>[""]`), not through a DBH-mapped surface. The phase's mapping and
+correct-usage work is still in progress; see §24.
 
 ### 16.1 Results
 
@@ -845,7 +858,7 @@ failing one **once per session** rather than once per frame. `DBH.version` -> 0.
 
 ### 16.3 The census receivers now have names
 
-`mods/classmap.lua` maps `QDScript.<CLASS>[""]` -> address at runtime (all 2,872
+`mods/archive/classmap.lua` maps `QDScript.<CLASS>[""]` -> address at runtime (all 2,872
 classes carry a singleton, all distinct). Joining that map with the census's
 `svc=0x...` lines names the previously anonymous pointers:
 
@@ -940,7 +953,7 @@ deterministic arena and are **stable across runs** (`GC_VARIABLE_CONTAINER`
 `GC_SCRIPT_CONTEXT` `0x83461B10`, ...). Heap receivers (usually `> 0x100000000`,
 and the `...F8` component instances) move with ASLR, so only 17 of 146 receivers
 repeated between runs. **Class resolution must therefore happen inside the run**
-(`mods/classmap.lua`), never from a stored address.
+(`mods/archive/classmap.lua`), never from a stored address.
 
 Resolved from the class map on the next run: `0x83B95CA0` = **`GS_GLOBAL_VARIABLES`**
 (the ownerless container holding `iKeyBinding_*`, `iDifficultySet`, `iControllerType`,
@@ -1189,18 +1202,26 @@ planes through an owner recovered from a call the game made.
 ### 20.4 Ground truth: harvest the engine's own reads
 
 A read that we perform ourselves is only as good as the owner behind it, so the
-engine's own reads are now logged too. `DetourCppCall` captures `ret` after the
-trampoline, and the Lua C calling convention leaves the arguments on the stack
-beneath the results, so `ProbeCppReturn` can read the first result:
+engine's own reads are meant to be logged too: `DetourCppCall` captures `ret`
+after the trampoline and `ProbeCppReturn` reads the result, whose intended form is
 
 ```
 cppret[12]: svc=0x83460760 "GetVariableBool" = TSDone -> true
 ```
 
+**Correction (2026-10-17): no such line was ever produced.** This section
+originally assumed the arguments stay on the stack beneath the results and read the
+result at `base + nargs*16`; the engine's handler collapses the stack instead, so
+the harvest bailed on its first call and logged nothing (§21.9, §23.2). The
+corrected harvest (results are the top `ret` slots) shipped as DBH 0.6.3 and is
+still **unverified live** (§23.4) - no session has run it. Until it does, there is
+no ground-truth comparison for the read path, which is the open prerequisite for
+`DBH.Settings` over the verified getters.
+
 First sight always logs; afterwards only the first 16 changes per key, capped at
 1024 lines, so a continuously varying float cannot flood the log. Comparing a
-`cppret` line with a `DBH.GetVariable` line for the same name in the same frame is
-the acceptance test for the read path.
+`cppret` line with a `DBH.GetVariable` line for the same name in the same frame
+remains the acceptance test for the read path - once the harvest runs.
 
 ### 20.5 New mod
 
@@ -1708,7 +1729,11 @@ Deployed as `DBHook.dll`
 `D24263043339D8CC146A4D23CD46BECBBC442E29DCE961EF74E93595A405D400`
 (`DBH.version = '0.6.3'`).
 
-### 23.4 What the next session should show
+**Status (2026-10-17): deployed but not yet exercised.** No session has run 0.6.3,
+so the corrected harvest has produced no live output and the read path remains
+unvalidated. The block below is a prediction, not a result.
+
+### 23.4 What the next session should show (0.6.3, not yet run)
 
 ```
 cppret: harvesting (nargs=4 ret=1 slots=1 first-result=0)
@@ -1723,3 +1748,105 @@ in `in-top`, arguments still legible above it) or shows where the result really
 lives. With the harvest working, `DBH` gains a way to check any read of ours
 against what the engine itself saw for the same name in the same frame - the
 prerequisite for `DBH.Settings` over the verified getters.
+
+---
+
+## 24. Reconciliation against the on-disk game logs (2026-10-17)
+
+The docs had drifted ahead of the artifacts in a few places. This section records
+an audit of the **actual game install**
+(`…\Steam\steamapps\common\Detroit Become Human\`) against what the text claims,
+and lists the corrections applied. Nothing here changes the code; it corrects the
+record.
+
+### 24.1 Artifacts read
+
+| File | Session | Note |
+|---|---|---|
+| `DBHook.prev.log` | 2026-10-17 00:07 | the §21 stale-owner crash |
+| `DBHook.0036.log` | 00:36 | the §22 chapter-load crash |
+| `DBHook.log` | 00:36 **and** 01:03 | rotation copies rather than truncates, so it holds both sessions' lines |
+| `DBHook.crash.log` | 2026-10-16 20:08–20:09 | the §18 fabricated-handle incident (3 launches) |
+| `DBHProxy.log` | all sessions | proxy installed, `IsWindowsSupportHDR` forwarded from `DXGI_Helper_orig.dll` |
+| `mods\` | — | `hello.lua`, `gamestate.lua`, `vars.lua`, `deepapi.lua`; `.dbh_state` = `ok` |
+| `plugins\` | — | `DBHPluginSample.dll` |
+
+Everything the earlier sections claim about *infrastructure* is corroborated:
+the version-keyed bootstrap resolves every anchor, the detours install
+(`hooks: 5 hook(s) installed`), the plugin loads, the `DBH` namespace is injected,
+mods load, the boot-crash quarantine writes `ok`, and every session ends at a
+steady ~59 fps with `faults=0`.
+
+### 24.2 What the logs change
+
+1. **The census is not saturated (§13.6 correction).** During the 01:03
+   chapter the census grew monotonically and was still climbing at the log's last
+   line:
+
+   ```
+   01:10:13  cppcall census: 278 sigs (0 overflow), 69 methods, 51 var names
+   01:13:43  cppcall census: 428 sigs (0 overflow), 76 methods, 58 var names
+   ```
+
+   So §13.6's "278 / 77 complete" is one session's snapshot, not a finished
+   surface. The plan's Phase 4 "77 methods, complete" was corrected accordingly.
+
+2. **The engine-return harvest has never run.** Across every session on disk,
+   `cppret` appears exactly twice and both are the bail-out:
+
+   ```
+   cppret: first call seen with nargs=3 but no result slot above it (ret=1, top-base=16); nothing to harvest
+   ```
+
+   `cppstack` appears **zero** times. §20.4's `cppret[12]: … = TSDone -> true` was
+   an *intended* line, not an observed one; it is now marked as such, and §20.4 /
+   §23.3 / §23.4 state that DBH 0.6.3 is deployed but unverified. There is
+   therefore still **no ground truth** for DBH's own reads.
+
+3. **The DBH-owned read layer is thin and unstable.** The owner table flaps across
+   a single chapter and most sweeps resolve nothing:
+
+   ```
+   01:03:25  published: 5 binding(s) of 5
+   01:03:56  published: 1 binding(s) of 5
+   01:04:37  published: 0 binding(s) of 6   (refused 1 old)
+   01:14:03  published: 9 binding(s) of 11  (refused 1 old)
+   ```
+
+   The `VAR:` sweeps are overwhelmingly `unresolved (unknown variable (no live
+   observed owner))`; the real successes are `TSDone` and `SceneStart`. The
+   working game-state reads come from the engine's **own** API
+   (`gamestate.lua` on `QDR.GameManager`: `difficulty=2`, class counts), not from
+   `DBH.GetVariable`. §16 now says this explicitly.
+
+4. **Status headings overclaimed.** "Phase 4 closed" (§16) and the plan's
+   "Phases 0-4 done" were reduced to "exit criterion met / Phase 4 infra verified
+   live, mapping in progress".
+
+5. **Path drift.** `mods/classmap.lua` and `mods/introspect2.lua` moved to
+   `mods/archive/`; the prose references were updated.
+
+6. **Cosmetic:** the `DBHook.crash.log` of 20:09 still labels the `0x6B4750`
+   anchor `luaL_loadbuffer`; it is `lua_load` (corrected in §14.2). Older logs keep
+   their original labels; only the current build's labels should be trusted.
+
+### 24.3 Corrected status
+
+| Area | Status |
+|---|---|
+| Injection (proxy + launcher) | **Done, verified live** |
+| Version DB + anchor resolution | **Done** (14/14 anchors; 3 signatures RVA-only) |
+| Hook framework + event bus + plugin ABI | **Done, verified live** |
+| Lua bridge infrastructure (namespace, OnFrame, mods, quarantine) | **Done, verified live** |
+| `CppCall` surface mapping | **In progress** — 428 sigs / 76 methods after one chapter, still growing |
+| DBH-owned variable read/write (`DBH.GetVariable` et al.) | **Partial** — few bindings, age out; unvalidated by the engine |
+| Engine-return harvest (ground truth) | **Deployed, unverified** (0.6.3 never run) |
+| Phase 5 hardening + distribution | **Not started** |
+
+**Implication:** the novel and hard part (getting Lua running inside the shipped
+game and driving it per-frame) is done and reproducible. The remaining Phase 4
+work is data-gathering — mapping the surface and learning correct arity/owner
+usage — which is why extracting the game's own Luna scripts from `BigFile` (plan
+§7 item 2) is the highest-leverage next step: it states the answers the census is
+reconstructing.
+

@@ -124,7 +124,7 @@ Language auto-detected: `x86:LE:64:default:windows`. TLS callbacks present
 
 ---
 
-## 4. Container (for the deferred DBMod phase)
+## 4. Container (for script extraction)
 
 | File | Size |
 |---|---|
@@ -135,7 +135,9 @@ Language auto-detected: `x86:LE:64:default:windows`. TLS callbacks present
 
 Both `.idx` and `.dep` begin with the 20-byte magic `QUANTICDREAMTABINDEX`
 followed by a little-endian `u32` (`0x00000012` = 18). Filenames are not stored
-in plaintext (ID/hash-addressed). Full parsing is deferred to the DBMod phase.
+in plaintext (ID/hash-addressed). Full parsing is deferred; the project's only
+container scope is **extracting the game's Lua scripts** (see
+`docs/DetroitSDK-Plan.md` §4 Follow-on).
 
 ---
 

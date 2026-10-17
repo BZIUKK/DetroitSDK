@@ -1,6 +1,25 @@
 # mods/
 
-Lua mods authored against the `DBH` API exposed by `DBHook.dll` (Phase 4+).
+Lua mods authored against the engine's own Lua API and the `DBH` helper namespace
+exposed by `DBHook.dll`. They are loaded from `<game>\mods\*.lua` at bootstrap,
+once per session (hot-reload is not yet wired). See `docs/phase3-hooks.md` §14/§15.
 
-Nothing loads here yet — this directory is a placeholder so the runtime layout
-is fixed from Phase 0.
+Active mods:
+
+- `hello.lua` — bridge smoke test (`DBH.Log` + a `DBH.OnFrame` heartbeat).
+- `gamestate.lua` — reads live game state through the engine's own
+  `QDR.GameManager` / `QDScript` API; this is the read path that currently works.
+- `vars.lua` — sweeps a fixed name list through `DBH.GetVariable` and logs
+  changes; exercises the (still partial) DBH-owned read path.
+- `deepapi.lua` — read-only probe of owner-less `CppCall` methods.
+
+`archive/` holds superseded one-shot probes kept for reference
+(`introspect.lua`, `introspect2.lua`, `classmap.lua`, `deepapi-owner-matrix.lua`).
+
+Kill switches:
+
+- `mods\disabled` (file) or `DBH_NO_MODS` (env var) — disable every mod.
+- `mods\<name>.lua.off` — disable a single mod (the loader globs `*.lua`).
+- `mods\.dbh_state` — the boot-crash quarantine stamp; a non-`ok` value means the
+  named mod killed the previous session and it is skipped. Delete the file to
+  clear.

@@ -9,13 +9,21 @@ Three eventual products, built **hook-first**:
 |---|---|
 | `DBHook.dll` | Injection + signature scanner + hook engine + event bus + Lua bridge. The spine. |
 | `DBHSDK` | Native C++ interface layer to recovered engine classes. Grows underneath DBHook. |
-| `DBMod` | Asset/mod loader + BigFile toolkit. Follow-on phase. |
+| `DBMod` | Script access via BigFile (extract / possibly override the game's Luna scripts). **Scripts only** — a full asset pipeline is out of scope (prior art covers it). Follow-on. |
 
 See `docs/DetroitSDK-Plan.md` for the full plan, `docs/phase0-baseline.md` for
 the tooling baseline, `docs/script-model.md` for the scripting/frame model,
 `docs/phase2-injection.md` for injection + bootstrap, `docs/phase3-hooks.md`
 for the hook framework, and `docs/code-audit.md` for the full-repository
 cleanup/dead-code audit.
+
+**Status (2026-10-17):** Phases 0-3 are complete and verified live. The Lua bridge
+*infrastructure* (injection, the `DBH` namespace, the per-frame callback, the
+`mods/*.lua` loader and the boot-crash quarantine) runs in the shipped Steam build,
+but Phase 4 is **not closed**: the `CppCall` surface is still being mapped, DBH's
+own variable read path is unvalidated against the engine, and the call census is
+not yet saturated. See `docs/phase3-hooks.md` §24 for the reconciliation against
+the on-disk game logs.
 
 ## Legal / ethical scope
 
@@ -47,7 +55,7 @@ Toolchain-agnostic CMake (verified with MinGW-w64 UCRT; the MSVC path is retaine
 but not currently verified on this machine):
 
 ```
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
@@ -61,7 +69,7 @@ Outputs in `build/bin/`:
 | `DXGI_Helper.dll` | Proxy for the game's own helper (seamless Steam launch). |
 | `verify_anchors.exe` | Offline version-DB validation against a game executable. |
 
-## Running it (Phase 3)
+## Running it (development)
 
 Development (no game files touched):
 

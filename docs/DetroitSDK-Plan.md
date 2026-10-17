@@ -1,7 +1,16 @@
 # Detroit: Become Human — SDK / Script Hook — Project Plan
 
-Status: v0.9 (Phases 0-4 done - hook framework + Lua bridge verified live; DBH 0.6.1 fixes a self-inflicted crash caused by a stale cached owner; DBH 0.6.2 adds the crash breadcrumb that names the faulting call; DBH 0.6.3 fixes the return-value harvest (results are the top `ret` slots); Phase 5 next)
-Date: 2026-10-16
+Status: v0.10. **Phases 0-3 are complete and verified live.** Phase 4 (Lua bridge)
+**infrastructure** is verified live: the `DBH` namespace, the per-frame callback,
+the `mods/*.lua` loader and the boot-crash quarantine all run inside the shipped
+game. The Phase 4 **goal** — a *mapped and validated* call/API surface — is **in
+progress, not complete**: the `CppCall` census was still growing at the end of a
+whole chapter (428 signatures / 76 methods on 2026-10-17), DBH's own variable
+read/write layer resolves only a handful of names and ages them out, and the
+engine-return harvest (DBH 0.6.3) has been **deployed but not yet exercised live**.
+See `docs/phase3-hooks.md` §24 for the reconciliation of these docs against the
+on-disk game logs, and `docs/lua-api-surface.md` for the surface itself.
+Date: 2026-10-17
 Target: Detroit: Become Human, **Steam** (single build), x64, offline single-player only
 
 See `docs/phase0-baseline.md` (tooling/version-key baseline),
@@ -85,7 +94,9 @@ DetroitBecomeHuman.exe
 Three eventual products, but **built hook-first**:
 1. **DBHook** — injection + event API + Lua bridge (this project's spine).
 2. **DBHSDK** — growing native C++ interface layer that DBHook depends on.
-3. **DBMod** — asset/mod loader + BigFile toolkit (follow-on phase, see §5).
+3. **DBMod (script access)** — a `BigFile` reader scoped to extracting (and
+   possibly overriding) the game's Lua scripts. A full asset pipeline is explicitly
+   out of scope; see §4 Follow-on.
 
 ---
 
@@ -186,8 +197,10 @@ Three eventual products, but **built hook-first**:
       actually flows and to prove the VM is reachable. See
       `docs/phase3-hooks.md` §13.
 - [x] Hook the game's Lua VM: capture the `lua_State*` (via the Luna VM manager)
-      and decode the `CppCall(<receiver>, "Method", …)` surface — full inventory
-      in `docs/phase3-hooks.md` §13.6 (77 methods, complete).
+      and decode the `CppCall(<receiver>, "Method", …)` surface — inventory in
+      `docs/phase3-hooks.md` §13.6 (77 methods *in that session*; the census was
+      still growing to 428 sigs / 76 methods at the end of a later chapter run, so
+      it is a running measurement, not a saturated surface — §24).
 - [x] Expose a `DBH` namespace to Lua: `DBH.Log`, `DBH.OnFrame`, `DBH.version`.
       Injected from the `CppCall` detour via a Lua chunk (`lua_load` + `lua_pcall`);
       verified live — see `docs/phase3-hooks.md` §14.6.
@@ -197,6 +210,11 @@ Three eventual products, but **built hook-first**:
 - [x] **Exit:** sample Lua mod reads a game value and reacts to a game event.
       _(met 2026-10-16: `GS: state` reads difficulty/storyboard/containers per
       frame - §16.)_
+      The exit criterion is met **through the game's own API** (`QDR.GameManager`,
+      `QDScript.<CLASS>[""]`), not through a DBH-mapped surface. The phase's
+      remaining work — mapping the `CppCall` surface and learning its correct
+      arity/owner usage, and validating DBH's own read path against the engine —
+      is **in progress** (see the plan status line and §24).
 
 ### Phase 5 — Hardening, tooling, distribution
 - Mod isolation, structured logging, crash tolerance, version/DRM checks.
@@ -205,9 +223,15 @@ Three eventual products, but **built hook-first**:
 
 ### Follow-on (after hook ships)
 - Grow **DBHSDK** breadth (more recovered classes/singletons).
-- **DBMod**: loose-file override by hooking the engine's file resolution (keyed on asset
-  ID/hash) + `.idx`/`.dep` reader-writer + catalog builder. Complements the existing
-  index-rewrite approach and avoids repacking 60 GB.
+- **Script access via `BigFile` (scoped to scripts).** Extract the game's Luna
+  scripts to see how the shipped code names and calls the engine surface (this is
+  the authoritative answer to the mapping Phase 4 is doing by hand), and study
+  whether scripts can be overridden - at runtime by hooking the engine's script
+  load path, or by rewriting the `.idx` in place. This is **scripts only**.
+- **Asset pipeline: explicitly out of scope.** Loose-file asset override / full
+  `.idx`/`.dep` reader-writer / catalog building is a large effort that prior art
+  already covers (QD.BIG.Tool unpacking, the `.idx`-rewrite randomizer); not a goal
+  of this project. Revisit only if a concrete mod needs it.
 
 ---
 
@@ -236,18 +260,20 @@ Three eventual products, but **built hook-first**:
 
 ## 7. Immediate next actions
 
-_(Phases 0-4 complete and verified live. The Lua bridge is proven end to end, the
-frame event is decoupled from `CppCall`, and mods read real game state; the API
-surface is documented in §15/§16 and `docs/lua-api-surface.md`. The named-variable
-read path runs on owners the engine itself passed (§20). The 00:07 crash was that
-path reusing a *stale* owner after the scene changed; §21 documents the dump
-evidence, the freshness + liveness gate that fixes it, and the fact that the
-`cppret` acceptance harness produced no output. 0.6.1 has since run live: the gate
-published 3/3 bindings and refused 0, and the session ended in an *unrelated*
-engine-side fault - §22 documents that dump, the call chain, and why it is not
-ours.)_
+_(Phases 0-3 complete and verified live. The Lua bridge *infrastructure* is proven
+end to end: the `DBH` namespace is injected, the frame event is decoupled from
+`CppCall`, and mods run and read real game state. But Phase 4 is **not closed**:
+the `CppCall` surface is still being mapped (the census grew to 428 signatures /
+76 methods across one chapter and was still climbing at the end), DBH's own
+variable read/write layer resolves only a handful of names before they age out, and
+the engine-return harvest (DBH 0.6.3) has been deployed but has **never produced a
+live `cppret`/`cppstack` line** - so DBH's own reads are still unvalidated against
+the engine. The 00:07 crash was the read path reusing a *stale* owner (§21); the
+freshness + liveness gate fixed it and 0.6.1/0.6.2 ran clean. See `docs/phase3-hooks.md`
+§24 for the reconciliation against the on-disk game logs.)_
 
-1. **Verify the owner gate live (0.6.1 ran; 0.6.3 is deployed).** Expect
+1. **Verify the 0.6.3 harvest live (deployed, never yet exercised).** No 0.6.3
+   session exists, so the engine-return harvest has still produced nothing. Expect
    `lua_bridge: owner handout ...` lines, `VAR:` values that agree with the
    engine's own reads, `unresolved (nil)` (not a crash) for names whose owner
    aged out, `cppstack[1..8]` plus `cppret[...]` lines (the 0.6.3 harvest), and
@@ -257,17 +283,28 @@ ours.)_
    0; the clean 01:03 run (§23) published 9/11 with one stale owner refused
    (a log line, not a crash). _(Never guess a value for a `lud` slot - S18.2 -
    and never reuse a stale one - S21.)_
-2. **Make mods unable to kill the process.** A mod calling the global `CppCall`
+2. **Extract the game's own scripts from `BigFile` - the highest-leverage mapping
+   move.** The shipped Luna scripts state authoritatively what the `CppCall` census
+   is reconstructing by brute force: real method names with their correct arity and
+   argument roles, the variable names and the owners they hang off, and the
+   event/override patterns. A spike to pull the Lua payloads out of the container
+   and decompile one chunk would shortcut the "how to use them" work that is
+   blocking Phase 4. Caveats: the index is hash-addressed (no plaintext names), and
+   this VM uses a **nonstandard Lua 5.1 header** (`lua_Number` is a 4-byte float,
+   `size_t` 4), so stock `luadec`/`unluac` need header handling. Scope is
+   **scripts only** - no asset pipeline (already solved by prior art; a later,
+   separate effort).
+3. **Make mods unable to kill the process.** A mod calling the global `CppCall`
    with a wrong handle faults the engine outside our guard (S21.11). Extend the
    guard to recover faults that occur during a mod-issued `CppCall` and return a
    Lua error instead. This is the general fix and belongs with the rest of
    Phase 5 hardening.
-3. **Phase 5 - hardening.** Give each mod its own environment via `setfenv` (a mod
+4. **Phase 5 - hardening.** Give each mod its own environment via `setfenv` (a mod
    currently runs in the game's globals and can stomp `DBH._mods` or another
    mod's names), add hot-reload for `mods/*.lua`, and keep the loader
    single-threaded. Boot-crash quarantine and the `mods\disabled` kill switches are
    already in (S18.3).
-4. **The 00:36:49 chapter-load crash (S22) - engine-side, not the gate.** The
+5. **The 00:36:49 chapter-load crash (S22) - engine-side, not the gate.** The
    injection point, the detour and the guard's blind spot are settled in §22.3
    and the chain is read in §22.4: the game's own script drives it
    (`CppCall` -> `lua_pcall` -> script -> `CppCall` -> tail dispatch -> null
@@ -285,14 +322,14 @@ ours.)_
       which makes the breadcrumb the only route to it without guessing.
    c. Record `exe + 0xb1d044`, `0x54a42a`, `0x46ed18`, `0x4775c3` in the version
       DB so the next dump localises immediately.
-5. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
+6. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
    `DBH.Class(name)`, `DBH.Settings` (the 19 ownerless `GS_3D_ENGINE` getters
    already read real values), and a live-state helper.
-6. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
+7. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
    RVAs in the version DB so the Lua surface and the binary are cross-referenced;
    strengthen the three non-unique signatures (registrar, accessor, `SendEvent`).
    `QDT` (634 type descriptors with `New`/`NewPlaced`/`_MT`) is the documented entry
    point for the object model. `GetCI` is the hottest gameplay call (S20.1) and is
    still unexplained.
-7. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
+8. Keep the version DB keyed on exe SHA-256 (`ECF52321…19C1CF`); the build
    relocates (ASLR) - always `module_base + RVA`.
