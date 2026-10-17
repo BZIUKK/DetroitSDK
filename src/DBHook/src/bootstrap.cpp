@@ -6,6 +6,7 @@
 #include "dbhsdk/sha256.h"
 #include "dbhsdk/version.h"
 #include "dbhsdk/version_db.h"
+#include "dbh_version.h"
 #include "event_bus.h"
 #include "frame_watch.h"
 #include "guard.h"
@@ -42,7 +43,8 @@ void Bootstrap(HMODULE self) {
   }
 
   LogInfo("============================================================");
-  LogInfo("DBHook loaded. sdk=%s target=%s", dbhsdk::version_string(), dbhsdk::kTargetExeName);
+  LogInfo("DBHook loaded. version=%s sdk=%s target=%s", DBHOOK_VERSION_STRING,
+          dbhsdk::version_string(), dbhsdk::kTargetExeName);
   LogInfo("DBHook: pid=%lu base=0x%llx", GetCurrentProcessId(),
           static_cast<unsigned long long>(MainModuleBase()));
 

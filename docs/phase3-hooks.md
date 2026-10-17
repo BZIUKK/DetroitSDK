@@ -59,7 +59,11 @@ rebuild) the scanner searches the mapped image, but only accepts an
 prologues), and hooking the wrong site is worse than not hooking at all.
 
 `tools/verify_anchors.exe <exe>` maps the executable as an image and exercises
-the real resolution code. Result on the keyed Steam build:
+the real resolution code. The block below is the **Phase-3 ten-anchor snapshot**
+(historical); Phase 4 added the four Lua 5.1 C API anchors, so the database now
+holds **fourteen** and `verify_anchors` resolves all fourteen with 0 failures
+(the four additions are listed in §14.5). Result on the keyed Steam build at the
+end of Phase 3:
 
 ```
 frame_dispatcher             rva=0x005C40A0 -> OK
@@ -82,10 +86,12 @@ signature-only fallback (RVA forced to 0):
   send_event                 ambiguous (refused, by design)
 ```
 
-All ten anchors resolve by RVA. For a drifted build, the three unique
+All ten Phase-3 anchors resolve by RVA. For a drifted build, the three unique
 signatures (frame dispatcher, task-advance, `CppCall`) still self-locate; the
 other three are deliberately RVA-only (their signatures are not unique in this
-image). The four `.data` globals are RVA-only by nature (no code signature).
+image). The four `.data` globals are RVA-only by nature (no code signature). The
+four anchors added in Phase 4 (`lua_tolstring`, `lua_pushcclosure`, `lua_load`,
+`lua_pcall`) also resolve by RVA and each self-locates by signature (§14.5).
 
 ---
 
@@ -669,6 +675,10 @@ is caught by the `lua_pcall` and logged — it never reaches the game. The sampl
 * Version DB anchors added: `lua_tolstring`, `lua_pushcclosure`, `lua_load`,
   `lua_pcall` (RVA + unique AOB); `verify_anchors` reports 0 failures.
 * New export `DBHook_LuaBridgeReady()` -> 1 once `DBH` is injected.
+* The DBHook version is a single constant
+  (`src/DBHook/src/dbh_version.h`, `DBHOOK_VERSION_STRING`) read by both the
+  startup banner (`DBHook loaded. version=... sdk=... target=...`) and
+  `DBH.version`, so the log and the script-visible version cannot drift apart.
 * Lua ABI constants factored into `src/DBHook/src/lua_abi.h` (shared with the
   `CppCall` probe).
 

@@ -10,7 +10,8 @@ Exposes a small API for other tools:
 
     from lua51_lundump import Lundump, Proto
     lu = Lundump(data, offset)
-    proto = lu.parse()          # -> Proto (recursive); .end is the end offset
+    proto = lu.parse()          # -> Proto (recursive)
+    end = lu.r.p                # end offset (byte after the chunk)
     print(render(proto))
 
 Usage:

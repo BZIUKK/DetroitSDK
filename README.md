@@ -14,7 +14,8 @@ Three eventual products, built **hook-first**:
 See `docs/DetroitSDK-Plan.md` for the full plan, `docs/phase0-baseline.md` for
 the tooling baseline, `docs/script-model.md` for the scripting/frame model,
 `docs/phase2-injection.md` for injection + bootstrap, `docs/phase3-hooks.md`
-for the hook framework, `docs/bigfile-scripts.md` for the shipped-script
+for the hook framework, `docs/lua-api-surface.md` for the observed Lua-visible
+`CppCall`/engine API surface, `docs/bigfile-scripts.md` for the shipped-script
 extraction, and `docs/code-audit.md` for the full-repository cleanup/dead-code
 audit.
 
