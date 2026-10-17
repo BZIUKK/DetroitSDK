@@ -1992,3 +1992,117 @@ out). With the harvest closed, the highest-leverage next move remains extracting
 the game's own Luna scripts from `BigFile` (plan §7 item 2), since the shipped
 scripts state the method names, arities, owners and variable names authoritatively.
 
+## 26. Phase 5 hardening: mod isolation, hot reload, and mod-issued CppCall faults (DBH 0.7.0)
+
+This section closes the Phase 5 hardening items. It is a *code* change with a
+live smoke test still outstanding (§26.6), so treat the isolation and reload
+behaviour as implemented-but-unverified until a session exercises them.
+
+### 26.1 Per-mod environments (`setfenv`)
+
+Mods used to run in the real globals table. A mod that wrote a global could
+clobber another mod or the engine's own script state. Each mod chunk is now run
+in its own environment (`lua_bridge.cpp`, `kModEnvSrc`):
+
+```lua
+local env = setmetatable({}, { __index = _G })
+setfenv(f, env)
+```
+
+Reads fall through to `_G` (so `DBH`, `math`, `tostring`, `CppCall` still
+resolve), writes land in the mod's own table. The four shipped mods are
+all-local and are unaffected.
+
+The same environment carries the `CppCall` wrapper that makes §26.3 work:
+
+```lua
+env.CppCall = function(...)
+  cppclear()
+  local r = { real_call(...) }
+  if cppfaulted() then cppclear(); error('DBH: CppCall faulted inside the engine', 2) end
+  return unpack(r)
+end
+```
+
+`real_call` is `_G.CppCall`; `cppclear`/`cppfaulted` are C functions
+(`DBH._cpp_clear` / `DBH._cpp_faulted`).
+
+### 26.2 Per-mod callback tables and hot reload
+
+`DBH.OnFrame` now files callbacks under the *name of the mod that is loading*:
+`DBH._mods[name] = { ... }`. `DBH._loading` is set to that name while the chunk
+runs (`DBH._loading = 'name'`, generated source - the version DB has no
+`lua_pushstring`). This is what lets a reload drop exactly one mod's callbacks.
+
+`LuaBridgeOnFrame` polls `mods\*.lua` every `kModPollIntervalFrames` (~2 s at
+60 fps, `ScanMods(L, false)`), keyed on each file's mtime and size:
+
+- **added** → load;
+- **changed** → `DBH._mods[name] = nil`, then load the new version;
+- **removed** → `DBH._mods[name] = nil`;
+- **unchanged** → left alone.
+
+The crash-quarantine stamp (`mods\.dbh_state`) still applies. It is written
+before each mod runs and cleared after, so a mod that hard-crashes the session
+is still quarantined on the next launch.
+
+### 26.3 The guard now recovers mod-issued CppCall faults
+
+`pcall` cannot catch an access violation, so before this change a mod whose
+CppCall reached a bad engine object took the process with it. Now:
+
+1. `Tick`'s dispatch brackets every callback with `DBH._enter_mod()` /
+   `DBH._leave_mod()`; a mod's top-level chunk is bracketed in C++ in
+   `RunOneMod`. That maintains `g_mod_depth`.
+2. `LuaBridgeInModCode()` reports `g_mod_depth > 0`.
+3. `DetourCppCall` runs the engine call through
+   `GuardRunRecoveringForeign(&RunCppCall, &body, LuaBridgeInModCode())`.
+4. The guard's VEH handler, for a fault whose RIP is *outside* DBHook, now first
+   looks for an armed frame that opted in (`recover_foreign`). If one exists and
+   the fault is an access violation that is not stack growth, it rewinds
+   RSP/RIP to that frame and returns `EXCEPTION_CONTINUE_EXECUTION`. Otherwise
+   the old behaviour stands: `ReportForeignFault` + propagate.
+5. On recovery `DetourCppCall` calls `LuaBridgeRecoveredCppCall(L)`: it arms
+   `g_cpp_fault`, clears the Lua stack and leaves a single `nil` result.
+6. The mod environment's `CppCall` wrapper sees the flag and raises a real Lua
+   error, which the enclosing `pcall` catches.
+
+The engine's own script traffic is *not* recovered: `g_mod_depth == 0` there, so
+a fault in the engine's own Lua still propagates exactly as before. The new
+counter `GuardRecoveredForeignCount()` (and `g_mod_cpp_faults`, logged at most
+16 times) makes a mod-issued fault visible without needing the dump.
+
+### 26.4 D1: explicit one-time lock init
+
+`EnsureLock()` in both `event_bus.cpp` and `log.cpp` is now
+`std::call_once`-backed:
+
+```cpp
+std::once_flag g_lock_once;
+void EnsureLock() {
+  std::call_once(g_lock_once, [] { InitializeCriticalSection(&g_lock); g_lock_ready = true; });
+}
+```
+
+The old lazy `bool` was not itself thread-safe, and the guard's exception
+handler can log from an arbitrary thread. This makes the "initialized before any
+writer" invariant explicit rather than incidental. (`code-audit.md` D1.)
+
+### 26.5 The cppstack diagnostic de-duplicated
+
+`LogStackShape` (`hooks.cpp`) had two problems: it printed the same slots twice
+(the `in-top` line was a prefix of `at/above`, because both rendered from
+`base`), and it logged a shape on every sampled call, so the eight allowed
+`cppstack[]` lines were mostly repeats of the same common method. It now renders
+each slot once on a single line, tagged `^` for an argument and `*` for a
+result, and keeps a small (32-entry) set of shape keys so an identical shape is
+not logged twice.
+
+### 26.6 Status
+
+Implemented and building clean; **not yet exercised in a live session**. The
+smoke test that would close this out: touch a mod file while the game runs and
+confirm the reload line in `DBHook.log`; and point a mod at a bad object and
+confirm the recovered-foreign-fault line and the Lua error instead of a crash.
+
+

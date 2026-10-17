@@ -16,6 +16,7 @@ struct TlsFrame {
   std::uintptr_t rsp;
   void* recovery;
   TlsFrame* prev;
+  bool recover_foreign;
 };
 
 #if defined(__GNUC__)
@@ -25,6 +26,7 @@ __declspec(thread) TlsFrame* t_frame = nullptr;
 #endif
 
 std::atomic<std::uint64_t> g_faults{0};
+std::atomic<std::uint64_t> g_foreign_recovered{0};
 std::atomic<bool> g_enabled{true};
 std::uintptr_t g_self_begin = 0;
 std::uintptr_t g_self_end = 0;
@@ -88,6 +90,25 @@ void SnapshotLastCall(LastCall& out) {
   }
 }
 
+// An access violation whose faulting address sits just below the stack pointer
+// is stack growth: the kernel commits the page and retries. It is not a crash
+// and must not be recovered as one.
+bool IsStackGrowth(const EXCEPTION_RECORD* er, std::uintptr_t rsp) {
+  const std::uintptr_t addr = static_cast<std::uintptr_t>(er->ExceptionInformation[1]);
+  return addr != 0 && addr < rsp && addr + 0x2000 >= rsp;
+}
+
+// A fault outside DBHook is worth recovering for an opted-in frame only when it
+// is an access violation that is not stack growth; anything else (a C++
+// exception the engine raises and catches on purpose, a debug break) must keep
+// travelling out untouched.
+bool ForeignFaultRecoverable(EXCEPTION_POINTERS* ep) {
+  const EXCEPTION_RECORD* er = ep->ExceptionRecord;
+  if (er->ExceptionCode != 0xC0000005 /*EXCEPTION_ACCESS_VIOLATION*/) return false;
+  if (er->NumberParameters < 2) return false;
+  return !IsStackGrowth(er, static_cast<std::uintptr_t>(ep->ContextRecord->Rsp));
+}
+
 void ReportForeignFault(EXCEPTION_POINTERS* ep) {
   const EXCEPTION_RECORD* er = ep->ExceptionRecord;
   if (er->ExceptionCode != 0xC0000005 /*EXCEPTION_ACCESS_VIOLATION*/) return;
@@ -101,7 +122,7 @@ void ReportForeignFault(EXCEPTION_POINTERS* ep) {
   // Stack growth raises an access violation too: the faulting address sits just
   // below the stack pointer, the kernel commits the page and retries. That is
   // not a crash and must not be described as one.
-  if (addr != 0 && addr < rsp && addr + 0x2000 >= rsp) return;
+  if (IsStackGrowth(er, rsp)) return;
 
   const std::uint64_t total = g_foreign_total.fetch_add(1, std::memory_order_relaxed) + 1;
 
@@ -165,6 +186,31 @@ LONG CALLBACK VehHandler(EXCEPTION_POINTERS* ep) {
 
   const std::uintptr_t rip = static_cast<std::uintptr_t>(ep->ContextRecord->Rip);
   if (!InSelf(rip)) {
+    // A mod-issued engine call runs under GuardRunRecoveringForeign(), which
+    // opts the frame into catching a fault from *outside* DBHook too: pcall
+    // cannot catch an access violation, so without this the game dies inside
+    // the engine with no Lua error. Only an opted-in frame may do it, and only
+    // for a real access violation - never stack growth, and never a C++
+    // exception the engine raises and catches on purpose.
+    if (ForeignFaultRecoverable(ep)) {
+      for (TlsFrame* f = t_frame; f != nullptr; f = f->prev) {
+        if (f->recovery == nullptr || !f->recover_foreign) continue;
+        g_faults.fetch_add(1, std::memory_order_relaxed);
+        g_foreign_recovered.fetch_add(1, std::memory_order_relaxed);
+        if (InterlockedCompareExchange(&g_in_handler, 1, 0) == 0) {
+          LogError("guard: foreign fault 0x%08lx at rip=0x%llx recovered to Lua "
+                   "(rsp 0x%llx)",
+                   static_cast<unsigned long>(code),
+                   static_cast<unsigned long long>(rip),
+                   static_cast<unsigned long long>(f->rsp));
+          InterlockedExchange(&g_in_handler, 0);
+        }
+        ep->ContextRecord->Rsp = static_cast<DWORD64>(f->rsp);
+        ep->ContextRecord->Rip =
+            static_cast<DWORD64>(reinterpret_cast<std::uintptr_t>(f->recovery));
+        return EXCEPTION_CONTINUE_EXECUTION;
+      }
+    }
     // Not ours: leave the fault to the game (which writes its own dump), but
     // name the call that was running while we still can.
     ReportForeignFault(ep);
@@ -252,6 +298,7 @@ bool GuardRun(void (*body)(void*), void* ctx) {
   f.rsp = CurrentRsp();
   f.recovery = &&recovered;
   f.prev = t_frame;
+  f.recover_foreign = false;
   t_frame = &f;
 
   body(ctx);
@@ -273,7 +320,49 @@ recovered:
 #endif
 }
 
+bool GuardRunRecoveringForeign(void (*body)(void*), void* ctx, bool allow_foreign) {
+  if (body == nullptr) return true;
+  if (!allow_foreign) return GuardRun(body, ctx);
+  if (!g_enabled.load(std::memory_order_relaxed)) {
+    body(ctx);
+    return true;
+  }
+
+#if defined(__GNUC__)
+  TlsFrame f;
+  f.rsp = CurrentRsp();
+  f.recovery = &&recovered;
+  f.prev = t_frame;
+  f.recover_foreign = true;
+  t_frame = &f;
+
+  body(ctx);
+
+  t_frame = f.prev;
+  return true;
+
+recovered:
+  t_frame = f.prev;
+  return false;
+#else
+  // MSVC's __except already catches faults raised anywhere in the guarded
+  // region, including inside an engine call the body made, so this is the same
+  // shape as GuardRun() there.
+  __try {
+    body(ctx);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faults.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+#endif
+}
+
 std::uint64_t GuardFaultCount() { return g_faults.load(std::memory_order_relaxed); }
+
+std::uint64_t GuardRecoveredForeignCount() {
+  return g_foreign_recovered.load(std::memory_order_relaxed);
+}
 
 void GuardNoteCall(std::uintptr_t svc, int nargs, std::uint32_t frame,
                    const char* method) {

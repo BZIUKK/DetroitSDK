@@ -800,46 +800,59 @@ void CaptureCppArgs(void* L, int nargs, CppCallSnapshot& out) {
   }
 }
 
-void AppendSlotText(char* out, std::size_t cap, std::size_t& used, int index,
-                    std::uintptr_t slot) {
-  char v[40];
-  FormatResult(slot, v, sizeof(v));
-  const int n = std::snprintf(out + used, cap - used, "%s[%d]=%s", (used != 0) ? " " : "",
-                              index, v);
-  if (n > 0) {
-    used += static_cast<std::size_t>(n);
-    if (used >= cap) used = cap - 1;
-  }
-}
+// The harvest diagnostic used to dump the same slots twice - the `in-top` line
+// was a prefix of `at/above`, because both started at base - and it logged a
+// shape every time it was sampled, so the handful of allowed lines were mostly
+// repeats of the same common method. It now prints each slot once, tagged with
+// whether it is an argument (`^`) or a result (`*`), and skips a shape it has
+// already logged. The dedup set is tiny and bounded.
+constexpr int kMaxStackShapes = 32;
+char g_stack_shapes[kMaxStackShapes][160];
+int g_stack_shape_count = 0;
 
-// One bounded look at the real stack after an engine variable call, so the
-// harvest rule is checked against the engine instead of assumed. `at/above` is
-// what the handler left of the arguments (the slots Lua no longer counts), and
-// `in-top` is what Lua will take as results: the top `ret` slots.
 void LogStackShape(const CppCallSnapshot& snap, int nargs, int ret,
                    std::intptr_t slots, std::uintptr_t base) {
   if (g_cpp_stack_diag >= kMaxStackDiag) return;
-  const int id = ++g_cpp_stack_diag;
-  char above[200];
-  char intop[200];
-  std::size_t ao = 0;
-  std::size_t to = 0;
-  above[0] = '\0';
-  intop[0] = '\0';
   const int show = (nargs > 6) ? 6 : nargs;
-  for (int i = 0; i < show; ++i) {
-    AppendSlotText(above, sizeof(above), ao, i,
-                   base + static_cast<std::uintptr_t>(i) * kLuaTValueSize);
-  }
   const int show_top = (slots > 6) ? 6 : static_cast<int>(slots);
-  for (int i = 0; i < show_top; ++i) {
-    AppendSlotText(intop, sizeof(intop), to, i,
-                   base + static_cast<std::uintptr_t>(i) * kLuaTValueSize);
+  const int total = (show > show_top) ? show : show_top;
+  const std::intptr_t first_result = slots - ret;  // index of first result, from base
+
+  char slots_txt[240];
+  std::size_t used = 0;
+  slots_txt[0] = '\0';
+  for (int i = 0; i < total; ++i) {
+    char v[40];
+    FormatResult(base + static_cast<std::uintptr_t>(i) * kLuaTValueSize, v, sizeof(v));
+    // '^' marks a slot the call still has above base (an argument); '*' marks a
+    // slot inside the top `ret` that Lua will take as a result.
+    const char arg = (i < nargs) ? '^' : ' ';
+    const char res = (first_result >= 0 && i >= first_result) ? '*' : ' ';
+    const int n = std::snprintf(slots_txt + used, sizeof(slots_txt) - used, "%s[%d]%c%c=%s",
+                                (used != 0) ? " " : "", i, arg, res, v);
+    if (n > 0) {
+      used += static_cast<std::size_t>(n);
+      if (used >= sizeof(slots_txt)) used = sizeof(slots_txt) - 1;
+    }
   }
+
+  // Shape key: method, arity, result count and the rendered slots. An identical
+  // shape is not logged a second time.
+  char key[320];
+  std::snprintf(key, sizeof(key), "%s n=%d r=%d s=%lld %s", snap.method, nargs, ret,
+                static_cast<long long>(slots), slots_txt);
+  for (int i = 0; i < g_stack_shape_count; ++i) {
+    if (std::strcmp(g_stack_shapes[i], key) == 0) return;
+  }
+  if (g_stack_shape_count < kMaxStackShapes) {
+    std::snprintf(g_stack_shapes[g_stack_shape_count++], sizeof(g_stack_shapes[0]), "%s", key);
+  }
+
+  const int id = ++g_cpp_stack_diag;
   LogInfo("cppstack[%d]: \"%s\" nargs=%d ret=%d slots=%lld", id, snap.method, nargs, ret,
           static_cast<long long>(slots));
-  LogInfo("cppstack[%d]:   in-top   : %s", id, (intop[0] != '\0') ? intop : "(none)");
-  LogInfo("cppstack[%d]:   at/above : %s", id, above);
+  LogInfo("cppstack[%d]:   slots (^=arg *=result): %s", id,
+          (slots_txt[0] != '\0') ? slots_txt : "(none)");
 }
 
 void ProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap) {
@@ -932,6 +945,19 @@ void ProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap) {
   }
 }
 
+// The crash guard takes a plain `void(*)(void*)` body. This carries the engine
+// call and its return value across GuardRunRecoveringForeign().
+struct CppCallBody {
+  CppCallFn fn;
+  void* L;
+  int ret;
+};
+
+void RunCppCall(void* ctx) {
+  CppCallBody* c = static_cast<CppCallBody*>(ctx);
+  c->ret = c->fn(c->L);
+}
+
 }  // namespace
 
 extern "C" {
@@ -1022,9 +1048,23 @@ extern "C" int DetourCppCall(void* L) {
     CaptureCppArgs(L, nargs, snap);
   }
   auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
-  const int ret = fn(L);
+  // A mod-issued engine call runs under a guard frame that opts into recovering
+  // a fault raised *outside* DBHook (inside the engine); the engine's own script
+  // traffic is left to fault and propagate exactly as before. On recovery we
+  // present the C function's result as a single nil and raise in the mod
+  // environment, so the fault becomes a Lua error rather than a crash.
+  CppCallBody body{fn, L, 0};
+  const bool ok = GuardRunRecoveringForeign(&RunCppCall, &body, LuaBridgeInModCode());
+  int ret;
+  if (ok) {
+    ret = body.ret;
+  } else {
+    LuaBridgeRecoveredCppCall(L);
+    ret = 1;
+  }
   // Sample the *engine's own* variable reads after the call has produced them.
-  if (sample_window) {
+  // A recovered call left no genuine result, so it is not sampled.
+  if (ok && sample_window) {
     ProbeCppReturn(L, nargs, ret, snap);
   }
   return ret;

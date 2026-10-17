@@ -31,6 +31,17 @@ void LuaBridgeOnCppCall(void* L);
 // state captured at bootstrap. Independent of script activity.
 void LuaBridgeOnFrame(std::uint64_t frame);
 
+// True while a mod callback (or a mod's top-level chunk) is on the stack. The
+// CppCall detour uses this to decide whether a fault inside the engine may be
+// recovered as a Lua error (a mod issued it) or must be left to the game.
+bool LuaBridgeInModCode();
+
+// Called by the CppCall detour after the guard recovered a mod-issued engine
+// fault. Arms the fault flag the mod environment's `CppCall` wrapper raises on,
+// then clears the Lua stack and leaves a single nil result so the underlying C
+// function returns cleanly.
+void LuaBridgeRecoveredCppCall(void* L);
+
 // True once the `DBH` namespace has been injected.
 bool LuaBridgeReady();
 

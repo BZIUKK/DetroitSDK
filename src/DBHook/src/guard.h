@@ -28,7 +28,23 @@ void GuardSetEnabled(bool enabled);
 // inside DBHook was trapped and the body abandoned.
 bool GuardRun(void (*body)(void*), void* ctx);
 
+// Like GuardRun(), but when `allow_foreign` is true the frame also recovers a
+// fault raised *outside* DBHook while the body runs - i.e. inside an engine call
+// the body made. This is what turns a mod-issued CppCall that faults inside the
+// engine into a Lua error instead of a crash: without it, only faults whose RIP
+// is in DBHook.dll are recovered, and an engine fault propagates.
+//
+// A foreign fault is only recovered for an armed frame that opted in, and only
+// for an access violation that is not stack growth (the latter is a fault the
+// kernel commits and retries, not a crash). The body abandoned this way is
+// still reported through GuardRun()'s false return.
+bool GuardRunRecoveringForeign(void (*body)(void*), void* ctx, bool allow_foreign);
+
 std::uint64_t GuardFaultCount();
+
+// Number of faults outside DBHook that an opted-in GuardRunRecoveringForeign()
+// frame recovered. Non-zero means a mod issued an engine call that faulted.
+std::uint64_t GuardRecoveredForeignCount();
 
 // Record the engine call the hook is about to make, so that a fault arriving
 // from *outside* DBHook can be logged with the call that was running. This is

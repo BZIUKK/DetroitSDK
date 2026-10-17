@@ -1,5 +1,6 @@
 #include "lua_bridge.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -67,6 +68,24 @@ DWORD g_lua_thread = 0;
 int g_frame_tick_active = 0;
 int g_thread_warned = 0;
 
+// --- Mod execution context --------------------------------------------------
+//
+// Mods run in their own environment (see kModEnvSrc) but on the same VM and
+// thread as the engine. Two pieces of state connect a mod's engine calls back
+// to the guard:
+//
+//   * g_mod_depth is non-zero while a mod's chunk or one of its callbacks is on
+//     the stack. The CppCall detour asks LuaBridgeInModCode() before deciding
+//     whether a fault inside the engine may be recovered: a fault from the
+//     engine's own script traffic must keep propagating, a fault from mod code
+//     becomes a Lua error instead.
+//   * g_cpp_fault is set by LuaBridgeNoteCppFault() when such a fault was
+//     recovered; the mod environment's `CppCall` wrapper reads it, clears it,
+//     and raises. Only this thread touches either, so no lock is needed.
+int g_mod_depth = 0;
+std::atomic<int> g_cpp_fault{0};
+std::uint64_t g_mod_cpp_faults = 0;
+
 // --- lua_State stack helpers (Lua 5.1 ABI) ---------------------------------
 
 int LuaGetTop(void* L) {
@@ -107,6 +126,17 @@ bool LuaPushNil(void* L) {
   std::uintptr_t top = 0;
   if (!SafeReadPtr(s + lua::kTopOffset, top)) return false;
   *reinterpret_cast<std::uint32_t*>(top + lua::kTValueTypeOffset) = lua::kTNil;
+  *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = top + lua::kTValueSize;
+  return true;
+}
+
+// Hand-rolled lua_pushboolean, same shape as LuaPushNil.
+bool LuaPushBool(void* L, bool v) {
+  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  if (!SafeReadPtr(s + lua::kTopOffset, top)) return false;
+  *reinterpret_cast<int*>(top) = v ? 1 : 0;
+  *reinterpret_cast<std::uint32_t*>(top + lua::kTValueTypeOffset) = lua::kTBool;
   *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = top + lua::kTValueSize;
   return true;
 }
@@ -217,25 +247,64 @@ int LuaDbhOwnerFor(void* L) {
   return LuaPushLightUserdata(L, owner) ? 1 : 0;
 }
 
+// --- Mod execution-context C functions --------------------------------------
+// `DBH._enter_mod` / `DBH._leave_mod` bracket a mod callback so the CppCall
+// detour can tell a mod-issued engine call from the engine's own script
+// traffic. `DBH._cpp_clear` / `DBH._cpp_faulted` are how the mod environment's
+// `CppCall` wrapper learns that the call it just made was recovered.
+
+int LuaDbhEnterMod(void* L) {
+  (void)L;
+  ++g_mod_depth;
+  return 0;
+}
+
+int LuaDbhLeaveMod(void* L) {
+  (void)L;
+  if (g_mod_depth > 0) --g_mod_depth;
+  return 0;
+}
+
+int LuaDbhCppClear(void* L) {
+  (void)L;
+  g_cpp_fault.store(0, std::memory_order_relaxed);
+  return 0;
+}
+
+int LuaDbhCppFaulted(void* L) {
+  const int f = g_cpp_fault.load(std::memory_order_relaxed);
+  return LuaPushBool(L, f != 0) ? 1 : 0;
+}
+
 // --- Bootstrap / tick -------------------------------------------------------
 
 // Defines the DBH namespace in Lua. The pushed C functions arrive as `...`
 // (Log, Handle, OwnerFor).
 const char* const kBootSrc =
-    "local log, handle, ownerfor = ...\n"
+    "local log, handle, ownerfor, enter, leave, cppclear, cppfaulted = ...\n"
     "DBH = DBH or {}\n"
     "DBH.Log = log\n"
     "DBH.Handle = handle\n"
     "DBH.OwnerFor = ownerfor\n"
+    "DBH._enter_mod = enter\n"
+    "DBH._leave_mod = leave\n"
+    "DBH._cpp_clear = cppclear\n"
+    "DBH._cpp_faulted = cppfaulted\n"
     "DBH.version = '" DBHOOK_VERSION_STRING "'\n"
     "DBH._mods = DBH._mods or {}\n"
     "DBH._owners = DBH._owners or {}\n"
+    "DBH._loading = nil\n"
+    // Callbacks are grouped per mod name. DBH._loading is the mod whose chunk
+    // is running right now, so a reload can drop just that mod's callbacks
+    // (DBH._mods[name] = nil) and re-register them without touching the rest.
     "function DBH.OnFrame(fn)\n"
-    "  if type(fn) == 'function' then\n"
-    "    DBH._mods[#DBH._mods + 1] = fn\n"
-    "    return #DBH._mods\n"
-    "  end\n"
-    "  return nil\n"
+    "  if type(fn) ~= 'function' then return nil end\n"
+    "  local name = DBH._loading\n"
+    "  if type(name) ~= 'string' then name = '<anonymous>' end\n"
+    "  local m = DBH._mods[name]\n"
+    "  if not m then m = {} DBH._mods[name] = m end\n"
+    "  m[#m + 1] = fn\n"
+    "  return #m\n"
     "end\n"
     // Reading. The engine records which object owns each variable when the game
     // itself reads or writes it; DBH._owners (republished from C++ every few
@@ -332,7 +401,11 @@ bool Bootstrap(void* L) {
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhLog), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhHandle), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhOwnerFor), 0);
-  if (g_pcall(L, 3, 0, 0) != 0) {
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhEnterMod), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhLeaveMod), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhCppClear), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhCppFaulted), 0);
+  if (g_pcall(L, 7, 0, 0) != 0) {
     LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;
@@ -344,18 +417,25 @@ bool Bootstrap(void* L) {
 void Tick(void* L, std::uint64_t frame) {
   if (g_in_tick != 0) return;
   const int top0 = LuaGetTop(L);
-  char src[512];
-  // Every registered callback is isolated in its own pcall, and a failing one is
-  // reported once per session (not once per frame).
+  char src[1024];
+  // Every callback is isolated in its own pcall and bracketed by
+  // _enter_mod/_leave_mod, so a CppCall it issues is recognised as mod-issued
+  // (and a fault inside the engine becomes a Lua error instead of a crash). A
+  // failing callback is reported once per session, not once per frame.
   std::snprintf(src, sizeof(src),
                 "if DBH and DBH._mods then "
-                "local f=%llu local n=#DBH._mods "
+                "local f=%llu "
                 "DBH._errs = DBH._errs or {} "
-                "for i=1,n do local ok,e=pcall(DBH._mods[i],f) "
-                "if not ok and not DBH._errs[i] then "
-                "DBH._errs[i]=true "
-                "DBH.Log('DBH.OnFrame callback '..i..' error (reported once): '..tostring(e)) "
-                "end end end",
+                "for name,list in pairs(DBH._mods) do "
+                "for i=1,#list do "
+                "DBH._enter_mod() "
+                "local ok,e=pcall(list[i],f) "
+                "DBH._leave_mod() "
+                "if not ok then local k=name..'#'..i "
+                "if not DBH._errs[k] then DBH._errs[k]=true "
+                "DBH.Log('DBH.OnFrame['..name..'] callback '..i"
+                "..' error (reported once): '..tostring(e)) "
+                "end end end end end",
                 static_cast<unsigned long long>(frame));
   if (LoadChunk(L, src, std::strlen(src), "=dbh_tick") == 0) {
     ++g_in_tick;
@@ -448,11 +528,14 @@ bool PublishOwnerTable(void* L) {
 }
 
 // --- Mod loading ------------------------------------------------------------
-
-// A mod that faults takes the game with it: pcall cannot catch an access
-// violation raised inside an engine call. So each mod is stamped into
+//
+// A mod runs in its own environment (see kModEnvSrc): reads fall through to the
+// real globals, writes stay local, and its `CppCall` turns a recovered engine
+// fault into a real Lua error. The guard recovers a fault inside an engine call
+// (see guard.cpp / hooks.cpp), but a fault raised in pure Lua - or one the guard
+// declines - still takes the game with it. So each mod is stamped into
 // mods\.dbh_state immediately before it runs; if the next launch finds a stamp
-// that is not "ok", that mod killed the previous session, and it is skipped.
+// that is not "ok", that mod killed the previous session and is skipped.
 // Deleting mods\.dbh_state clears the quarantine.
 const wchar_t kStateFile[] = L"\\.dbh_state";
 
@@ -472,11 +555,74 @@ void WriteStateFile(const std::wstring& path, const char* text) {
   std::fclose(f);  // flush: the stamp has to survive a hard crash
 }
 
-void LoadOneMod(void* L, const std::wstring& full, const std::string& name) {
+// The per-mod environment wrapper. The compiled mod chunk is passed as the sole
+// argument (the helper is compiled first, so the chunk sits above it). It runs
+// in _G, builds a bare environment whose metatable forwards reads to the real
+// globals, installs the CppCall wrapper, and runs the chunk in that environment.
+// Writes by the mod land in its own table, so one mod cannot clobber another's
+// globals or the engine's.
+const char* const kModEnvSrc =
+    "local f = ...\n"
+    "local env = setmetatable({}, { __index = _G })\n"
+    "local cppclear, cppfaulted = DBH._cpp_clear, DBH._cpp_faulted\n"
+    "local real_call = _G.CppCall\n"
+    "env.CppCall = function(...)\n"
+    "  cppclear()\n"
+    "  local r = { real_call(...) }\n"
+    "  if cppfaulted() then cppclear()\n"
+    "    error('DBH: CppCall faulted inside the engine', 2)\n"
+    "  end\n"
+    "  return unpack(r)\n"
+    "end\n"
+    "setfenv(f, env)\n"
+    "return f()\n";
+
+bool RunLuaSource(void* L, const char* src, std::size_t len, const char* chunkname) {
+  const int top0 = LuaGetTop(L);
+  if (LoadChunk(L, src, len, chunkname) != 0) {
+    LogWarn("lua_bridge: '%s' load failed: %s", chunkname, TopError(L));
+    LuaSetTop(L, top0);
+    return false;
+  }
+  if (g_pcall(L, 0, 0, 0) != 0) {
+    LogWarn("lua_bridge: '%s' run failed: %s", chunkname, TopError(L));
+    LuaSetTop(L, top0);
+    return false;
+  }
+  LuaSetTop(L, top0);
+  return true;
+}
+
+// There is no lua_pushstring in the version DB, so the mod name is handed to
+// Lua as generated source. DBH._loading names the mod whose chunk is running;
+// DBH.OnFrame files its callbacks under it.
+bool SetLoadingMod(void* L, const std::string& name) {
+  std::string src = "DBH._loading = '";
+  AppendLuaSingleQuoted(src, name.c_str());
+  src += "'\n";
+  return RunLuaSource(L, src.data(), src.size(), "=dbh_loading");
+}
+
+bool ClearLoadingMod(void* L) {
+  const char* src = "DBH._loading = nil\n";
+  return RunLuaSource(L, src, std::strlen(src), "=dbh_loading");
+}
+
+// Drop a mod's callbacks from DBH._mods (unload and reload both need this).
+bool ClearModCallbacks(void* L, const std::string& name) {
+  std::string src = "if DBH and DBH._mods then DBH._mods['";
+  AppendLuaSingleQuoted(src, name.c_str());
+  src += "'] = nil end\n";
+  return RunLuaSource(L, src.data(), src.size(), "=dbh_unload");
+}
+
+// Compile and run one mod under its own environment. The caller is responsible
+// for dropping any previous callbacks and for the crash stamp.
+bool RunOneMod(void* L, const std::wstring& full, const std::string& name) {
   FILE* f = _wfopen(full.c_str(), L"rb");
   if (f == nullptr) {
     LogWarn("lua_bridge: cannot open mod '%s'", name.c_str());
-    return;
+    return false;
   }
   std::fseek(f, 0, SEEK_END);
   const long sz = std::ftell(f);
@@ -484,79 +630,226 @@ void LoadOneMod(void* L, const std::wstring& full, const std::string& name) {
   if (sz <= 0) {
     std::fclose(f);
     LogWarn("lua_bridge: mod '%s' is empty", name.c_str());
-    return;
+    return false;
   }
   std::string buf(static_cast<std::size_t>(sz), '\0');
   const std::size_t got = std::fread(&buf[0], 1, static_cast<std::size_t>(sz), f);
   std::fclose(f);
   buf.resize(got);
 
+  SetLoadingMod(L, name);  // restored by ClearLoadingMod below
   const int top0 = LuaGetTop(L);
-  const std::string chunk = "@" + name;
-  if (LoadChunk(L, buf.data(), buf.size(), chunk.c_str()) != 0) {
-    LogError("lua_bridge: mod '%s' load error: %s", name.c_str(), TopError(L));
-    LuaSetTop(L, top0);
-    return;
-  }
-  if (g_pcall(L, 0, 0, 0) != 0) {
-    LogError("lua_bridge: mod '%s' run error: %s", name.c_str(), TopError(L));
+  bool ok = true;
+  const std::size_t env_len = std::strlen(kModEnvSrc);
+  if (LoadChunk(L, kModEnvSrc, env_len, "=dbh_mod_env") != 0) {
+    LogError("lua_bridge: mod env wrapper failed to load: %s", TopError(L));
+    ok = false;
   } else {
-    LogInfo("lua_bridge: mod '%s' loaded (%zu bytes)", name.c_str(), buf.size());
+    const std::string chunk = "@" + name;
+    if (LoadChunk(L, buf.data(), buf.size(), chunk.c_str()) != 0) {
+      LogError("lua_bridge: mod '%s' load error: %s", name.c_str(), TopError(L));
+      ok = false;
+    } else {
+      // Stack is [env-wrapper, chunk]; run the wrapper with the chunk as arg.
+      // A mod's top-level code is mod code, so the CppCall detour may recover a
+      // fault it triggers.
+      ++g_mod_depth;
+      const int rc = g_pcall(L, 1, 0, 0);
+      --g_mod_depth;
+      if (rc != 0) {
+        LogError("lua_bridge: mod '%s' run error: %s", name.c_str(), TopError(L));
+        ok = false;
+      } else {
+        LogInfo("lua_bridge: mod '%s' loaded (%zu bytes)", name.c_str(), buf.size());
+      }
+    }
   }
   LuaSetTop(L, top0);
+  ClearLoadingMod(L);
+  return ok;
 }
 
-void LoadMods(void* L) {
+// --- Mod set scan (initial load + hot reload) -------------------------------
+
+struct LoadedMod {
+  std::string name;
+  std::uint64_t mtime;
+  std::uint64_t size;
+};
+std::vector<LoadedMod> g_loaded_mods;
+std::wstring g_mod_dir;
+bool g_mod_dir_ready = false;
+std::uint64_t g_last_mod_poll_frame = 0;
+constexpr std::uint64_t kModPollIntervalFrames = 120;  // ~2 s at 60 fps
+
+bool ResolveModDir() {
+  if (g_mod_dir_ready) return true;
   wchar_t path[MAX_PATH];
   const DWORD n = GetModuleFileNameW(g_self, path, MAX_PATH);
-  if (n == 0 || n == MAX_PATH) {
-    LogWarn("lua_bridge: could not resolve the DBHook directory; no mods loaded.");
-    return;
-  }
+  if (n == 0 || n == MAX_PATH) return false;
   std::wstring dir(path, n);
   const std::size_t slash = dir.find_last_of(L'\\');
-  if (slash == std::wstring::npos) return;
+  if (slash == std::wstring::npos) return false;
   dir.resize(slash);
-  const std::wstring mod_dir = dir + L"\\mods";
-  const std::wstring pattern = mod_dir + L"\\*.lua";
+  g_mod_dir = dir + L"\\mods";
+  g_mod_dir_ready = true;
+  return true;
+}
 
-  // Kill switches. 'disabled' (or DBH_NO_MODS) turns every mod off without
-  // touching the folder; renaming a mod to *.lua.off disables just that one.
-  const std::wstring disabled = mod_dir + L"\\disabled";
+// Kill switches. 'disabled' (or DBH_NO_MODS) turns every mod off without
+// touching the folder; renaming a mod to *.lua.off disables just that one.
+bool ModsDisabled() {
+  const std::wstring disabled = g_mod_dir + L"\\disabled";
   wchar_t env[8] = {0};
-  if (GetFileAttributesW(disabled.c_str()) != INVALID_FILE_ATTRIBUTES ||
-      GetEnvironmentVariableW(L"DBH_NO_MODS", env, 8) > 0) {
-    LogInfo("lua_bridge: mods disabled (mods\\disabled or DBH_NO_MODS); none loaded.");
+  return GetFileAttributesW(disabled.c_str()) != INVALID_FILE_ATTRIBUTES ||
+         GetEnvironmentVariableW(L"DBH_NO_MODS", env, 8) > 0;
+}
+
+// `initial` is the bootstrap scan (quarantine stamp applies, nothing loaded
+// yet); every later call is the hot-reload poll, which loads new or changed
+// files, unloads removed ones, and leaves quiescent ones alone.
+void ScanMods(void* L, bool initial) {
+  if (!ResolveModDir()) {
+    if (initial) {
+      LogWarn("lua_bridge: could not resolve the DBHook directory; no mods loaded.");
+    }
     return;
   }
 
+  if (ModsDisabled()) {
+    if (!g_loaded_mods.empty()) {
+      for (const LoadedMod& m : g_loaded_mods) ClearModCallbacks(L, m.name);
+      LogInfo("lua_bridge: mods disabled (mods\\disabled or DBH_NO_MODS); %zu unloaded.",
+              g_loaded_mods.size());
+      g_loaded_mods.clear();
+    } else if (initial) {
+      LogInfo("lua_bridge: mods disabled (mods\\disabled or DBH_NO_MODS); none loaded.");
+    }
+    return;
+  }
+
+  const std::wstring pattern = g_mod_dir + L"\\*.lua";
+  const std::wstring state_path = g_mod_dir + kStateFile;
+  const std::string quarantined = initial ? ReadStateFile(state_path) : std::string();
+
+  struct Found {
+    std::string name;
+    std::wstring full;
+    std::uint64_t mtime;
+    std::uint64_t size;
+    bool skip;
+  };
+  std::vector<Found> found;
   WIN32_FIND_DATAW fd;
   HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE) {
-    LogInfo("lua_bridge: no mods folder (%ls); none loaded.", pattern.c_str());
-    return;
+    if (initial) {
+      LogInfo("lua_bridge: no mods folder (%ls); none loaded.", pattern.c_str());
+    }
+  } else {
+    do {
+      if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+      std::wstring wname(fd.cFileName);
+      Found fo;
+      fo.name.assign(wname.begin(), wname.end());
+      fo.full = g_mod_dir + L"\\" + wname;
+      fo.skip = (!quarantined.empty() && fo.name == quarantined);
+      ULARGE_INTEGER t;
+      ULARGE_INTEGER s;
+      t.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+      t.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+      s.LowPart = fd.nFileSizeLow;
+      s.HighPart = fd.nFileSizeHigh;
+      fo.mtime = t.QuadPart;
+      fo.size = s.QuadPart;
+      found.push_back(fo);
+    } while (FindNextFileW(h, &fd) != 0);
+    FindClose(h);
   }
-  const std::wstring state_path = mod_dir + kStateFile;
-  const std::string quarantined = ReadStateFile(state_path);
+
   int loaded = 0;
+  int reloaded = 0;
+  int unloaded = 0;
   int skipped = 0;
-  do {
-    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
-    std::wstring wname(fd.cFileName);
-    std::string name(wname.begin(), wname.end());
-    if (!quarantined.empty() && name == quarantined) {
+  std::vector<LoadedMod> now;
+  for (const Found& fo : found) {
+    if (fo.skip) {
       LogWarn("lua_bridge: skipping '%s': it crashed the previous session "
-              "(delete mods\\.dbh_state to retry)", name.c_str());
+              "(delete mods\\.dbh_state to retry)", fo.name.c_str());
       ++skipped;
       continue;
     }
-    WriteStateFile(state_path, name.c_str());
-    LoadOneMod(L, mod_dir + L"\\" + wname, name);
-    ++loaded;
-  } while (FindNextFileW(h, &fd) != 0);
-  FindClose(h);
-  WriteStateFile(state_path, "ok");
-  LogInfo("lua_bridge: scanned mods folder: %d file(s), %d quarantined.", loaded, skipped);
+    const LoadedMod* prev = nullptr;
+    for (const LoadedMod& m : g_loaded_mods) {
+      if (m.name == fo.name) {
+        prev = &m;
+        break;
+      }
+    }
+    if (prev != nullptr && prev->mtime == fo.mtime && prev->size == fo.size) {
+      now.push_back(*prev);  // unchanged
+      continue;
+    }
+    const bool was_loaded = (prev != nullptr);
+    if (was_loaded) ClearModCallbacks(L, fo.name);  // drop the old version first
+    // Stamp before running, so a hard crash still quarantines this mod.
+    WriteStateFile(state_path, fo.name.c_str());
+    const bool ok = RunOneMod(L, fo.full, fo.name);
+    WriteStateFile(state_path, "ok");
+    // Remember the file either way: a mod that fails to load is not retried on
+    // every poll, but a later change still reloads it.
+    now.push_back(LoadedMod{fo.name, fo.mtime, fo.size});
+    if (ok) {
+      if (was_loaded) {
+        ++reloaded;
+        LogInfo("lua_bridge: mod '%s' reloaded.", fo.name.c_str());
+      } else {
+        ++loaded;
+      }
+    }
+  }
+
+  for (const LoadedMod& m : g_loaded_mods) {
+    bool still = false;
+    for (const LoadedMod& n : now) {
+      if (n.name == m.name) {
+        still = true;
+        break;
+      }
+    }
+    if (!still) {
+      ClearModCallbacks(L, m.name);
+      ++unloaded;
+    }
+  }
+  g_loaded_mods.swap(now);
+
+  if (initial) {
+    LogInfo("lua_bridge: scanned mods folder: %d loaded, %d quarantined.", loaded, skipped);
+  } else if (unloaded > 0) {
+    LogInfo("lua_bridge: mods reload: %d added, %d changed, %d removed.", loaded, reloaded,
+            unloaded);
+  } else if (loaded > 0 || reloaded > 0) {
+    LogInfo("lua_bridge: mods reload: %d added, %d changed.", loaded, reloaded);
+  }
+}
+
+void LoadMods(void* L) { ScanMods(L, true); }
+
+void PollMods(void* L) { ScanMods(L, false); }
+
+// A mod's engine call faulted and the guard recovered it. Arm the flag the mod
+// environment's CppCall wrapper reads. The guard has already logged the fault;
+// this line is bounded so a mod that faults every frame cannot flood the log.
+constexpr std::uint64_t kMaxModFaultLogs = 16;
+void LuaBridgeNoteCppFault() {
+  g_cpp_fault.store(1, std::memory_order_release);
+  ++g_mod_cpp_faults;
+  if (g_mod_cpp_faults <= kMaxModFaultLogs) {
+    LogError("lua_bridge: mod-issued CppCall faulted inside the engine and was "
+             "recovered to a Lua error (%llu so far)",
+             static_cast<unsigned long long>(g_mod_cpp_faults));
+  }
 }
 
 }  // namespace
@@ -642,6 +935,21 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
       g_published_owner_live = live;
     }
   }
+
+  // Hot reload: every ~2 s, pick up mods added, changed, or removed on disk.
+  if (frame >= g_last_mod_poll_frame + kModPollIntervalFrames) {
+    g_last_mod_poll_frame = frame;
+    PollMods(g_main_state);
+  }
+}
+
+bool LuaBridgeInModCode() { return g_mod_depth > 0; }
+
+void LuaBridgeRecoveredCppCall(void* L) {
+  LuaBridgeNoteCppFault();
+  if (L == nullptr) return;
+  LuaSetTop(L, 0);
+  LuaPushNil(L);
 }
 
 bool LuaBridgeReady() { return g_bootstrapped; }

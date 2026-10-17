@@ -209,7 +209,8 @@ Three eventual products, but **built hook-first**:
       verified live — see `docs/phase3-hooks.md` §14.6.
 - [x] Load and run `mods/*.lua` with `pcall` isolation; multiple mods get their own
       frame callback (`DBH.OnFrame` is a list since 0.5.0 - §16.2).
-      _(hot-reload and formal locking still pending.)_
+      _(Per-mod `setfenv` environments and hot-reload landed in 0.7.0 - §26;
+      the `EnsureLock` formal-locking item landed as `std::call_once`.)_
 - [x] **Exit:** sample Lua mod reads a game value and reacts to a game event.
       _(met 2026-10-16: `GS: state` reads difficulty/storyboard/containers per
       frame - §16.)_
@@ -223,6 +224,13 @@ Three eventual products, but **built hook-first**:
 - Mod isolation, structured logging, crash tolerance, version/DRM checks.
 - Optional mod manager GUI; GitHub release pipeline; docs + example mods.
 - **Exit:** public, reproducible release; a third party can write a Lua mod from docs alone.
+
+**In progress (DBH 0.7.0, §26):** per-mod `setfenv` environments, hot-reload of
+`mods/*.lua` (~2 s poll), and recovery of mod-issued `CppCall` faults (the guard
+now recovers a foreign fault for a frame that opts in; the mod environment's
+`CppCall` wrapper turns it into a Lua error). D1 (`std::call_once` lock init) is
+closed; the `cppstack` diagnostic is de-duplicated. Still open: a live smoke test
+of reload and fault recovery, a mod manager, and the release pipeline.
 
 ### Follow-on (after hook ships)
 - Grow **DBHSDK** breadth (more recovered classes/singletons).
@@ -324,13 +332,18 @@ for the reconciliation against the on-disk game logs and §25 for the harvest ru
 3. **Make mods unable to kill the process.** A mod calling the global `CppCall`
    with a wrong handle faults the engine outside our guard (S21.11). Extend the
    guard to recover faults that occur during a mod-issued `CppCall` and return a
-   Lua error instead. This is the general fix and belongs with the rest of
-   Phase 5 hardening.
+   Lua error instead.
+   **Done (DBH 0.7.0, §26.3):** `GuardRunRecoveringForeign` + an opted-in guard
+   frame on the CppCall detour; the mod environment's `CppCall` wrapper raises a
+   real Lua error. A live smoke test is still outstanding.
 4. **Phase 5 - hardening.** Give each mod its own environment via `setfenv` (a mod
    currently runs in the game's globals and can stomp `DBH._mods` or another
    mod's names), add hot-reload for `mods/*.lua`, and keep the loader
    single-threaded. Boot-crash quarantine and the `mods\disabled` kill switches are
    already in (S18.3).
+   **Done (DBH 0.7.0, §26.1-§26.2):** per-mod `setfenv` environments and a ~2 s
+   hot-reload poll (`ScanMods`); callbacks are grouped per mod name so a reload
+   drops exactly one mod. `EnsureLock` is now `std::call_once` (D1).
 5. **The 00:36:49 chapter-load crash (S22) - engine-side, not the gate.** The
    injection point, the detour and the guard's blind spot are settled in §22.3
    and the chain is read in §22.4: the game's own script drives it

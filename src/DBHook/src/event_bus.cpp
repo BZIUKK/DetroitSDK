@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <mutex>
 
 namespace dbh {
 namespace {
@@ -14,6 +15,7 @@ struct Subscriber {
 };
 
 CRITICAL_SECTION g_lock;
+std::once_flag g_lock_once;
 bool g_lock_ready = false;
 Subscriber g_subs[kEventMaxSubscribers];
 std::size_t g_sub_count = 0;
@@ -21,11 +23,15 @@ std::size_t g_sub_count = 0;
 std::atomic<std::uint64_t> g_counts[kEventTypeCount];
 std::atomic<std::uint64_t> g_total{0};
 
+// Explicit, thread-safe one-time init (D1): lazy `InitializeCriticalSection`
+// guarded by a plain bool was not itself safe. `std::call_once` makes the
+// "initialized before any publish" invariant explicit, which matters now that
+// the Lua bridge can publish from the Lua thread.
 void EnsureLock() {
-  if (!g_lock_ready) {
+  std::call_once(g_lock_once, [] {
     InitializeCriticalSection(&g_lock);
     g_lock_ready = true;
-  }
+  });
 }
 
 }  // namespace

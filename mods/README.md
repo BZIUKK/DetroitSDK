@@ -1,8 +1,16 @@
 # mods/
 
 Lua mods authored against the engine's own Lua API and the `DBH` helper namespace
-exposed by `DBHook.dll`. They are loaded from `<game>\mods\*.lua` at bootstrap,
-once per session (hot-reload is not yet wired). See `docs/phase3-hooks.md` §14/§15.
+exposed by `DBHook.dll`. They are loaded from `<game>\mods\*.lua` at bootstrap and
+hot-reloaded while the game runs (polled every ~2 s; a changed file is reloaded in
+place, an added one loaded, a deleted one unloaded). See `docs/phase3-hooks.md`
+§14/§15, and §26 for the 0.7.0 loader.
+
+Each mod runs in its **own environment** (`setfenv`, reads falling through to the
+real globals), so a mod's globals cannot clobber another mod's or the engine's.
+Inside that environment `CppCall` is wrapped: if a mod-issued engine call faults
+inside the engine, the crash guard recovers it and the wrapper raises a real Lua
+error (catchable with `pcall`) instead of taking the process down.
 
 Active mods:
 

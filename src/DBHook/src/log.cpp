@@ -2,21 +2,28 @@
 
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 namespace dbh {
 namespace {
 
 CRITICAL_SECTION g_lock;
+std::once_flag g_lock_once;
 bool g_lock_ready = false;
 FILE* g_file = nullptr;
 std::wstring g_path;
 
+// Explicit, thread-safe one-time init (D1): a lazy `InitializeCriticalSection`
+// guarded by a plain bool was not itself safe - two threads could both observe
+// the flag clear and initialize twice. `std::call_once` makes the "initialized
+// before any writer" invariant explicit. The guard's exception handler can log
+// from an arbitrary thread, so this path really is reached concurrently.
 void EnsureLock() {
-  if (!g_lock_ready) {
+  std::call_once(g_lock_once, [] {
     InitializeCriticalSection(&g_lock);
     g_lock_ready = true;
-  }
+  });
 }
 
 void Emit(const char* level, const char* fmt, va_list ap) {
