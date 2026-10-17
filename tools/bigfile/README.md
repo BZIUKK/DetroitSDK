@@ -8,6 +8,7 @@ payloads are read, and only by index.
 |---|---|
 | `bigfile.py` | `QUANTICDREAMTABINDEX` index reader: `info`, `types`, `list`, `extract`, `scan`. |
 | `extract_lua.py` | Walks script containers, finds every embedded Lua 5.1 chunk, parses and dumps/writes it (uses `../lua51_lundump.py`). |
+| `script_api.py` | Name index + static `CppCall` surface: `index`, `cppcalls`, `correlate`. Decodes the chunk bytecode to recover each `CppCall(<svc>, "Method", ...)` site's method and arity. |
 
 Both default to `game/BigFile_PC.idx` (the repo's byte-identical copy); pass
 `--idx` to target another install.
@@ -49,7 +50,18 @@ py -3 tools/bigfile/bigfile.py scan --max-size 2000000
 py -3 tools/bigfile/extract_lua.py list  --type SCRIPT_COLLECTION --filter CppCall --limit 10
 py -3 tools/bigfile/extract_lua.py dump  --entry 1308 --chunk 14
 py -3 tools/bigfile/extract_lua.py write --type SCRIPT_COLLECTION --out out_luac [--filter S]
+
+py -3 tools/bigfile/script_api.py index     --out out/index.tsv
+py -3 tools/bigfile/script_api.py cppcalls  --out out/calls.tsv --top 30
+py -3 tools/bigfile/script_api.py correlate --calls out/calls.tsv \
+    --known docs/lua-api-surface.md --section "## 4."
 ```
+
+`index` records `name/tag/uuid/type/entry/fileid/chunk/offset/size` per chunk;
+`cppcalls` decodes each chunk's bytecode and emits one row per
+`CppCall(<svc>, "Method", ...)` site (`script/tag/entry/chunk/method/nargs/argsig`);
+`correlate` joins the script method set against a markdown inventory or a plain
+word list and prints confirmed / script-only / known-only.
 
 Then read an extracted chunk with the standalone dumper:
 

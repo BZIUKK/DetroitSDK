@@ -233,9 +233,11 @@ Three eventual products, but **built hook-first**:
   load path, or by rewriting the `.idx` in place. This is **scripts only**.
   **Spike done (2026-10-17):** `tools/bigfile/` parses the index and extracts the
   whole Lua bundle (18,258 chunks across `SCRIPT_COLLECTION`, plus `SEQUENCE` and
-  `DATA_CONTAINER`); the scripts confirm the `CppCall` surface and object model.
-  See `docs/bigfile-scripts.md`. Remaining: a name index, census correlation and
-  the override-feasibility question.
+  `DATA_CONTAINER`); the scripts confirm the `CppCall` surface and object model,
+  and `script_api.py` now builds the name index and correlates the script
+  `CppCall` sites against the live census. See `docs/bigfile-scripts.md` §7-§8.
+  Remaining: the one live experiment that closes the override question (hook the
+  script-load path and confirm the engine reads a script fresh from `BigFile`).
 - **Asset pipeline: explicitly out of scope.** Loose-file asset override / full
   `.idx`/`.dep` reader-writer / catalog building is a large effort that prior art
   already covers (QD.BIG.Tool unpacking, the `.idx`-rewrite randomizer); not a goal
@@ -310,8 +312,15 @@ for the reconciliation against the on-disk game logs and §25 for the harvest ru
    caveats below held and are handled: the index is id-addressed (no plaintext
    names, so a name index is the next tool), and the **nonstandard Lua 5.1 header**
    (`lua_Number` 4-byte) is already handled by the existing parser. Scope stayed
-   **scripts only** - no asset pipeline. Remaining: build the name index and
-   correlate census signatures against script `CppCall` sites.
+   **scripts only** - no asset pipeline.
+   **Also done (2026-10-17):** `tools/bigfile/script_api.py` builds the **name
+   index** (18,258 chunks / 8,593 names with their tag + template uuid) and
+   decodes the static `CppCall` surface (**344,793 sites, 183 methods**),
+   correlated against the live census: **54 of 74 §4 methods confirmed with their
+   arities**, 129 script-only, 20 census-only (engine-`@luna.lua`-driven). The
+   **override-feasibility question is decided** (no spare padding + an undecoded
+   `QZIP`/`SBCHK` container check ⇒ hook the load path, not the archive). See
+   `docs/bigfile-scripts.md` §7-§8.
 3. **Make mods unable to kill the process.** A mod calling the global `CppCall`
    with a wrong handle faults the engine outside our guard (S21.11). Extend the
    guard to recover faults that occur during a mod-issued `CppCall` and return a

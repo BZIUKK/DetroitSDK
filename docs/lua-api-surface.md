@@ -20,6 +20,17 @@ Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-
 > returns real values. `DBH.GetVariable` reads agree with the engine's own return
 > values for `TSDone` and `SceneActivated`.
 
+> **Script correlation (2026-10-17, `docs/bigfile-scripts.md` §7).** The shipped
+> Luna scripts are now extractable from `BigFile`, so the census below has a
+> ground-truth oracle. Decoding every static `CppCall` site in
+> `SCRIPT_COLLECTION` (344,793 sites, 183 distinct methods) confirms **54 of the 74
+> §4 census methods** *and their arities* outright; 129 methods are script-only
+> (the census grows - §24), and the remaining **20 census-only** methods
+> (`HasVariable`, `HasGlobalVariable`, the `*GlobalVariable*` pair, the
+> `ScriptEventOverride` iterator, the settings setters `SetHDR`/`SetVSync`/…) are
+> called by the engine's **embedded `@luna.lua`** runtime, not by a shipped
+> `BigFile` script. The §4 tables are therefore confirmed, not just observed.
+
 ## 1. Native C functions visible to Lua
 
 40 engine functions (the stock Lua 5.1 library excluded).

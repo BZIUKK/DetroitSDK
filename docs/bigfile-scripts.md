@@ -1,13 +1,16 @@
 # BigFile script extraction — the shipped Luna scripts
 
 **Status (2026-10-17):** the container is parsed and the **entire Lua script
-bundle is extractable**. A read-only reader (`tools/bigfile/`) walks
-`BigFile_PC.idx`, pulls the script containers out of the `.dat`/`.dNN` payloads,
-and every embedded Lua 5.1 chunk is found, parsed and dumpable with
-`tools/lua51_lundump.py`. The scripts are the **authoritative statement of the
-engine's intended API** — method names, arities, owners and variable names — which
-is exactly what the live `CppCall` census (`docs/lua-api-surface.md`) is
-reconstructing by observation.
+bundle is extractable** (18,258 chunks / 8,593 scripts); the **name index** is
+built and the static **`CppCall` surface is decoded and correlated** against the
+live census (§7); and the **override-feasibility question is decided** on the
+evidence available, pending one live experiment (§8). A read-only reader
+(`tools/bigfile/`) walks `BigFile_PC.idx`, pulls the script containers out of the
+`.dat`/`.dNN` payloads, and every embedded Lua 5.1 chunk is found, parsed and
+dumpable with `tools/lua51_lundump.py`. The scripts are the **authoritative
+statement of the engine's intended API** — method names, arities, owners and
+variable names — which is exactly what the live `CppCall` census
+(`docs/lua-api-surface.md`) is reconstructing by observation.
 
 Source: the repo's `game/` copy (byte-identical to the Steam install), read-only.
 This is a **script-only spike**: no textures/anims/audio are decoded, and no full
@@ -140,6 +143,21 @@ py -3 tools/bigfile/extract_lua.py write --type SCRIPT_COLLECTION --out out_luac
 
 `lua51_lundump.py` now exposes a `Lundump`/`Proto` API (`parse()`, `render()`)
 that `extract_lua.py` reuses; its CLI still dumps a single chunk.
+`script_api.py` builds the **name index** and decodes the static `CppCall`
+surface:
+
+```
+# name -> (type, entry, chunk, offset) index for every script chunk
+py -3 tools/bigfile/script_api.py index --out out/index.tsv
+
+# decode every static CppCall(<svc>, "Method", ...) site from the bytecode
+py -3 tools/bigfile/script_api.py cppcalls --out out/calls.tsv --top 30
+
+# join the script surface against the documented (live-census) surface
+py -3 tools/bigfile/script_api.py correlate --calls out/calls.tsv \
+    --known docs/lua-api-surface.md --section "## 4."
+```
+
 See `tools/bigfile/README.md`.
 
 ## 6. Findings and next steps
@@ -147,19 +165,137 @@ See `tools/bigfile/README.md`.
 - **The pivot is validated.** The shipped scripts authoritatively enumerate the
   API surface — method names, the `GC_*`/`GO_*` object model, controller wiring
   and `CppCall` argument shapes — so they can be used to *seed and validate* the
-  live census instead of only observing it.
+  live census instead of only observing it. §7 records the correlation.
 - **Template identity is recoverable.** Each script carries both a 16-hex tag and
   a dashed template uuid; the two are the join key between scripts, `GO_*` object
-  ids and the runtime `_create_template*` bridge calls.
-- **Natural next steps** (these turn the spike into the extraction product the
-  plan described):
-  1. build a **name → (type, entry, chunk, offset)** index so any script can be
-     pulled by name rather than offset;
-  2. **correlate** census signatures/methods against script `CppCall` sites to
-     confirm arities and owners, filling the `docs/lua-api-surface.md` tables;
-  3. decide whether scripts are **overridable** (does the engine read them fresh
-     from `BigFile`, or from a cache/registry the bridge could substitute) — this
-     determines whether mods can patch behaviour rather than just observe it.
+  ids and the runtime `_create_template*` bridge calls. The name index records
+  both.
+- **Next steps:** (1) name index — **done**, `script_api.py index`; (2) census
+  correlation — **done**, `script_api.py cppcalls`/`correlate` (§7); (3) the
+  override-feasibility question — **decided on the evidence available** (§8;
+  needs one live experiment to close).
+
+## 7. Name index and census correlation (2026-10-17)
+
+`script_api.py` turns the extracted bundle into the two artifacts the plan wanted.
+
+### 7.1 The name index
+
+`index` walks the script containers and records, per chunk:
+
+```
+name  tag  uuid  type  entry  fileid  chunk  offset  size
+```
+
+Result over `SCRIPT_COLLECTION`: **18,258 chunk rows / 8,593 distinct names**.
+Every name appears exactly twice — the full body chunk and the ~200-byte
+presence stub — so ~8.6k distinct scripts. `tag` is the 16-hex id from the chunk
+source (`{tag}Human Name`) and `uuid` is the dashed template uuid found among the
+chunk's string constants; those are the join keys back to `GO_*` object ids and to
+the runtime `_create_template*` calls. A script can now be pulled by name instead
+of by offset.
+
+### 7.2 The static `CppCall` surface
+
+`cppcalls` decodes each chunk's Lua 5.1 bytecode (a register-tracking linear
+pass: `GETGLOBAL R(k), "CppCall"` marks R(k), every later `CALL R(k), B, C` is a
+site with `nargs = B - 1`, the method is the string in R(k+2)). Result over
+`SCRIPT_COLLECTION`:
+
+| Metric | Value |
+|---|---|
+| static `CppCall` sites | **344,793** |
+| distinct method names | **183** |
+| sites with a non-constant method | 0 |
+
+The **hottest method is `GetCI` (60,061 sites)** — the same call §20.1 of
+`docs/phase3-hooks.md` flagged as unexplained (it is the per-object "current
+interface" fetch). Next: `ActivateObject` 45,849, `RegisterObject` 27,169,
+`InstantiateObjectPack` 27,167, `RegisterScriptEventOverride` 26,872,
+`GetVariableComInstance` 26,318.
+
+### 7.3 Correlation against the live census (`docs/lua-api-surface.md` §4)
+
+Joined against the 74 methods the live census recorded on named receivers:
+
+| Bucket | Count | Meaning |
+|---|---|---|
+| **confirmed** | **54** | in the census *and* named statically by a shipped script |
+| **script-only** | **129** | named by scripts, not seen in that census session (census grows; §24) |
+| **census-only** | **20** | seen live, never named by a `SCRIPT_COLLECTION` script |
+
+The 54 confirmations also confirm the **arities**, independently of the live
+kernel. Examples (from the script bytecode):
+
+```
+GetVariableInt              (svc, "GetVariableInt", name, owner)         4 args  x7748
+SetVariableInt              (svc, "SetVariableInt", name, value, owner)  5 args  x12927
+SetVariableBool             (svc, "SetVariableBool", name, value, owner) 5 args  x20172
+RegisterScriptEventOverride (svc, "RegisterScriptEventOverride", ...)    6 args  x26872
+GetCI                       (svc, "GetCI")                               2 args  x60061
+```
+
+so the census's observed `(str,lud)` / `(str,num,lud)` shapes are exactly what the
+shipped code compiles to — the census was reconstructing a surface the scripts
+state outright.
+
+The **20 census-only** names are the interesting residue: `HasVariable`,
+`HasGlobalVariable`, `GetGlobalVariableInt`, `SetGlobalVariableInt`,
+`AddVariableString`, the `*ScriptEventOverride` iterator
+(`FirstScriptEventOverride`, `GetCurrentScriptEventOverrideFunction`,
+`GetCurrentScriptEventOverrideObjectConte`, `NextScriptEventOverride`),
+`GetObjectID`, `GetRootController`, `Bending`/`LogFloat`, and the settings
+setters `SetHDR`/`SetVSync`/`SetDisplayMode`/… . These are called from the
+engine's **own embedded `@luna.lua`** runtime (in the exe, not in `BigFile`) or
+from dynamically-built names, which is why a static scan of the shipped scripts
+never names them. That is a clean division: `BigFile` scripts call the *content*
+API, the engine Lua calls the *runtime* API.
+
+### 7.4 What the correlation changes
+
+- It **retires** the plan's "extract the scripts to learn the surface" question:
+  the scripts are now machine-readable, and the census is confirmed rather than
+  merely observed.
+- It gives the census a **ground-truth oracle**: any live method not in the 183,
+  or any live arity not among the script shapes, is either engine-Lua-driven or a
+  census artefact.
+
+## 8. Can the scripts be overridden? (feasibility decision, 2026-10-17)
+
+Decision: **runtime substitution at the engine's script-load path is the viable
+route; rewriting `BigFile_PC.idx`/`.dat` in place is not a small job.** Evidence:
+
+1. **There is no spare room.** Every `SCRIPT_COLLECTION` entry has
+   `padded_size == 0` (§1) — the stored `size` is exact and the chunk stream
+   inside a container is packed. A replacement chunk of a different size cannot
+   be written at the original offset without rebuilding the container and the
+   index entry.
+2. **The container carries a check and an undecoded header.** Each script
+   container starts with a `QZIP`/`SBCHK` header (e.g. `QZIP\0SBCHK___` then
+   per-container fields and a 12-byte run before the first chunk). "SBCHK"
+   is plainly a *check*; the bytes are not a match for crc32/adler32/md5/sha1 of
+   the payload after the header, so the field layout is not yet decoded. Writing
+   a patched chunk without reproducing whatever that header validates is a
+   coin-flip.
+3. **The index is id-addressed and version-keyed.** Entries are
+   `(typeID, fileID)`, so the loader's lookup is by id; a substituted chunk has
+   to be delivered where the loader reads it, which is the point of hooking the
+   loader rather than editing the archive.
+
+Concretely, the load path is already localised in the analysis: the
+`runScript`/`scriptFile`/`scriptName` strings and the `genericScriptOwner`
+registry (`docs/script-model.md` §1), the `GenericFunctionToEvaluate` runtime
+compiler, and the `GameManager` methods `AddBigFile`/`RemoveBigFile`/
+`AddContainer`/`RunLuaFile`. A Phase-4 follow-on would hook the point where a
+`SCRIPT_COLLECTION` resource is turned into a loaded chunk and substitute our
+bytecode (our chunks are the same Lua 5.1 / 4-byte `lua_Number` ABI, so the VM
+accepts them unchanged).
+
+**The one experiment that closes it:** hook the script-load path, log the
+resource id for a named script, and confirm it is read fresh from `BigFile`
+(not from a cache/registry the bridge could not reach). If fresh, substitution is
+a scoped hook; if cached, the cache is the substitution point. Either way it is a
+code hook, not an archive rewrite.
 
 ## Caveats
 
