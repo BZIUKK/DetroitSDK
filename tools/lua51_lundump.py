@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """Minimal Lua 5.1 bytecode (lundump) reader.
 
-Parses one compiled Lua 5.1 chunk and prints its prototype tree with string and
+Parses one compiled Lua 5.1 chunk and reports its prototype tree with string and
 number constants. This reveals the API surface a chunk uses (function names,
 global keys, error messages) without running it. Clean-room: written from the
 public Lua 5.1 undump format.
 
+Exposes a small API for other tools:
+
+    from lua51_lundump import Lundump, Proto
+    lu = Lundump(data, offset)
+    proto = lu.parse()          # -> Proto (recursive); .end is the end offset
+    print(render(proto))
+
 Usage:
-    python tools/lua51_lundump.py <binary> <file_offset_hex>
+    py -3 tools/lua51_lundump.py <binary> <file_offset_hex>
 """
 from __future__ import annotations
 
@@ -24,6 +31,8 @@ class Reader:
 
     def bytes(self, n: int) -> bytes:
         b = self.d[self.p:self.p + n]
+        if len(b) != n:
+            raise ValueError("unexpected end of data")
         self.p += n
         return b
 
@@ -31,6 +40,37 @@ class Reader:
         b = self.d[self.p]
         self.p += 1
         return b
+
+
+class Proto:
+    __slots__ = ("source", "linedef", "lastlinedef", "nups", "numparams", "is_vararg",
+                 "maxstack", "code", "consts", "protos", "upvalues")
+
+    def __init__(self):
+        self.source = None
+        self.linedef = 0
+        self.lastlinedef = 0
+        self.nups = 0
+        self.numparams = 0
+        self.is_vararg = 0
+        self.maxstack = 0
+        self.code: list[int] = []
+        self.consts: list[tuple[str, object]] = []
+        self.protos: list["Proto"] = []
+        self.upvalues: list[str | None] = []
+
+    def strings(self):
+        """Yield every string constant (and the source name) in this subtree."""
+        if self.source:
+            yield self.source
+        for kind, val in self.consts:
+            if kind == "str" and val is not None:
+                yield val
+        for up in self.upvalues:
+            if up:
+                yield up
+        for p in self.protos:
+            yield from p.strings()
 
 
 class Lundump:
@@ -82,43 +122,35 @@ class Lundump:
         raw = self.r.bytes(n)
         return raw[:-1].decode("latin-1", "replace")  # drop trailing NUL
 
-    def read_proto(self, depth: int, out: list) -> None:
-        src = self.read_string()
-        linedef = self.read_int()
-        lastlinedef = self.read_int()
-        nups = self.r.byte()
-        numparams = self.r.byte()
-        is_vararg = self.r.byte()
-        maxstack = self.r.byte()
+    def parse(self) -> Proto:
+        return self._read_proto()
+
+    def _read_proto(self) -> Proto:
+        p = Proto()
+        p.source = self.read_string()
+        p.linedef = self.read_int()
+        p.lastlinedef = self.read_int()
+        p.nups = self.r.byte()
+        p.numparams = self.r.byte()
+        p.is_vararg = self.r.byte()
+        p.maxstack = self.r.byte()
         ncode = self.read_int()
-        code = [self.read_int() for _ in range(ncode)]
+        p.code = [self.read_int() for _ in range(ncode)]
         nconst = self.read_int()
-        consts = []
         for _ in range(nconst):
             t = self.r.byte()
             if t == TNIL:
-                consts.append(("nil", None))
+                p.consts.append(("nil", None))
             elif t == TBOOLEAN:
-                consts.append(("bool", self.r.byte()))
+                p.consts.append(("bool", self.r.byte()))
             elif t == TNUMBER:
-                consts.append(("num", self.read_number()))
+                p.consts.append(("num", self.read_number()))
             elif t == TSTRING:
-                consts.append(("str", self.read_string()))
+                p.consts.append(("str", self.read_string()))
             else:
                 raise ValueError(f"bad constant type {t}")
-        ind = "  " * depth
-        nm = f" @{src}" if src else ""
-        print(f"{ind}proto line {linedef}-{lastlinedef}  params={numparams} "
-              f"vararg={is_vararg} upvals={nups} stack={maxstack} "
-              f"code={ncode}{nm}")
-        for kind, val in consts:
-            if kind == "str":
-                print(f"{ind}  str  {val!r}")
-            elif kind == "num":
-                print(f"{ind}  num  {val}")
         nproto = self.read_int()
-        for _ in range(nproto):
-            self.read_proto(depth + 1, out)
+        p.protos = [self._read_proto() for _ in range(nproto)]
         nline = self.read_int()
         self.r.p += nline * self.size_int
         nloc = self.read_int()
@@ -127,9 +159,27 @@ class Lundump:
             self.read_int()
             self.read_int()
         nup = self.read_int()
-        ups = [self.read_string() for _ in range(nup)]
-        if ups:
-            print(f"{ind}  upvalues: {ups}")
+        p.upvalues = [self.read_string() for _ in range(nup)]
+        return p
+
+
+def render(proto: Proto, depth: int = 0) -> list[str]:
+    out = []
+    ind = "  " * depth
+    nm = f" @{proto.source}" if proto.source else ""
+    out.append(f"{ind}proto line {proto.linedef}-{proto.lastlinedef}  params={proto.numparams} "
+               f"vararg={proto.is_vararg} upvals={proto.nups} stack={proto.maxstack} "
+               f"code={len(proto.code)}{nm}")
+    for kind, val in proto.consts:
+        if kind == "str":
+            out.append(f"{ind}  str  {val!r}")
+        elif kind == "num":
+            out.append(f"{ind}  num  {val}")
+    for child in proto.protos:
+        out.extend(render(child, depth + 1))
+    if proto.upvalues:
+        out.append(f"{ind}  upvalues: {proto.upvalues}")
+    return out
 
 
 def main() -> int:
@@ -142,7 +192,8 @@ def main() -> int:
     print(f"Lua chunk at file offset 0x{off:x} -> VA 0x{0x140000000 + off + 0x1000:x}")
     print(lu.header())
     print("-" * 60)
-    lu.read_proto(0, [])
+    proto = lu.parse()
+    print("\n".join(render(proto)))
     print("-" * 60)
     print(f"consumed {lu.r.p - off} bytes (end offset 0x{lu.r.p:x})")
     return 0

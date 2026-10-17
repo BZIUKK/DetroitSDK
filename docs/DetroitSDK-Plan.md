@@ -5,11 +5,14 @@ Status: v0.10. **Phases 0-3 are complete and verified live.** Phase 4 (Lua bridg
 the `mods/*.lua` loader and the boot-crash quarantine all run inside the shipped
 game. The Phase 4 **goal** — a *mapped and validated* call/API surface — is **in
 progress, not complete**: the `CppCall` census was still growing at the end of a
-whole chapter (428 signatures / 76 methods on 2026-10-17), DBH's own variable
-read/write layer resolves only a handful of names and ages them out, and the
-engine-return harvest (DBH 0.6.3) has been **deployed but not yet exercised live**.
-See `docs/phase3-hooks.md` §24 for the reconciliation of these docs against the
-on-disk game logs, and `docs/lua-api-surface.md` for the surface itself.
+whole chapter (428 signatures / 76 methods on 2026-10-17) and is not saturated,
+and DBH's own variable read/write layer is thin (it resolves only a handful of
+names and ages them out). The engine-return harvest (DBH 0.6.3) **has now been
+exercised live** (2026-10-17 13:16 session): the corrected harvest emits
+`cppstack`/`cppret` and DBH's reads agree with the engine's own return values -
+see §7 item 1 and `docs/phase3-hooks.md` §25. `docs/phase3-hooks.md` §24 holds
+the earlier reconciliation of these docs against the on-disk game logs, and
+`docs/lua-api-surface.md` holds the surface itself.
 Date: 2026-10-17
 Target: Detroit: Become Human, **Steam** (single build), x64, offline single-player only
 
@@ -228,6 +231,11 @@ Three eventual products, but **built hook-first**:
   the authoritative answer to the mapping Phase 4 is doing by hand), and study
   whether scripts can be overridden - at runtime by hooking the engine's script
   load path, or by rewriting the `.idx` in place. This is **scripts only**.
+  **Spike done (2026-10-17):** `tools/bigfile/` parses the index and extracts the
+  whole Lua bundle (18,258 chunks across `SCRIPT_COLLECTION`, plus `SEQUENCE` and
+  `DATA_CONTAINER`); the scripts confirm the `CppCall` surface and object model.
+  See `docs/bigfile-scripts.md`. Remaining: a name index, census correlation and
+  the override-feasibility question.
 - **Asset pipeline: explicitly out of scope.** Loose-file asset override / full
   `.idx`/`.dep` reader-writer / catalog building is a large effort that prior art
   already covers (QD.BIG.Tool unpacking, the `.idx`-rewrite randomizer); not a goal
@@ -264,36 +272,46 @@ _(Phases 0-3 complete and verified live. The Lua bridge *infrastructure* is prov
 end to end: the `DBH` namespace is injected, the frame event is decoupled from
 `CppCall`, and mods run and read real game state. But Phase 4 is **not closed**:
 the `CppCall` surface is still being mapped (the census grew to 428 signatures /
-76 methods across one chapter and was still climbing at the end), DBH's own
-variable read/write layer resolves only a handful of names before they age out, and
-the engine-return harvest (DBH 0.6.3) has been deployed but has **never produced a
-live `cppret`/`cppstack` line** - so DBH's own reads are still unvalidated against
-the engine. The 00:07 crash was the read path reusing a *stale* owner (§21); the
-freshness + liveness gate fixed it and 0.6.1/0.6.2 ran clean. See `docs/phase3-hooks.md`
-§24 for the reconciliation against the on-disk game logs.)_
+76 methods across one chapter and was still climbing at the end), and DBH's own
+variable read/write layer resolves only a handful of names before they age out.
+The engine-return harvest (DBH 0.6.3) was exercised live on 2026-10-17 13:16: the
+corrected harvest emits `cppstack`/`cppret`, and DBH's reads now agree with the
+engine's own return values (§25), so the read path is validated - though the
+harvest does not yet tag whether a captured call is the engine's own or ours. The
+00:07 crash was the read path reusing a *stale* owner (§21); the freshness +
+liveness gate fixed it and 0.6.1-0.6.3 ran clean. See `docs/phase3-hooks.md` §24
+for the reconciliation against the on-disk game logs and §25 for the harvest run.)_
 
-1. **Verify the 0.6.3 harvest live (deployed, never yet exercised).** No 0.6.3
-   session exists, so the engine-return harvest has still produced nothing. Expect
-   `lua_bridge: owner handout ...` lines, `VAR:` values that agree with the
-   engine's own reads, `unresolved (nil)` (not a crash) for names whose owner
-   aged out, `cppstack[1..8]` plus `cppret[...]` lines (the 0.6.3 harvest), and
-   the one-shot `cppret: harvesting ...` line. If every name is refused, the
-   liveness criterion is too strict - the `refused X old / Y dead` counters in
-   the publish line say which. The 0.6.1 run published 3/3 bindings and refused
-   0; the clean 01:03 run (§23) published 9/11 with one stale owner refused
-   (a log line, not a crash). _(Never guess a value for a `lud` slot - S18.2 -
-   and never reuse a stale one - S21.)_
+1. **Verify the 0.6.3 harvest live - done (2026-10-17 13:16 session).** A
+   ~10.5-minute run (36,000 frames, ~59 fps, `faults=0`, no minidump) exercised
+   DBH 0.6.3. The harvest no longer bails: it logged the one-shot
+   `cppret: harvesting (nargs=3 ret=1 slots=1 first-result=0)`, the `cppstack[1..8]`
+   shape block (confirming the result sits **in `top`**, with the arguments still
+   legible above it), and `cppret[1..13]` engine return values. The acceptance
+   test passed: `VAR: TSDone = false [0x83460760 GetVariableBool]` and
+   `cppret[10]: ... "GetVariableBool" = TSDone -> false` landed in the same
+   millisecond, and `SceneActivated -> true` likewise. The owner gate worked as
+   designed (handouts for `TSDone`/`LockFrameRate`/`SceneActivated`; one stale
+   owner refused after `ttl` and reported `unresolved`, a log line not a crash).
+   Full detail is in `docs/phase3-hooks.md` §25.
+   **Caveat:** the harvest does not tag whether a captured call is the engine's
+   own or a mod/DBH-issued `CppCall`, so it validates the *plumbed return value*
+   rather than providing an independent second source. _(Never guess a value for
+   a `lud` slot - S18.2 - and never reuse a stale one - S21.)_
 2. **Extract the game's own scripts from `BigFile` - the highest-leverage mapping
-   move.** The shipped Luna scripts state authoritatively what the `CppCall` census
-   is reconstructing by brute force: real method names with their correct arity and
-   argument roles, the variable names and the owners they hang off, and the
-   event/override patterns. A spike to pull the Lua payloads out of the container
-   and decompile one chunk would shortcut the "how to use them" work that is
-   blocking Phase 4. Caveats: the index is hash-addressed (no plaintext names), and
-   this VM uses a **nonstandard Lua 5.1 header** (`lua_Number` is a 4-byte float,
-   `size_t` 4), so stock `luadec`/`unluac` need header handling. Scope is
-   **scripts only** - no asset pipeline (already solved by prior art; a later,
-   separate effort).
+   move. Done (2026-10-17); see `docs/bigfile-scripts.md`.** The shipped Luna
+   scripts state authoritatively what the `CppCall` census is reconstructing by
+   brute force: real method names with their correct arity and argument roles, the
+   variable names and the owners they hang off, and the event/override patterns.
+   `tools/bigfile/` now parses the index (`QUANTICDREAMTABINDEX`, v18, 373,748
+   entries) and extracts the whole script bundle - **18,258 Lua chunks** from
+   `SCRIPT_COLLECTION` (plus Lua in `SEQUENCE` and `DATA_CONTAINER`) - and
+   `tools/lua51_lundump.py` dumps each chunk's prototypes and constants. The two
+   caveats below held and are handled: the index is id-addressed (no plaintext
+   names, so a name index is the next tool), and the **nonstandard Lua 5.1 header**
+   (`lua_Number` 4-byte) is already handled by the existing parser. Scope stayed
+   **scripts only** - no asset pipeline. Remaining: build the name index and
+   correlate census signatures against script `CppCall` sites.
 3. **Make mods unable to kill the process.** A mod calling the global `CppCall`
    with a wrong handle faults the engine outside our guard (S21.11). Extend the
    guard to recover faults that occur during a mod-issued `CppCall` and return a
@@ -324,7 +342,10 @@ freshness + liveness gate fixed it and 0.6.1/0.6.2 ran clean. See `docs/phase3-h
       DB so the next dump localises immediately.
 6. **Mod-facing API.** Wrap the verified pieces as `DBH.GameManager`,
    `DBH.Class(name)`, `DBH.Settings` (the 19 ownerless `GS_3D_ENGINE` getters
-   already read real values), and a live-state helper.
+   already read real values), and a live-state helper. The §25 harvest settled one
+   route: `GAME_ENGINE_SERVICE.GetGlobalVariableInt` returns **no** result
+   (`ret=0`), so the owner-less reader is `GS_GLOBAL_VARIABLES.GetVariableInt`
+   (`0x83b95ca0`, 2-arg form, returns a value).
 7. **Recon.** Map the 40 engine C functions (and key `QDScript` class methods) to
    RVAs in the version DB so the Lua surface and the binary are cross-referenced;
    strengthen the three non-unique signatures (registrar, accessor, `SendEvent`).

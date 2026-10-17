@@ -4,7 +4,9 @@ Offline helper tools:
 
 - `pe_report.py` — dependency-free PE report (sections, data dirs, imports, TLS,
   Rich header). Read-only; never executes the target.
-- `lua51_lundump.py` — Lua 5.1 bytecode parser (used for `@luna.lua`).
+- `lua51_lundump.py` — Lua 5.1 bytecode parser (used for `@luna.lua` and the
+  scripts extracted from `BigFile`). Exposes a `Lundump`/`Proto` parse API plus a
+  CLI that prints a chunk's prototype tree and string/number constants.
 - `frida_recon_phase2.js` — Frida recon script: observes when `DXGI_Helper.dll`
   loads and reads the live frame-dispatcher scheduler (evidence only).
 - `install_proxy.ps1` — install/uninstall the `DXGI_Helper.dll` proxy into the
@@ -29,11 +31,13 @@ Offline helper tools:
   probe against synthetic objects (the boundary that decides whether a cached
   owner pointer is safe to hand back). Not part of the DLL build:
   `g++ -O1 -o probe_check.exe tools/probe_check.cpp`.
+- `bigfile/` — read-only `QUANTICDREAMTABINDEX` (`BigFile_PC.idx`) reader scoped
+  to **extracting the game's Luna scripts**. `bigfile.py` parses the index and
+  reads/by-type-lists/scans resources; `extract_lua.py` walks the script
+  containers, finds every embedded Lua 5.1 chunk and dumps or writes it. A full
+  asset pipeline is out of scope. See `tools/bigfile/README.md` and
+  `docs/bigfile-scripts.md`.
 
 Planned:
 
-- `bigfile/` — `QUANTICDREAMTABINDEX` (`BigFile_PC.idx`/`.dep`) reader, scoped to
-  **extracting the game's Luna scripts** (to learn the engine's intended API and
-  whether scripts can be overridden). A full asset pipeline is out of scope; see
-  `docs/DetroitSDK-Plan.md` §4 Follow-on.
 - `evidence/` — helpers to import REA/Ghidra evidence into `docs/`.

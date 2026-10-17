@@ -1729,11 +1729,13 @@ Deployed as `DBHook.dll`
 `D24263043339D8CC146A4D23CD46BECBBC442E29DCE961EF74E93595A405D400`
 (`DBH.version = '0.6.3'`).
 
-**Status (2026-10-17): deployed but not yet exercised.** No session has run 0.6.3,
-so the corrected harvest has produced no live output and the read path remains
-unvalidated. The block below is a prediction, not a result.
+**Status (2026-10-17): deployed and exercised live.** The 13:16 session (pid
+5152, 36,000 frames, `faults=0`, no minidump) ran 0.6.3 and the corrected harvest
+produced real output - the block below is what it *did* emit (§25 records the
+observed lines). The read path is now validated against the engine's own return
+values.
 
-### 23.4 What the next session should show (0.6.3, not yet run)
+### 23.4 What the harvest showed (0.6.3, confirmed live - see §25)
 
 ```
 cppret: harvesting (nargs=4 ret=1 slots=1 first-result=0)
@@ -1748,6 +1750,10 @@ in `in-top`, arguments still legible above it) or shows where the result really
 lives. With the harvest working, `DBH` gains a way to check any read of ours
 against what the engine itself saw for the same name in the same frame - the
 prerequisite for `DBH.Settings` over the verified getters.
+
+**Confirmed live on the 2026-10-17 13:16 session - see §25 for the observed
+output.** The rule held: the result is the single `top` slot (`slots=1`) and the
+arguments are still above it.
 
 ---
 
@@ -1765,7 +1771,8 @@ record.
 |---|---|---|
 | `DBHook.prev.log` | 2026-10-17 00:07 | the §21 stale-owner crash |
 | `DBHook.0036.log` | 00:36 | the §22 chapter-load crash |
-| `DBHook.log` | 00:36 **and** 01:03 | rotation copies rather than truncates, so it holds both sessions' lines |
+| `DBHook.0103.log` | 01:03 | the clean 11-minute run (§23) |
+| `DBHook.log` | 00:36, 01:03 **and** 13:16 | the live append log (it is not truncated on load), so it holds every session's lines |
 | `DBHook.crash.log` | 2026-10-16 20:08–20:09 | the §18 fabricated-handle incident (3 launches) |
 | `DBHProxy.log` | all sessions | proxy installed, `IsWindowsSupportHDR` forwarded from `DXGI_Helper_orig.dll` |
 | `mods\` | — | `hello.lua`, `gamestate.lua`, `vars.lua`, `deepapi.lua`; `.dbh_state` = `ok` |
@@ -1791,17 +1798,19 @@ steady ~59 fps with `faults=0`.
    So §13.6's "278 / 77 complete" is one session's snapshot, not a finished
    surface. The plan's Phase 4 "77 methods, complete" was corrected accordingly.
 
-2. **The engine-return harvest has never run.** Across every session on disk,
-   `cppret` appears exactly twice and both are the bail-out:
+2. **The engine-return harvest had never run (as of this 13:03 audit).** Across
+   every session on disk *then*, `cppret` appeared exactly twice and both were the
+   bail-out:
 
    ```
    cppret: first call seen with nargs=3 but no result slot above it (ret=1, top-base=16); nothing to harvest
    ```
 
-   `cppstack` appears **zero** times. §20.4's `cppret[12]: … = TSDone -> true` was
-   an *intended* line, not an observed one; it is now marked as such, and §20.4 /
-   §23.3 / §23.4 state that DBH 0.6.3 is deployed but unverified. There is
-   therefore still **no ground truth** for DBH's own reads.
+   `cppstack` appeared **zero** times. §20.4's `cppret[12]: … = TSDone -> true` was
+   an *intended* line, not an observed one. So at the time of the audit there was
+   **no ground truth** for DBH's own reads. **Superseded by §25:** the 13:16
+   session (after this audit) ran 0.6.3 and produced both `cppstack` and `cppret`;
+   the bail-out above is the pre-0.6.3 behaviour that §23.3 fixed.
 
 3. **The DBH-owned read layer is thin and unstable.** The owner table flaps across
    a single chapter and most sweeps resolve nothing:
@@ -1839,8 +1848,8 @@ steady ~59 fps with `faults=0`.
 | Hook framework + event bus + plugin ABI | **Done, verified live** |
 | Lua bridge infrastructure (namespace, OnFrame, mods, quarantine) | **Done, verified live** |
 | `CppCall` surface mapping | **In progress** — 428 sigs / 76 methods after one chapter, still growing |
-| DBH-owned variable read/write (`DBH.GetVariable` et al.) | **Partial** — few bindings, age out; unvalidated by the engine |
-| Engine-return harvest (ground truth) | **Deployed, unverified** (0.6.3 never run) |
+| DBH-owned variable read/write (`DBH.GetVariable` et al.) | **Partial** — few bindings, age out; read path now validated by the engine (§25) |
+| Engine-return harvest (ground truth) | **Verified live** (0.6.3, 2026-10-17 13:16 - §25) |
 | Phase 5 hardening + distribution | **Not started** |
 
 **Implication:** the novel and hard part (getting Lua running inside the shipped
@@ -1849,4 +1858,127 @@ work is data-gathering — mapping the surface and learning correct arity/owner
 usage — which is why extracting the game's own Luna scripts from `BigFile` (plan
 §7 item 2) is the highest-leverage next step: it states the answers the census is
 reconstructing.
+
+---
+
+## 25. The 0.6.3 harvest, verified live (2026-10-17 13:16)
+
+### 25.1 The session
+
+The build that carries the §23.3 fix (`DBH.version = '0.6.3'`) was exercised for
+the first time in a session from `13:16:58` to `13:27:18` (pid 5152, engine base
+`0x7ff6ce0d0000`):
+
+| Metric | Observed |
+|---|---|
+| frames | 36,000 (~59 fps, `+580–595/10s`) |
+| duration | ~10.5 minutes |
+| `cpp` (`CppCall` invocations) | 1,047,915 |
+| `scriptEvents` | 0 (the `SendEvent` hook is still dead - §19) |
+| guard faults | **0** |
+| minidump written | **none** (the newest `.dmp` on disk is still `00:36:49`) |
+| mods | 4 files, 0 quarantined; `GS: live.Difficulty = 2`, storyboard/actors/characters read |
+
+The 0.6.2 breadcrumb armed as usual (`guard: crash breadcrumb armed …`) and had no
+reason to fire - so this run also produced **no** repeat of the §22 chapter-load
+crash (consistent with §23.1: it is intermittent). The census grew monotonically
+and was still climbing at the last line (`cppcall census: 367 sigs, 78 methods,
+54 var names`), reconfirming §13.6/§24.2: the surface is a running measurement,
+not a saturated one.
+
+### 25.2 The harvest produced output (the §23.4 prediction, confirmed)
+
+The one-shot no longer bails - it harvests:
+
+```
+cppret: harvesting (nargs=3 ret=1 slots=1 first-result=0)
+```
+
+The `cppstack` block (the first eight variable-shaped calls) confirms the rule the
+§23.3 fix encodes - the result is the single `top` slot (`slots=1`) and the
+arguments are still legible *above* it:
+
+```
+cppstack[1]: "HasGlobalVariable" nargs=3 ret=1 slots=1
+cppstack[1]:   in-top   : [0]=false
+cppstack[1]:   at/above : [0]=false [1]="HasGlobalVariable" [2]="iKeyBinding_Cross_Choice"
+```
+
+`cppret[1..13]` then logged real engine return values:
+
+```
+cppret[7]:  svc=0x83b95ca0 "GetVariableInt"  = iControllerType -> 2
+cppret[8]:  svc=0x83b95ca0 "GetVariableInt"  = iDifficultySet -> 2
+cppret[9]:  svc=0x83460760 "GetVariableBool" = TSDone         -> true
+cppret[10]: svc=0x83460760 "GetVariableBool" = TSDone         -> false
+cppret[12]: svc=0x83460760 "GetVariableBool" = TSDone         -> true
+cppret[13]: svc=0x83460760 "GetVariableBool" = SceneActivated -> true
+```
+
+### 25.3 The acceptance test passed
+
+The §20.4 test - compare a `cppret` line with a `DBH.GetVariable` line for the
+same name in the same frame - is met. At `13:17:31.830` both lines carry the same
+millisecond and the same value:
+
+```
+[lua] VAR: TSDone = false  [0x83460760 GetVariableBool]
+cppret[10]: svc=0x83460760 "GetVariableBool" = TSDone -> false
+```
+
+`SceneActivated` agrees the same way at `13:27:12.250` (`VAR: SceneActivated =
+true` / `cppret[13]: … -> true`), and the owner handouts
+(`lua_bridge: owner handout svc=0x83460760 name="TSDone" owner=0xe28406f8`) are on
+the record for both.
+
+The owner gate behaved exactly as §21.7 designed:
+
+```
+13:17:16  owner handout svc=0x83460760 name="TSDone" owner=0xe28406f8
+13:17:16  VAR: TSDone = true   [0x83460760 GetVariableBool]
+13:18:37  cppvar: owner for "TSDone" is 2100 frames old (ttl 1800); read refused
+13:18:37  VAR: TSDone = unresolved (unknown variable (no live observed owner))
+13:27:01  owner handout svc=0x83460760 name="LockFrameRate" owner=0xe28406f8
+13:27:01  VAR: LockFrameRate = true
+13:27:12  owner handout ... name="SceneActivated" owner=0xe28406f8
+13:27:12  VAR: SceneActivated = true
+```
+
+Publishes flapped as before (`0-5 binding(s) of 4-9 recorded, refused 2 old / 0
+dead`), and a stale owner became a log line rather than the §21 crash - which is
+the point of 0.6.1+.
+
+**Caveat.** The harvest does not tag whether a captured call is the engine's *own*
+or a mod/DBH-issued `CppCall`; the agreement above is the engine returning the
+value to our read, so it validates that DBH's read path surfaces the engine's
+return value (the owner was accepted and the result slot was read correctly), not
+an independently-sourced second measurement. Tagging the originator would be a
+small follow-up if independent ground truth is wanted.
+
+### 25.4 One new finding: `GetGlobalVariableInt` returns nothing
+
+`cppstack[7]`/`[8]` captured `GAME_ENGINE_SERVICE.GetGlobalVariableInt` with
+**`nargs=3 ret=0 slots=0`** - the call returns **no** result:
+
+```
+cppstack[7]: "GetGlobalVariableInt" nargs=3 ret=0 slots=0
+cppstack[7]:   in-top   : (none)
+cppstack[7]:   at/above : [0]=lud 0x859006a0 [1]="GetGlobalVariableInt" [2]="iKeyBinding_Cross"
+```
+
+That is the real cause of §19.4's `GES.GetGlobalVariableInt(<name>) -> nil` - it is
+not a timing artefact, the method produces no value on this path. By contrast
+`GS_GLOBAL_VARIABLES.GetVariableInt` (`0x83b95ca0`, the 2-arg `(str)` form) *does*
+return values (`iControllerType -> 2`, `iDifficultySet -> 2` above). So the
+owner-less reader to build `DBH` on is `GS_GLOBAL_VARIABLES.GetVariableInt`, not
+`GAME_ENGINE_SERVICE.GetGlobalVariableInt`.
+
+### 25.5 Status
+
+The engine-return harvest is **verified live** and the DBH-owned read path is
+**validated against the engine**. What remains unvalidated is *independence*
+(§25.3) and the breadth of the read layer (the owner table is still thin and ages
+out). With the harvest closed, the highest-leverage next move remains extracting
+the game's own Luna scripts from `BigFile` (plan §7 item 2), since the shipped
+scripts state the method names, arities, owners and variable names authoritatively.
 

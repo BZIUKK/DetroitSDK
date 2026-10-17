@@ -13,6 +13,13 @@ Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-
 > method-by-receiver census in §4) is **not** complete - the census was still
 > growing at the end of a full chapter. See `docs/phase3-hooks.md` §13.6 and §24.
 
+> **Harvest note (2026-10-17, `docs/phase3-hooks.md` §25).** The 0.6.3 engine-return
+> harvest was verified live and settled one route: `GAME_ENGINE_SERVICE.GetGlobalVariableInt`
+> returns **no** result (`ret=0`), so the owner-less reader is
+> `GS_GLOBAL_VARIABLES.GetVariableInt` (`0x83b95ca0`, the 2-arg `(str)` form), which
+> returns real values. `DBH.GetVariable` reads agree with the engine's own return
+> values for `TSDone` and `SceneActivated`.
+
 ## 1. Native C functions visible to Lua
 
 40 engine functions (the stock Lua 5.1 library excluded).

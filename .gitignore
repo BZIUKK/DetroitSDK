@@ -29,3 +29,7 @@ game/
 *.user
 Thumbs.db
 desktop.ini
+
+# Python tooling
+__pycache__/
+*.pyc
