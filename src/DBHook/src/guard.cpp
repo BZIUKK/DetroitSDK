@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "dbhsdk/aob.h"
 #include "log.h"
@@ -33,8 +34,15 @@ namespace {
 // it left them, and here the ABI is no help: it only promises a callee restores
 // them when it returns, and every frame between the fault and this one never
 // returned - so at the fault they hold whatever the deepest faulting frame was
-// using. rbp is recovered from [rbp] above; the rest are captured by the guard
-// before the body runs (see CaptureCallerRegisters) and put back by the handler.
+// using. rbp is recovered from [rbp] above; the rest - the non-volatile GPRs and,
+// on Windows x64, xmm6-15 - are captured by the guard before the body runs (see
+// CaptureCallerRegisters) and put back by the handler.
+struct XmmPair {
+  std::uintptr_t lo;
+  std::uintptr_t hi;
+};
+static_assert(sizeof(XmmPair) == 16, "XmmPair must be one 128-bit register");
+
 struct TlsFrame {
   std::uintptr_t* rbp;  // frame pointer of the guarded function; null = unarmed
   std::uintptr_t rsp;   // guarded frame's RSP when armed (logged only)
@@ -50,6 +58,16 @@ struct TlsFrame {
   // pointer to the Lua bridge and the game died on a write to [0+8]
   // (docs/phase3-hooks.md 26.7).
   std::uintptr_t nv[7];
+  // The caller's non-volatile SSE registers (xmm6-15), captured for exactly the
+  // same reason as nv[] above. Unlike nv[] this cannot be assumed untouched
+  // between capture and the body: guard.cpp itself is built with
+  // -mgeneral-regs-only, but the guarded body lives in another translation unit
+  // (hooks.cpp) that is not, and the engine call it makes may freely use xmm6-15.
+  // Kept as 10 lane pairs (lo, hi) because each register is 128-bit. Modelling
+  // each register as one 16-byte XmmPair makes the capture asm's output operands
+  // exactly match the 16-byte movups stores, rather than naming only the even
+  // 8-byte lane of each register.
+  alignas(16) XmmPair xmm[10];
 };
 
 #if defined(__GNUC__)
@@ -65,7 +83,6 @@ constexpr std::uint32_t kMaxFrameRecoveries = 8;
 constexpr std::uint32_t kMaxRecoveryLogs = 3;
 
 std::atomic<std::uint64_t> g_faults{0};
-std::atomic<std::uint64_t> g_foreign_recovered{0};
 std::atomic<bool> g_enabled{true};
 std::uintptr_t g_self_begin = 0;
 std::uintptr_t g_self_end = 0;
@@ -236,6 +253,11 @@ void UnwindToGuardCaller(TlsFrame* f, EXCEPTION_POINTERS* ep) {
   c->R13 = static_cast<DWORD64>(f->nv[4]);
   c->R14 = static_cast<DWORD64>(f->nv[5]);
   c->R15 = static_cast<DWORD64>(f->nv[6]);
+  // xmm6-15 are callee-saved on Windows x64 too. CONTEXT stores them
+  // contiguously as Xmm6..Xmm15 (M128A = 16 bytes), matching the lane pairs
+  // captured in f->xmm.
+  static_assert(sizeof(f->xmm) == sizeof(M128A) * 10, "xmm6-15 capture size");
+  std::memcpy(&c->Xmm6, f->xmm, sizeof(f->xmm));
   c->Rbp = static_cast<DWORD64>(f->rbp[0]);
   c->Rip = static_cast<DWORD64>(f->rbp[1]);
   c->Rsp = static_cast<DWORD64>(reinterpret_cast<std::uintptr_t>(f->rbp + 2));
@@ -269,7 +291,6 @@ LONG CALLBACK VehHandler(EXCEPTION_POINTERS* ep) {
         if (f->recoveries >= kMaxFrameRecoveries) break;
         ++f->recoveries;
         g_faults.fetch_add(1, std::memory_order_relaxed);
-        g_foreign_recovered.fetch_add(1, std::memory_order_relaxed);
         if (f->recoveries <= kMaxRecoveryLogs &&
             InterlockedCompareExchange(&g_in_handler, 1, 0) == 0) {
           LogError("guard: foreign fault 0x%08lx at rip=0x%llx recovered to Lua "
@@ -324,14 +345,21 @@ std::uintptr_t CurrentRsp() {
 #endif
 }
 
-// Capture the caller's non-volatile GPRs into the armed frame, before the body
-// runs.
+// Capture the caller's non-volatile registers (GPRs and xmm6-15) into the armed
+// frame, before the body runs.
 //
-// This is sound only because guard.cpp is built with -ffixed-rbx/rsi/rdi/
+// The GPR half is sound only because guard.cpp is built with -ffixed-rbx/rsi/rdi/
 // r12/r13/r14/r15 (see CMakeLists.txt): the guarded function never writes those
 // registers and, needing none of them, does not save them either - so at this
 // point they still hold the values the guarded function's *caller* had when it
 // called in, which is exactly what the caller is entitled to see again.
+//
+// The xmm half is captured explicitly because the body is external (hooks.cpp)
+// and is not built with -mgeneral-regs-only: guard.cpp's own codegen leaves
+// xmm6-15 alone, so the values read here are still the caller's, and the guard
+// puts them back if the body faults (see GuardRun / UnwindToGuardCaller). The
+// 128-bit stores use movups (unaligned) so no assembler-time alignment of the
+// destination is assumed; TlsFrame::xmm is alignas(16) regardless.
 void CaptureCallerRegisters(TlsFrame& f) {
 #if defined(__GNUC__)
   __asm__ __volatile__(
@@ -341,9 +369,22 @@ void CaptureCallerRegisters(TlsFrame& f) {
       "movq %%r12, %3\n\t"
       "movq %%r13, %4\n\t"
       "movq %%r14, %5\n\t"
-      "movq %%r15, %6"
+      "movq %%r15, %6\n\t"
+      "movups %%xmm6, %7\n\t"
+      "movups %%xmm7, %8\n\t"
+      "movups %%xmm8, %9\n\t"
+      "movups %%xmm9, %10\n\t"
+      "movups %%xmm10, %11\n\t"
+      "movups %%xmm11, %12\n\t"
+      "movups %%xmm12, %13\n\t"
+      "movups %%xmm13, %14\n\t"
+      "movups %%xmm14, %15\n\t"
+      "movups %%xmm15, %16"
       : "=m"(f.nv[0]), "=m"(f.nv[1]), "=m"(f.nv[2]), "=m"(f.nv[3]),
-        "=m"(f.nv[4]), "=m"(f.nv[5]), "=m"(f.nv[6]));
+        "=m"(f.nv[4]), "=m"(f.nv[5]), "=m"(f.nv[6]),
+        "=m"(f.xmm[0]), "=m"(f.xmm[1]), "=m"(f.xmm[2]), "=m"(f.xmm[3]),
+        "=m"(f.xmm[4]), "=m"(f.xmm[5]), "=m"(f.xmm[6]), "=m"(f.xmm[7]),
+        "=m"(f.xmm[8]), "=m"(f.xmm[9]));
 #else
   (void)f;
 #endif
@@ -489,10 +530,6 @@ bool GuardRunRecoveringForeign(void (*body)(void*), void* ctx, bool allow_foreig
 }
 
 std::uint64_t GuardFaultCount() { return g_faults.load(std::memory_order_relaxed); }
-
-std::uint64_t GuardRecoveredForeignCount() {
-  return g_foreign_recovered.load(std::memory_order_relaxed);
-}
 
 void GuardNoteCall(std::uintptr_t svc, int nargs, std::uint32_t frame,
                    const char* method) {

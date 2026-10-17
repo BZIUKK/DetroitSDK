@@ -82,6 +82,37 @@ bool IsReadable(const void* addr, std::size_t len) {
   return true;
 }
 
+bool FreshReadable(std::uintptr_t addr, std::size_t len) {
+  if (addr < 0x10000) return false;
+  std::uintptr_t p = addr;
+  const std::uintptr_t end = addr + len;
+  while (p < end) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(p), &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+    const std::uintptr_t region_end =
+        reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (region_end <= p) return false;  // no forward progress
+    p = region_end;
+  }
+  return true;
+}
+
+bool OwnerLooksLiveRaw(std::uintptr_t owner) {
+  if (!FreshReadable(owner, 16)) return false;
+  std::uintptr_t vtbl = 0;
+  std::memcpy(&vtbl, reinterpret_cast<const void*>(owner + 8), sizeof(vtbl));
+  if (vtbl < 0x10000 || (vtbl & 7u) != 0) return false;
+  if (!FreshReadable(vtbl, 16)) return false;
+  std::uintptr_t fn = 0;
+  std::memcpy(&fn, reinterpret_cast<const void*>(vtbl + 8), sizeof(fn));
+  if (!FreshReadable(fn, 8)) return false;
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (VirtualQuery(reinterpret_cast<LPCVOID>(fn), &mbi, sizeof(mbi)) == 0) return false;
+  return mbi.Type == MEM_IMAGE;  // the engine is about to call this
+}
+
 bool SafeReadU32(std::uintptr_t addr, std::uint32_t& out) {
   if (!IsReadable(reinterpret_cast<const void*>(addr), sizeof(out))) return false;
   std::memcpy(&out, reinterpret_cast<const void*>(addr), sizeof(out));

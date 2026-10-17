@@ -104,9 +104,11 @@ int main(int argc, char** argv) {
   std::printf("named field anchors:\n");
   for (const Item& it : items) Check(it.name, *it.a, base, size);
 
-  std::printf("\nrecon named anchors (%zu):\n", tv->named_anchor_count);
-  for (std::size_t i = 0; i < tv->named_anchor_count; ++i) {
-    const dbhsdk::NamedAnchor& na = tv->named_anchors[i];
+  std::size_t named_count = 0;
+  const dbhsdk::NamedAnchor* named = dbhsdk::ReconNamedAnchors(named_count);
+  std::printf("\nrecon named anchors (%zu):\n", named_count);
+  for (std::size_t i = 0; i < named_count; ++i) {
+    const dbhsdk::NamedAnchor& na = named[i];
     Check(na.name, na.anchor, base, size);
   }
 

@@ -38,9 +38,11 @@ bool LuaBridgeInModCode();
 
 // Called by the CppCall detour after the guard recovered a mod-issued engine
 // fault. Arms the fault flag the mod environment's `CppCall` wrapper raises on,
-// then clears the Lua stack and leaves a single nil result so the underlying C
-// function returns cleanly.
-void LuaBridgeRecoveredCppCall(void* L);
+// clears the Lua stack, and leaves a single nil result when it can. Returns the
+// number of results actually pushed (1, or 0 when the nil push failed), which is
+// the count the detour must hand back to Lua - a hard-coded 1 would claim a
+// result that was never placed on the stack.
+int LuaBridgeRecoveredCppCall(void* L);
 
 // True once the `DBH` namespace has been injected.
 bool LuaBridgeReady();

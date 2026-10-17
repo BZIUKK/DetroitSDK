@@ -51,11 +51,14 @@ target_compile_definitions(DBHook PRIVATE
 # caller's non-volatile registers back, so:
 #   * -fno-omit-frame-pointer keeps the frame pointer the unwind walks through
 #     (GuardRun verifies the layout at run time and disarms recovery without it);
-#   * -ffixed-rbx/rsi/rdi/r12-r15 keep the guarded function from writing those
-#     registers, which is what makes the pre-body capture in
-#     CaptureCallerRegisters the caller's values rather than the guard's; and
-#   * -mgeneral-regs-only keeps the guarded function off xmm6-15, which the unwind
-#     does not restore.
+#   * -ffixed-rbx/rsi/rdi/r12-r15 keep guard.cpp's own code from writing those
+#     registers, so the pre-body capture in CaptureCallerRegisters still sees the
+#     guarded function's caller's values rather than the guard's; and
+#   * -mgeneral-regs-only does the same for the SSE half: it keeps guard.cpp off
+#     xmm6-15 so the capture records the caller's values, which the handler then
+#     restores on recovery (the xmm capture/restore is explicit; this flag alone
+#     does not protect the guarded body, which lives in hooks.cpp and is not built
+#     with it).
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set_source_files_properties(src/guard.cpp PROPERTIES COMPILE_OPTIONS
     "-fno-omit-frame-pointer;-ffixed-rbx;-ffixed-rsi;-ffixed-rdi;-ffixed-r12;-ffixed-r13;-ffixed-r14;-ffixed-r15;-mgeneral-regs-only")

@@ -491,7 +491,8 @@ explicitly unresolved rather than guessed.
 | `GetGameDeltaTime` | `0x45DD90` | 16 | `FUN_140490a10` |
 
 `sig (B)` is the length of the exact-prefix signature; the literal bytes live in
-`kNamedAnchors[]` in `src/DBHSDK/src/version_db.cpp`. The 43 methods are the
+`kNamedAnchors[]` in `tools/recon_named_anchors.cpp` (tool-only, so the table is
+not linked into `DBHook.dll`). The 43 methods are the
 *complete* published table, a superset of the 10-method live census in
 `docs/lua-api-surface.md` §4.
 

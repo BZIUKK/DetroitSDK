@@ -6,13 +6,19 @@
 //
 // A first-chance vectored exception handler watches for faults whose faulting
 // RIP falls inside the DBHook module image. When a hook body is running under
-// GuardRun(), such a fault is logged and control is rewound to the recovery
-// point in GuardRun, which then reports failure; the caller is expected to
-// fall back to calling the original function uninstrumented. This is a
-// best-effort safety net (it restores RSP/RIP, not the full unwind state), not
-// a substitute for correct hook code.
+// GuardRun(), such a fault is logged and control is unwound straight to the
+// caller of GuardRun() - the rest of the body and its epilogue are skipped and
+// GuardRun() returns false. The caller is expected to fall back to calling the
+// original function uninstrumented. This is a best-effort safety net (it
+// restores RSP/RIP and the caller's non-volatile registers, not the full unwind
+// state), not a substitute for correct hook code.
 //
-// The guard never interferes with exceptions raised outside DBHook.dll.
+// Faults raised outside DBHook.dll are normally left to the game untouched. The
+// one exception is GuardRunRecoveringForeign() with `allow_foreign`: an opted-in
+// frame also recovers an access violation (never stack growth, never a C++
+// exception the engine raises on purpose) raised inside an engine call the body
+// made, so a mod-issued CppCall that faults becomes a Lua error instead of a
+// crash.
 
 namespace dbh {
 
@@ -41,10 +47,6 @@ bool GuardRun(void (*body)(void*), void* ctx);
 bool GuardRunRecoveringForeign(void (*body)(void*), void* ctx, bool allow_foreign);
 
 std::uint64_t GuardFaultCount();
-
-// Number of faults outside DBHook that an opted-in GuardRunRecoveringForeign()
-// frame recovered. Non-zero means a mod issued an engine call that faulted.
-std::uint64_t GuardRecoveredForeignCount();
 
 // Record the engine call the hook is about to make, so that a fault arriving
 // from *outside* DBHook can be logged with the call that was running. This is

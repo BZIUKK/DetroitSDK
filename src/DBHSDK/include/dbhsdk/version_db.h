@@ -86,15 +86,16 @@ struct TargetVersion {
   Anchor lua_pcall;         // int lua_pcall(L, nargs, nresults, errfunc)
 
   // --- Phase 4 recon: named anchors for the live Lua surface --------------
-  // 40 engine C functions (docs/lua-api-surface.md §1) and 43
-  // GAME_ENGINE_SERVICE methods (§4), recovered from FUN_140544860,
-  // FUN_140702d50 and FUN_140490a10. Each signature is the shortest exact
-  // byte prefix at its RVA that occurs exactly once in the image. Nothing in
-  // DBHook consumes these yet; they are the binary<->Lua cross-reference
-  // required by plan §7.7 and are surfaced by tools/verify_anchors.
-  const NamedAnchor* named_anchors;
-  std::size_t named_anchor_count;
+  // The 83 named anchors (40 engine Lua C functions + 43
+  // GAME_ENGINE_SERVICE CppCall targets) are *not* fields of this struct:
+  // nothing in DBHook reads them, so they are compiled into tools/verify_anchors
+  // alone (tools/recon_named_anchors.cpp) rather than shipping their ~10 KB of
+  // signature rodata inside DBHook.dll. Reach them through ReconNamedAnchors().
 };
+
+// The Phase-4 recon named-anchor table. Defined in tools/recon_named_anchors.cpp,
+// which is linked only into verify_anchors; DBHook never references it.
+const NamedAnchor* ReconNamedAnchors(std::size_t& count);
 
 // Returns the entry whose sha256_hex matches (case-insensitive), or nullptr.
 const TargetVersion* FindTargetVersion(const char* sha256_hex);
@@ -105,8 +106,10 @@ const TargetVersion* KnownTargetVersion();
 // Resolve `a` to a runtime address.
 //   1. if a.rva != 0: candidate = module_base + a.rva; when a.aob is set the
 //      signature must match at candidate - aob_offset for the RVA to be used;
-//   2. otherwise (or on verify failure) scan the module image for a.aob and
-//      return the first match + aob_offset.
+//   2. otherwise (or on verify failure), scan the module image for a.aob and
+//      return the sole match + aob_offset; if the signature is not unique the
+//      result is ambiguous and 0 is returned (hooking the wrong site is worse
+//      than not hooking at all).
 // Returns 0 when nothing resolves. `used_signature` (optional) is set to true
 // when the returned address came from a signature scan rather than the RVA.
 std::uintptr_t ResolveAnchor(std::uintptr_t module_base, std::size_t module_size,

@@ -59,21 +59,27 @@ void LogLine(const char* level, const char* fmt, ...) {
 }
 
 void EnsureRealHelperLoaded() {
-  if (InterlockedCompareExchange(&g_real_loaded, 1, 0) != 0) return;
+  // Serialise the whole check-and-load under g_lock. The gate is tested *inside*
+  // the lock, so a second concurrent caller blocks until the first has published
+  // g_real_hdr and then sees the real function instead of a transient fallback;
+  // publishing before the lock is released also orders the write before any
+  // later reader.
   EnterCriticalSection(&g_lock);
-  const std::wstring real = g_dir + L"\\DXGI_Helper_orig.dll";
-  HMODULE h = LoadLibraryExW(real.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-  if (h == nullptr) {
-    LogLine("ERROR", "could not load %ls (err=%lu); HDR check degraded",
-            real.c_str(), GetLastError());
-  } else {
-    auto fn = reinterpret_cast<HdrFn>(GetProcAddress(h, "IsWindowsSupportHDR"));
-    if (fn == nullptr) {
-      LogLine("ERROR", "%ls has no IsWindowsSupportHDR export", real.c_str());
+  if (InterlockedCompareExchange(&g_real_loaded, 1, 0) == 0) {
+    const std::wstring real = g_dir + L"\\DXGI_Helper_orig.dll";
+    HMODULE h = LoadLibraryExW(real.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (h == nullptr) {
+      LogLine("ERROR", "could not load %ls (err=%lu); HDR check degraded",
+              real.c_str(), GetLastError());
     } else {
-      g_real_hdr = fn;
-      LogLine("INFO", "forwarding IsWindowsSupportHDR -> %ls @ %p", real.c_str(),
-              reinterpret_cast<void*>(fn));
+      auto fn = reinterpret_cast<HdrFn>(GetProcAddress(h, "IsWindowsSupportHDR"));
+      if (fn == nullptr) {
+        LogLine("ERROR", "%ls has no IsWindowsSupportHDR export", real.c_str());
+      } else {
+        g_real_hdr = fn;
+        LogLine("INFO", "forwarding IsWindowsSupportHDR -> %ls @ %p", real.c_str(),
+                reinterpret_cast<void*>(fn));
+      }
     }
   }
   LeaveCriticalSection(&g_lock);

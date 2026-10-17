@@ -6,8 +6,8 @@
 
 // Native plugin host: loads every `plugins\*.dll` sitting next to DBHook.dll
 // and calls its exported DBH_PluginInit with the host API (see plugin_api.h).
-// Plugins are loaded in directory order and shut down in load order; nothing
-// else about them is assumed.
+// Plugins are loaded in directory order and shut down in reverse load order;
+// nothing else about them is assumed.
 
 namespace dbh {
 

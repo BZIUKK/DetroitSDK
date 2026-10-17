@@ -80,7 +80,7 @@ typedef struct DBH_Api {
  * lifetime of the process. */
 typedef int (*DBH_PluginInitFn)(const DBH_Api* api);
 
-/* Optional: called during host shutdown, in load order. */
+/* Optional: called during host shutdown, in reverse load order. */
 typedef void (*DBH_PluginShutdownFn)(void);
 
 #ifdef __cplusplus

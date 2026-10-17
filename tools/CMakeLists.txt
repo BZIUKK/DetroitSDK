@@ -2,6 +2,7 @@
 
 add_executable(verify_anchors
   verify_anchors.cpp
+  recon_named_anchors.cpp
 )
 
 if(TARGET DBHSDK)

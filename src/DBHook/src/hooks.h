@@ -74,9 +74,22 @@ std::uint64_t HookVarOwnerTtlFrames();
 std::uint64_t HookVarOwnerStaleCount();  // lookups refused: binding too old
 std::uint64_t HookVarOwnerDeadCount();   // lookups refused: owner not live
 std::uint32_t HookVarOwnerLiveCount();   // bindings currently usable
-bool HookVarOwnerAt(std::uint32_t index, std::uintptr_t* service, const char** name,
-                    std::uintptr_t* owner, const char** method, std::uint32_t* hits);
-bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner,
-                        const char** method);
+
+// One recorded binding, copied out under the owner lock. The strings live in
+// hooks.cpp and can be rewritten by RecordVarOwner from the CppCall path, so the
+// caller must never read the live table after the lock is dropped: this view is
+// a snapshot taken while the lock is held.
+struct HookVarOwnerView {
+  std::uintptr_t service;
+  std::uintptr_t owner;
+  std::uint32_t hits;
+  char name[80];
+  char method[48];
+};
+bool HookVarOwnerAt(std::uint32_t index, HookVarOwnerView* out);
+// Resolve the single owner binding for (service, name). The out-parameter is the
+// owner pointer only; the recording must not hand back a pointer into the live
+// table, which RecordVarOwner can rewrite after the owner lock is dropped.
+bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner);
 
 }  // namespace dbh

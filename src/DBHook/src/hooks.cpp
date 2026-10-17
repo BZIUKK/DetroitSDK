@@ -244,46 +244,9 @@ std::uint64_t g_var_owner_stale = 0;  // lookups refused: binding too old
 std::uint64_t g_var_owner_dead = 0;   // lookups refused: owner not a live object
 std::uint32_t g_var_owner_version = 0;  // bumped on every change; the bridge uses it
 
-// Uncached "mapped and readable *right now*". process_util's IsReadable keeps a
-// positive region cache, and a cached 'readable' can outlive the object it was
-// taken for, so the owner check does its own VirtualQuery.
-bool FreshReadable(std::uintptr_t addr, std::size_t len) {
-  if (addr < 0x10000) return false;
-  std::uintptr_t p = addr;
-  const std::uintptr_t end = addr + len;
-  while (p < end) {
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (VirtualQuery(reinterpret_cast<LPCVOID>(p), &mbi, sizeof(mbi)) == 0) return false;
-    if (mbi.State != MEM_COMMIT) return false;
-    if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
-    const std::uintptr_t region_end =
-        reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-    if (region_end <= p) return false;  // no forward progress
-    p = region_end;
-  }
-  return true;
-}
-
-// Mirrors the two steps the engine performs on an object argument: read the
-// pointer at +8, then call the code pointer at +8 of that. If both steps hold
-// up, the engine can make its call; a freed or reused block fails them. The
-// call target must be module code - that is the one thing the engine's
-// `call *0x8(%rax)` cannot survive without - while the intermediate table is
-// only required to be mapped. Rejecting a live-but-unusual owner costs us a
-// read, accepting a freed one costs the session, so the check errs strict.
-bool OwnerLooksLiveRaw(std::uintptr_t owner) {
-  if (!FreshReadable(owner, 16)) return false;
-  std::uintptr_t vtbl = 0;
-  std::memcpy(&vtbl, reinterpret_cast<const void*>(owner + 8), sizeof(vtbl));
-  if (vtbl < 0x10000 || (vtbl & 7u) != 0) return false;
-  if (!FreshReadable(vtbl, 16)) return false;
-  std::uintptr_t fn = 0;
-  std::memcpy(&fn, reinterpret_cast<const void*>(vtbl + 8), sizeof(fn));
-  if (!FreshReadable(fn, 8)) return false;
-  MEMORY_BASIC_INFORMATION mbi{};
-  if (VirtualQuery(reinterpret_cast<LPCVOID>(fn), &mbi, sizeof(mbi)) == 0) return false;
-  return mbi.Type == MEM_IMAGE;  // the engine is about to call this
-}
+// The owner-liveness criterion (`FreshReadable` + `OwnerLooksLiveRaw`) lives in
+// process_util so the offline probe_check test and this check share one source of
+// truth for the S21 accept/reject boundary.
 
 struct OwnerProbe {
   std::uintptr_t owner;
@@ -305,11 +268,21 @@ bool OwnerLooksLive(std::uintptr_t owner) {
   return p.live;
 }
 
+// The two-step usability rule - recent enough, then structurally alive - in one
+// place. The boolean accessor and HookVarOwnerLookup share it; the latter needs
+// stale vs dead separated for its refusal counters, hence the enum. `now` is
+// passed in so a table walk reads the frame count once.
+enum class OwnerState { Usable, Stale, Dead };
+
+OwnerState ClassifyOwner(const VarOwner& e, std::uint64_t now) {
+  if (e.owner == 0) return OwnerState::Dead;
+  if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) return OwnerState::Stale;
+  if (!OwnerLooksLive(e.owner)) return OwnerState::Dead;
+  return OwnerState::Usable;
+}
+
 bool OwnerUsable(const VarOwner& e) {
-  if (e.owner == 0) return false;
-  const std::uint64_t now = HookFrameCount();
-  if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) return false;
-  return OwnerLooksLive(e.owner);
+  return ClassifyOwner(e, HookFrameCount()) == OwnerState::Usable;
 }
 
 void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t owner,
@@ -322,8 +295,9 @@ void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t own
         e.owner = owner;
         ++g_var_owner_version;  // a rebind is worth republishing
       }
-      if (method != nullptr) {
+      if (method != nullptr && std::strcmp(e.method, method) != 0) {
         std::snprintf(e.method, sizeof(e.method), "%s", method);
+        ++g_var_owner_version;  // a method change is worth republishing too
       }
       ++e.hits;
       e.last_frame = HookFrameCount();
@@ -1059,8 +1033,7 @@ extern "C" int DetourCppCall(void* L) {
   if (ok) {
     ret = body.ret;
   } else {
-    LuaBridgeRecoveredCppCall(L);
-    ret = 1;
+    ret = LuaBridgeRecoveredCppCall(L);
   }
   // Sample the *engine's own* variable reads after the call has produced them.
   // A recovered call left no genuine result, so it is not sampled.
@@ -1200,17 +1173,32 @@ void ReportMainThreadStall(int seconds) {
           static_cast<unsigned long long>(g_main_action_count.load(std::memory_order_relaxed)));
 }
 
-std::uint32_t HookVarOwnerCount() { return static_cast<std::uint32_t>(g_var_owner_count); }
+std::uint32_t HookVarOwnerCount() {
+  std::lock_guard<std::mutex> lock(CppSigMutex());
+  return static_cast<std::uint32_t>(g_var_owner_count);
+}
 
-std::uint32_t HookVarOwnerVersion() { return g_var_owner_version; }
+std::uint32_t HookVarOwnerVersion() {
+  std::lock_guard<std::mutex> lock(CppSigMutex());
+  return g_var_owner_version;
+}
 
-std::uint64_t HookVarOwnerOverflow() { return g_var_owner_overflow; }
+std::uint64_t HookVarOwnerOverflow() {
+  std::lock_guard<std::mutex> lock(CppSigMutex());
+  return g_var_owner_overflow;
+}
 
 std::uint64_t HookVarOwnerTtlFrames() { return kOwnerTtlFrames; }
 
-std::uint64_t HookVarOwnerStaleCount() { return g_var_owner_stale; }
+std::uint64_t HookVarOwnerStaleCount() {
+  std::lock_guard<std::mutex> lock(CppSigMutex());
+  return g_var_owner_stale;
+}
 
-std::uint64_t HookVarOwnerDeadCount() { return g_var_owner_dead; }
+std::uint64_t HookVarOwnerDeadCount() {
+  std::lock_guard<std::mutex> lock(CppSigMutex());
+  return g_var_owner_dead;
+}
 
 std::uint32_t HookVarOwnerLiveCount() {
   std::lock_guard<std::mutex> lock(CppSigMutex());
@@ -1222,76 +1210,89 @@ std::uint32_t HookVarOwnerLiveCount() {
 }
 
 // Enumerate the recorded (service, variable) -> owner bindings. The strings are
-// copies inside hooks.cpp and are never freed, so the pointers stay valid for
-// the caller as long as DBHook is loaded. Only bindings that are still usable
-// (recent and alive) are returned, so a published table never carries a pointer
-// the engine could fault on.
-bool HookVarOwnerAt(std::uint32_t index, std::uintptr_t* service, const char** name,
-                    std::uintptr_t* owner, const char** method, std::uint32_t* hits) {
+// copied into `out` while the owner lock is held, so the caller never dereferences
+// live table storage that RecordVarOwner could rewrite underneath it. Only
+// bindings that are still usable (recent and alive) are returned, so a published
+// table never carries a pointer the engine could fault on.
+bool HookVarOwnerAt(std::uint32_t index, HookVarOwnerView* out) {
+  if (out == nullptr) return false;
   std::lock_guard<std::mutex> lock(CppSigMutex());
   if (index >= static_cast<std::uint32_t>(g_var_owner_count)) return false;
   const VarOwner& e = g_var_owners[index];
-  if (e.owner == 0 || !OwnerUsable(e)) return false;
-  if (service != nullptr) *service = e.service;
-  if (name != nullptr) *name = e.name;
-  if (owner != nullptr) *owner = e.owner;
-  if (method != nullptr) *method = e.method;
-  if (hits != nullptr) *hits = e.hits;
+  if (!OwnerUsable(e)) return false;
+  out->service = e.service;
+  out->owner = e.owner;
+  out->hits = e.hits;
+  std::memcpy(out->name, e.name, sizeof(out->name));
+  std::memcpy(out->method, e.method, sizeof(out->method));
   return true;
 }
 
 // Resolve the owner the engine itself used for one (service, variable) pair.
 // Returns false when the binding is stale or the object no longer looks live,
 // which is the whole point: the caller must not hand the engine a dead pointer.
-// The one-line refusal report is emitted after the lock is dropped.
-bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner,
-                        const char** method) {
+// Only the owner pointer is copied out; nothing may be dereferenced after the
+// lock is dropped, so the one-line refusal report snapshots the fields it needs
+// while the lock is still held.
+bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner) {
   if (name == nullptr) return false;
-  const VarOwner* refused = nullptr;
+  bool refused = false;
   bool refused_stale = false;
   std::uint64_t refused_age = 0;
+  std::uintptr_t refused_owner = 0;
+  std::uintptr_t refused_service = 0;
+  char refused_name[80] = {0};
   {
     std::lock_guard<std::mutex> lock(CppSigMutex());
     for (int i = 0; i < g_var_owner_count; ++i) {
       VarOwner& e = g_var_owners[i];
       if (e.service != service || std::strcmp(e.name, name) != 0) continue;
-      if (e.owner == 0) return false;
 
       const std::uint64_t now = HookFrameCount();
-      if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) {
-        ++g_var_owner_stale;
-        if (!e.refused_logged) {
-          e.refused_logged = true;
-          refused = &e;
-          refused_stale = true;
-          refused_age = now - e.last_frame;
-        }
-      } else if (!OwnerLooksLive(e.owner)) {
-        ++g_var_owner_dead;
-        if (!e.refused_logged) {
-          e.refused_logged = true;
-          refused = &e;
-        }
-      } else {
-        if (owner != nullptr) *owner = e.owner;
-        if (method != nullptr) *method = e.method;
-        return true;
+      // ClassifyOwner is the one predicate both accessors share (T16); owner == 0
+      // maps to Dead there, so there is no separate early-out here.
+      switch (ClassifyOwner(e, now)) {
+        case OwnerState::Stale:
+          ++g_var_owner_stale;
+          if (!e.refused_logged) {
+            e.refused_logged = true;
+            refused = true;
+            refused_stale = true;
+            refused_age = now - e.last_frame;
+            refused_owner = e.owner;
+            refused_service = e.service;
+            std::memcpy(refused_name, e.name, sizeof(refused_name));
+          }
+          break;
+        case OwnerState::Dead:
+          ++g_var_owner_dead;
+          if (!e.refused_logged) {
+            e.refused_logged = true;
+            refused = true;
+            refused_owner = e.owner;
+            refused_service = e.service;
+            std::memcpy(refused_name, e.name, sizeof(refused_name));
+          }
+          break;
+        case OwnerState::Usable:
+          if (owner != nullptr) *owner = e.owner;
+          return true;
       }
       break;  // the first match decides
     }
   }
-  if (refused != nullptr) {
+  if (refused) {
     if (refused_stale) {
       LogInfo("cppvar: owner for \"%s\" is %llu frames old (ttl %llu); read refused "
               "(svc=0x%llx)",
-              refused->name, static_cast<unsigned long long>(refused_age),
+              refused_name, static_cast<unsigned long long>(refused_age),
               static_cast<unsigned long long>(kOwnerTtlFrames),
-              static_cast<unsigned long long>(refused->service));
+              static_cast<unsigned long long>(refused_service));
     } else {
       LogInfo("cppvar: owner 0x%llx for \"%s\" is no longer a live object; read refused "
               "(svc=0x%llx)",
-              static_cast<unsigned long long>(refused->owner), refused->name,
-              static_cast<unsigned long long>(refused->service));
+              static_cast<unsigned long long>(refused_owner), refused_name,
+              static_cast<unsigned long long>(refused_service));
     }
   }
   return false;

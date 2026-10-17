@@ -97,6 +97,6 @@ powershell -ExecutionPolicy Bypass -File tools\install_proxy.ps1 install
 ```
 
 `DBHook.log` (next to the DLL) gets a versioned banner, resolved anchors, a
-`DBHook: online. N hook(s), M plugin(s)` line, and the sample plugin's per-frame
+`DBHook: online. N hook(s), M plugin(s), CFG=…` line, and the sample plugin's per-frame
 summary. See `docs/phase3-hooks.md` for the hook set and evidence; injection
 details are in `docs/phase2-injection.md`.

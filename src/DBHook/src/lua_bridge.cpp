@@ -57,6 +57,11 @@ int LoadChunk(void* L, const char* src, std::size_t len, const char* name) {
 HMODULE g_self = nullptr;
 bool g_bound = false;
 bool g_bootstrapped = false;
+// True only once Bootstrap() has actually injected the namespace. g_bootstrapped
+// is set before Bootstrap() so a failed bootstrap is not retried every call, so
+// it reports "attempted", not "injected": callers that care about the namespace
+// (DBHook_LuaBridgeReady) must use this instead.
+bool g_namespace_ok = false;
 std::uint64_t g_last_tick_frame = 0;
 int g_in_tick = 0;
 
@@ -67,6 +72,15 @@ DWORD g_lua_thread = 0;
 // CppCall path keeps ticking (fallback cadence).
 int g_frame_tick_active = 0;
 int g_thread_warned = 0;
+
+// Tripwire for the single-thread CppCall assumption. The guard's breadcrumb
+// (LastCall) uses a single-writer odd/even seqlock, and PublishMainAction uses
+// one writer slot, so both rely on CppCall running on one thread. The census
+// proves several lua_States call CppCall in a session but the frame dispatch and
+// captured Lua thread have matched in every observed session, so the invariant
+// is unenforced. Record the first thread seen; warn once if a second appears.
+DWORD g_cpp_thread = 0;
+int g_cpp_thread_warned = 0;
 
 // --- Mod execution context --------------------------------------------------
 //
@@ -242,11 +256,10 @@ int LuaDbhOwnerFor(void* L) {
   const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 2, nullptr) : nullptr;
   const std::uintptr_t svc = ParseHex(svc_s);
   std::uintptr_t owner = 0;
-  const char* method = nullptr;
   // HookVarOwnerLookup refuses a binding the engine has not used recently or
   // whose object no longer looks alive, so a mod can never be handed a pointer
   // the engine would fault on (S21).
-  if (svc == 0 || name == nullptr || !HookVarOwnerLookup(svc, name, &owner, &method) ||
+  if (svc == 0 || name == nullptr || !HookVarOwnerLookup(svc, name, &owner) ||
       owner == 0) {
     return LuaPushNil(L) ? 1 : 0;
   }
@@ -387,9 +400,13 @@ const char* const kBootSrc =
     "  return false, tostring(e)\n"
     "end\n"
     // The owner-less global store (GS_GLOBAL_VARIABLES) takes just the name, and
-    // only has a value once the game has added it.
+    // only has a value once the game has added it. Its service handle is resolved
+    // from the engine's own class registry (QDScript) at call time - never a
+    // hardcoded absolute address, which would silently return nil for every
+    // global if the image ever relocated.
     "function DBH.GlobalVariable(name)\n"
-    "  local svc = DBH.Handle('0x83b95ca0')\n"
+    "  local cls = QDScript and QDScript.GS_GLOBAL_VARIABLES\n"
+    "  local svc = cls and cls['']\n"
     "  if not svc then return nil end\n"
     "  local ok, v = pcall(CppCall, svc, 'GetVariableInt', name)\n"
     "  if ok and v ~= nil then return v end\n"
@@ -486,24 +503,20 @@ bool PublishOwnerTable(void* L) {
   std::uint32_t emitted = 0;
   char buf[64];
   for (std::uint32_t i = 0; i < count; ++i) {
-    std::uintptr_t svc = 0;
-    std::uintptr_t owner = 0;
-    const char* name = nullptr;
-    const char* method = nullptr;
-    std::uint32_t hits = 0;
-    if (!HookVarOwnerAt(i, &svc, &name, &owner, &method, &hits)) continue;
-    if (svc == 0 || name == nullptr || name[0] == '\0') continue;
+    HookVarOwnerView v{};
+    if (!HookVarOwnerAt(i, &v)) continue;
+    if (v.service == 0 || v.name[0] == '\0') continue;
     std::snprintf(buf, sizeof(buf), "['0x%llx']={['",
-                  static_cast<unsigned long long>(svc));
+                  static_cast<unsigned long long>(v.service));
     src += buf;
-    AppendLuaSingleQuoted(src, name);
+    AppendLuaSingleQuoted(src, v.name);
     src += "']={owner='0x";
-    std::snprintf(buf, sizeof(buf), "%llx", static_cast<unsigned long long>(owner));
+    std::snprintf(buf, sizeof(buf), "%llx", static_cast<unsigned long long>(v.owner));
     src += buf;
     src += "',method='";
-    AppendLuaSingleQuoted(src, (method != nullptr) ? method : "");
+    AppendLuaSingleQuoted(src, v.method);
     src += "',hits=";
-    std::snprintf(buf, sizeof(buf), "%u", hits);
+    std::snprintf(buf, sizeof(buf), "%u", v.hits);
     src += buf;
     src += "}},\n";
     ++emitted;
@@ -877,9 +890,23 @@ void LuaBridgeInit(const Runtime& rt, HMODULE self) {
 void LuaBridgeOnCppCall(void* L) {
   if (L == nullptr || !g_bound) return;
 
+  // Tripwire: see g_cpp_thread. Store the first thread; warn once on a second.
+  // No behaviour change - if this never fires the invariant holds; if it does,
+  // GuardNoteCall's writer and PublishMainAction need per-thread hardening.
+  const DWORD cpp_tid = GetCurrentThreadId();
+  if (g_cpp_thread == 0) {
+    g_cpp_thread = cpp_tid;
+  } else if (g_cpp_thread != cpp_tid && g_cpp_thread_warned == 0) {
+    g_cpp_thread_warned = 1;
+    LogWarn("lua_bridge: CppCall seen on a second thread %lu (first %lu); the guard "
+            "breadcrumb seqlock assumes a single writer",
+            static_cast<unsigned long>(cpp_tid), static_cast<unsigned long>(g_cpp_thread));
+  }
+
   if (!g_bootstrapped) {
     g_bootstrapped = true;  // set first so a failure does not retry every call
     if (Bootstrap(L)) {
+      g_namespace_ok = true;
       g_main_state = L;
       g_lua_thread = GetCurrentThreadId();
       LogInfo("lua_bridge: DBH namespace injected (lua_State=0x%llx, thread=%lu)",
@@ -952,13 +979,13 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
 
 bool LuaBridgeInModCode() { return g_mod_depth > 0; }
 
-void LuaBridgeRecoveredCppCall(void* L) {
+int LuaBridgeRecoveredCppCall(void* L) {
   LuaBridgeNoteCppFault();
-  if (L == nullptr) return;
+  if (L == nullptr) return 0;
   LuaSetTop(L, 0);
-  LuaPushNil(L);
+  return LuaPushNil(L) ? 1 : 0;
 }
 
-bool LuaBridgeReady() { return g_bootstrapped; }
+bool LuaBridgeReady() { return g_namespace_ok; }
 
 }  // namespace dbh

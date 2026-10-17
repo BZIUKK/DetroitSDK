@@ -181,11 +181,13 @@ std::vector<std::uintptr_t> ScanModule(std::uintptr_t module_base, std::size_t m
       std::size_t stop = next > end ? static_cast<std::size_t>(end - region_base) : region_size;
       if (stop > start) {
         const std::size_t n = stop - start;
-        buffer.resize(n);
         if (n > (1u << 20)) {
           // Large region: read in overlapping chunks so matches near a chunk
-          // boundary are still found.
+          // boundary are still found. Size the buffer to one chunk, not to the
+          // whole region (the target's .text is ~58 MB; sizing to `n` allocated
+          // all of it for a walk that only ever uses 1 MiB at a time).
           const std::size_t chunk = (1u << 20);
+          buffer.resize(chunk);
           const std::size_t overlap = p.size() > 1 ? p.size() - 1 : 0;
           std::size_t off = 0;
           while (off < n && hits.size() < max_matches) {
@@ -200,6 +202,7 @@ std::vector<std::uintptr_t> ScanModule(std::uintptr_t module_base, std::size_t m
             off += (take > overlap) ? take - overlap : take;
           }
         } else {
+          buffer.resize(n);
           std::memcpy(buffer.data(), reinterpret_cast<const void*>(region_base + start), n);
           auto sub = ScanRange(buffer.data(), n, region_base + start, p,
                                max_matches - hits.size());

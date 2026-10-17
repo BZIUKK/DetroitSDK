@@ -141,29 +141,49 @@ std::uint32_t PeExportRva(const std::wstring& path, const char* name) {
                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (f == INVALID_HANDLE_VALUE) return 0;
   LARGE_INTEGER size{};
-  GetFileSizeEx(f, &size);
+  if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 ||
+      size.QuadPart > 0x40000000LL /* 1 GiB cap: only PE headers/section table are parsed */) {
+    CloseHandle(f);
+    return 0;
+  }
+  // Reject a nonsensical/negative size before the vector is built (a huge value
+  // would throw length_error/bad_alloc uncaught). The cap also keeps the file
+  // under 4 GiB, so the DWORD length ReadFile takes cannot truncate.
   std::vector<char> buf(static_cast<std::size_t>(size.QuadPart));
   DWORD read = 0;
-  ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &read, nullptr);
+  const BOOL ok = ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &read, nullptr);
   CloseHandle(f);
-  if (read < 0x40) return 0;
+  if (!ok || read < 0x40) return 0;
+  // Parse only the bytes actually read, never the zero-filled tail of `buf`.
+  buf.resize(read);
 
-  auto u16 = [&](std::size_t o) {
-    return *reinterpret_cast<const std::uint16_t*>(buf.data() + o);
+  // Every header read below is bounds-checked against the file buffer: this is a
+  // dev-only tool, but a malformed or truncated DLL must not read out of range.
+  auto in_bounds = [&](std::size_t o, std::size_t n) {
+    return o <= buf.size() && n <= buf.size() - o;
   };
-  auto u32 = [&](std::size_t o) {
-    return *reinterpret_cast<const std::uint32_t*>(buf.data() + o);
+  auto u16 = [&](std::size_t o) -> std::uint16_t {
+    std::uint16_t v = 0;
+    if (in_bounds(o, sizeof(v))) std::memcpy(&v, buf.data() + o, sizeof(v));
+    return v;
+  };
+  auto u32 = [&](std::size_t o) -> std::uint32_t {
+    std::uint32_t v = 0;
+    if (in_bounds(o, sizeof(v))) std::memcpy(&v, buf.data() + o, sizeof(v));
+    return v;
   };
   const std::size_t e = u32(0x3C);
-  if (e + 24 > buf.size() || std::memcmp(buf.data() + e, "PE\0\0", 4) != 0) return 0;
+  if (!in_bounds(e, 24) || std::memcmp(buf.data() + e, "PE\0\0", 4) != 0) return 0;
   const std::size_t opt = e + 24;
   const bool pe32p = u16(opt) == 0x20B;
   const std::size_t dd = opt + (pe32p ? 0x70 : 0x60);
+  if (!in_bounds(dd, 4)) return 0;
   const std::uint32_t exp_rva = u32(dd);
   if (exp_rva == 0) return 0;
   const std::size_t nsec = u16(e + 6);
   const std::size_t optsize = u16(e + 20);
   const std::size_t sec = opt + optsize;
+  if (!in_bounds(sec, 0) || nsec > (buf.size() - sec) / 40) return 0;
 
   auto r2o = [&](std::uint32_t rva) -> std::size_t {
     for (std::size_t i = 0; i < nsec; ++i) {
@@ -178,17 +198,21 @@ std::uint32_t PeExportRva(const std::wstring& path, const char* name) {
   };
 
   const std::size_t eo = r2o(exp_rva);
-  if (eo == static_cast<std::size_t>(-1)) return 0;
+  if (eo == static_cast<std::size_t>(-1) || !in_bounds(eo, 40)) return 0;
   const std::uint32_t nnam = u32(eo + 24);
   const std::size_t anam = r2o(u32(eo + 32));
   const std::size_t aord = r2o(u32(eo + 36));
   const std::size_t afun = r2o(u32(eo + 28));
-  if (anam == static_cast<std::size_t>(-1)) return 0;
+  if (anam == static_cast<std::size_t>(-1) || aord == static_cast<std::size_t>(-1) ||
+      afun == static_cast<std::size_t>(-1)) {
+    return 0;
+  }
   for (std::uint32_t i = 0; i < nnam; ++i) {
     const std::size_t no = r2o(u32(anam + 4 * i));
-    if (no == static_cast<std::size_t>(-1)) continue;
+    if (no == static_cast<std::size_t>(-1) || no >= buf.size()) continue;
     if (std::strcmp(buf.data() + no, name) == 0) {
       const std::uint16_t ord = u16(aord + 2 * i);
+      if (!in_bounds(afun + 4 * static_cast<std::size_t>(ord), 4)) return 0;
       return u32(afun + 4 * ord);
     }
   }

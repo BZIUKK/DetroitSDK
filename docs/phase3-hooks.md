@@ -2077,14 +2077,15 @@ CppCall reached a bad engine object took the process with it. Now:
    RSP/RIP to that frame and returns `EXCEPTION_CONTINUE_EXECUTION`. Otherwise
    the old behaviour stands: `ReportForeignFault` + propagate.
 5. On recovery `DetourCppCall` calls `LuaBridgeRecoveredCppCall(L)`: it arms
-   `g_cpp_fault`, clears the Lua stack and leaves a single `nil` result.
+   `g_cpp_fault`, clears the Lua stack and pushes a single `nil` result (returning
+   the count actually pushed - 1, or 0 if the push failed).
 6. The mod environment's `CppCall` wrapper sees the flag and raises a real Lua
    error, which the enclosing `pcall` catches.
 
 The engine's own script traffic is *not* recovered: `g_mod_depth == 0` there, so
-a fault in the engine's own Lua still propagates exactly as before. The new
-counter `GuardRecoveredForeignCount()` (and `g_mod_cpp_faults`, logged at most
-16 times) makes a mod-issued fault visible without needing the dump.
+a fault in the engine's own Lua still propagates exactly as before. The
+`g_mod_cpp_faults` counter (logged at most 16 times) makes a mod-issued fault
+visible without needing the dump.
 
 ### 26.4 D1: explicit one-time lock init
 
@@ -2255,5 +2256,60 @@ unusable. `SafeReadPtr` succeeding only means the field was *readable*, not that
 the pointer it returned is one - which is exactly how a bogus `L` became
 `*(top + 8) = 0` with `top == 0`. A bad handle now degrades to a no-op instead of
 killing the process.
+
+### 26.9 The recovery still handed back engine xmm6-15 (DBH 0.7.3)
+
+§26.8 closed by claiming `-mgeneral-regs-only` "keeps the guarded function off
+`xmm6-15`, which the unwind does not restore". The first half is true only of
+`guard.cpp` itself. The guarded body runs in `hooks.cpp`, a different translation
+unit that is *not* built with that flag, so the engine call `DetourCppCall` makes
+is free to use `xmm6-15`. They are callee-saved on Windows x64 for exactly the
+reason `rbx`/`rsi`/... are, so a frame the unwind skips - none of which returned -
+leaves the caller looking at the engine's xmm values: the same hole §26.8 fixed
+for the GPRs, left open for the SSE half.
+
+The fix is the same shape:
+
+- `TlsFrame` gains `alignas(16) XmmPair xmm[10]` (16-byte lane pairs, one per
+  register), so the capture asm's output operands match the 16-byte `movups`
+  stores rather than naming only the even lane of each register.
+- `CaptureCallerRegisters()` snapshots `xmm6-15` with ten `movups` right after the
+  seven GPR `movq`s, and `UnwindToGuardCaller()` copies all ten into
+  `ContextRecord` with one `memcpy` to `&c->Xmm6` (the `CONTEXT` stores `Xmm6..15`
+  contiguously as `M128A`, 16 bytes each).
+- `movups` (unaligned) so no assembler-time alignment of the destination is
+  assumed, and `guard.cpp` still carries `-mgeneral-regs-only` so its own code
+  leaves xmm6-15 alone between entry and capture - the values read are the
+  caller's. The flag no longer carries the load §26.8 implied for the *body*.
+
+Verified by disassembly: the capture issues the seven `movq`s then ten `movups`,
+and the handler's `memcpy` writes `Xmm6` through `Xmm15` before unlinking
+`t_frame`.
+
+**Also in 0.7.3.** The rest of the audit, none of which changes the Lua surface:
+
+- `DBH.GlobalVariable` resolves its service handle from the engine's own class
+  registry (`QDScript.GS_GLOBAL_VARIABLES`) at call time instead of the hardcoded
+  absolute `0x83b95ca0`, which would silently return `nil` for every global if the
+  image ever relocated.
+- Owner bindings are handed to the bridge as a `HookVarOwnerView` copied under the
+  owner lock (the strings were previously borrowed pointers into live table
+  storage that `RecordVarOwner` may rewrite), the count/version/refusal accessors
+  take that lock, and the S21 liveness predicate (`FreshReadable` /
+  `OwnerLooksLiveRaw`) moved into `process_util` so `hooks.cpp` and the offline
+  `probe_check` test share one accept/reject boundary.
+- `LuaBridgeReady` reports the namespace as *injected* (`g_namespace_ok`) rather
+  than merely attempted, `LuaBridgeRecoveredCppCall` returns the number of `nil`
+  results it actually pushed, and a tripwire warns once if `CppCall` ever appears
+  on a second thread (the guard breadcrumb seqlock and main-action slot assume a
+  single writer).
+- Offline hardening with no live effect: `PeExportRva` bounds-checks every header
+  read and caps the file at 1 GiB, `EnsureRealHelperLoaded` tests its gate inside
+  the lock, and `ScanModule` sizes its buffer to the chunk instead of the ~58 MB
+  `.text` region.
+
+The Phase-4 recon named anchors (~83 rows, ~10 KB of signature rodata) moved out
+of `DBHook.dll` into `tools/recon_named_anchors.cpp`, linked only into
+`verify_anchors`; nothing in DBHook read them.
 
 
