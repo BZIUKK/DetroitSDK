@@ -71,6 +71,7 @@ resolve, 93/93 signature-bearing anchors `sig-unique`, 0 failures** (the four
 | 2 | Luna `SendEvent` `FUN_140549c30` | `0x549C30` | function entry | `kEventScriptEvent` |
 | 3 | `GCP_SCRIPT_EVENT` registrar `FUN_14045e8a0` | `0x45E8A0` | function entry | `kEventScriptSystemReady` |
 | 4 | Luna `CppCall` `0x140549e90` | `0x549E90` | function entry | counted only (`HookCppCallCount`) |
+| 5 | `lua_load` chunk loader | `0x6B4750` | function entry | script-load trace — logs each named shipped script (`docs/qdlua-tool.md` S11) |
 
 Facts that shaped the design:
 
@@ -86,7 +87,12 @@ Facts that shaped the design:
   limitations).
 
 Hook bits (used by `DBHook_SetHookMask` / `--hookmask`):
-`1` dispatcher, `2` task, `4` send, `8` registrar, `16` guard, `32` cpp-call.
+`1` dispatcher, `2` task, `4` send, `8` registrar, `16` guard, `32` cpp-call,
+`64` script-load trace. Bit `64` is **on by default** and part of `kHookAll`: the
+script-load trace is the primary way a mod author discovers the name of a shipped
+script to edit, so it ships enabled and can be turned off with
+`DBH_TRACE_SCRIPTS=0` (or `--hookmask` without bit 64)
+(`src/DBHook/src/hooks.cpp` `InstallHooks` -> `TraceScriptsEnabled`).
 
 ---
 
@@ -249,6 +255,10 @@ the `DBH_NO_MODS` env var (all mods); `mods\<name>.lua.off` (one mod);
 `DBHook_SdkVersion`, `DBHook_RequestShutdown`, `DBHook_SetHookMask(mask)`,
 `DBHook_HookMask`.
 
+The shutdown log line reports `luaLoads=` (`HookLuaLoadCount()`), the number of
+chunks the script-load trace saw (see `docs/qdlua-tool.md` S11); it is `0` only
+when the trace is turned off with `DBH_TRACE_SCRIPTS=0`.
+
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
@@ -292,3 +302,7 @@ type DBHook.log                 # look for "DBHook: online." and "plugin: sample
   (with a warning); only the MinGW-w64 path is verified.
 - **The frame counter read is cached** by the dispatcher detour; the per-task
   detour consumes that cached value rather than re-reading the scheduler.
+- **The script-load trace assumes the `getS` reader.** It reads the loader's
+  `data` argument as `LoadS{const char* s; size_t size}` (true for the engine and
+  for DBHook's own bridge), guarded so a bad pointer is trapped; a future loader
+  that passes a different reader would need the trace to detect it.

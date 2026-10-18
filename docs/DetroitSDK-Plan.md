@@ -12,7 +12,8 @@ Doc map: `docs/status.md` (current state), `docs/hooks.md` (hook framework),
 `docs/phase0-baseline.md` (tooling/version-key baseline), `docs/script-model.md`
 (scripting/frame model), `docs/phase2-injection.md` (injection + bootstrap),
 `docs/lua-api-surface.md` (observed Lua surface), `docs/bigfile-scripts.md`
-(shipped-script extraction), `docs/code-audit.md` (repository audit), and
+(shipped-script extraction), `docs/qdlua-tool.md` (script toolchain plan),
+`docs/code-audit.md` (repository audit), and
 `docs/archive/phase3-journal.md` (the chronological engineering journal).
 
 ---
@@ -25,6 +26,8 @@ Doc map: `docs/status.md` (current state), `docs/hooks.md` (hook framework),
 | Scripting runtime exposed to mods | **Reuse the game's embedded Lua 5.1** |
 | Platform scope | **Steam build only** (app 1222140); version-key everything to this exe |
 | Distribution / ethics | Single-player, offline, free/open tooling; no anti-cheat bypass, no multiplayer |
+| License | **MIT** |
+| Script modding | **QDLuaTool** author toolchain; add a script before replacing one (substitution at the engine load path, not archive rewrite) |
 
 ---
 
@@ -93,10 +96,12 @@ DetroitBecomeHuman.exe
 ```
 
 Three eventual products, but **built hook-first**:
-1. **DBHook** — injection + event API + Lua bridge (this project's spine).
+1. **DBHook** — injection + event API + Lua bridge (this project's spine); runs
+   runtime Lua mods (`mods/*.lua`) through its LuaHost.
 2. **DBHSDK** — growing native C++ interface layer that DBHook depends on.
-3. **DBMod (script access)** — a `BigFile` reader scoped to extracting (and
-   possibly overriding) the game's Lua scripts.
+3. **QDLuaTool** — the author-side toolchain: extract the game's Luna scripts,
+   decompile them to named `.lua`, recompile, and inject. Plan:
+   `docs/qdlua-tool.md`.
 
 ---
 
@@ -116,9 +121,13 @@ Phase-by-phase state, evidence, and open work: **`docs/status.md`**.
 ### Scope boundaries
 
 - **Script access via `BigFile` is in scope** — extract the game's Luna scripts
-  (the authoritative statement of the `CppCall` surface) and study whether a
-  script can be overridden at runtime by hooking the engine's load path. See
-  `docs/bigfile-scripts.md`.
+  (the authoritative statement of the `CppCall` surface), decompile them to named
+  source, and determine whether a script can be **added or overridden** at runtime
+  by hooking the engine's load path. Delivery tool: **QDLuaTool**, sequenced
+  **add-first** (register a new script before substituting a shipped chunk). The
+  decompiler is **our own** (MIT-clean, correct for the engine's 4-byte
+  `lua_Number`), not a GPL tool. See `docs/bigfile-scripts.md` and
+  `docs/qdlua-tool.md`.
 - **A full asset pipeline is out of scope.** Loose-file asset override / a full
   `.idx`/`.dep` reader-writer / catalog building is a large effort prior art
   already covers (QD.BIG.Tool unpacking, the `.idx`-rewrite randomizer). Revisit
@@ -147,3 +156,8 @@ Phase-by-phase state, evidence, and open work: **`docs/status.md`**.
 - Clean-room from **shipped artifacts** + public docs. Do **not** read leaked sources
   (e.g. `qdengine`).
 - Keep tooling free/open; credit prior art (`QD.BIG.Tool`, the randomizer, deadray catalog).
+- **MIT-licensed** repository. Keep third-party notices (`third_party/minhook` is
+  BSD-2); do not bundle GPL/copyleft tooling.
+- **Never commit game-derived data** — the game's scripts and assets are Quantic
+  Dream's copyrighted content; extracted/decompiled output stays under gitignored
+  paths (`game/`, `out/`).

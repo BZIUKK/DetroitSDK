@@ -13,6 +13,11 @@
 //   * GCP_SCRIPT_EVENT reg.   -> kEventScriptSystemReady (once)
 //   * Luna CppCall            -> HookCppCallCount() (per Lua->C++ service call;
 //                                counted only for now, no typed event yet)
+//   * lua_load chunk entry    -> script-load trace: the primary way a mod author
+//                                finds the name of a shipped script to edit. On
+//                                by default; logs each named chunk and its
+//                                embedded source name (DBH_TRACE_SCRIPTS=0 to
+//                                turn off). See docs/qdlua-tool.md S11.
 //
 // All detours publish through the event bus and fall back to calling the
 // original uninstrumented if their own body faults (see guard.h).
@@ -30,8 +35,12 @@ enum HookBit : unsigned {
   kHookRegistrar = 1u << 3,
   kHookGuard = 1u << 4,
   kHookCppCall = 1u << 5,
+  // Script-load trace. On by default (DBH_TRACE_SCRIPTS=0 disables): it logs the
+  // shipped-script loads, which is how a mod author finds a script to edit. A
+  // normal run with it off is unchanged.
+  kHookLuaLoad = 1u << 6,
   kHookAll = kHookFrameDispatcher | kHookFrameTask | kHookSendEvent | kHookRegistrar | kHookGuard |
-             kHookCppCall,
+             kHookCppCall | kHookLuaLoad,
 };
 
 // Enable exactly the detours (and crash guard) named by `mask` and disable the
@@ -44,6 +53,8 @@ std::uint64_t HookFrameCount();
 std::uint64_t HookTaskCount();
 std::uint64_t HookScriptEventCount();
 std::uint64_t HookCppCallCount();
+// Chunk loads seen by the lua_load trace (0 when DBH_TRACE_SCRIPTS=0).
+std::uint64_t HookLuaLoadCount();
 
 // Log the `top_n` most frequent distinct `CppCall` argument signatures seen so
 // far (plus the distinct total). Called periodically from the frame watch.

@@ -316,6 +316,13 @@ resource id for a named script, and confirm it is read fresh from `BigFile`
 a scoped hook; if cached, the cache is the substitution point. Either way it is a
 code hook, not an archive rewrite.
 
+The author-side round trip built on this decision — extract -> decompile -> named
+`.lua` -> recompile -> inject, sequenced **add-first** — is planned in
+`docs/qdlua-tool.md` (milestones M1-M6). Today's tooling stops at chunks; the
+decompiler that turns a chunk back into readable source is **ours** (MIT-clean,
+correct for the engine's 4-byte `lua_Number`), a follow-on of
+`tools/lua51_lundump.py`.
+
 ## Caveats
 
 - Read-only; uses the repo's `game/` copy, not the live Steam install.

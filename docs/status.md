@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.7.4`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.7.5`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -12,6 +12,8 @@ the code wins — and `tools/check_docs.py` will flag it.
   `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`.
 - **Toolchain:** MinGW-w64 UCRT (gcc/g++ 16.1.0) verified; the MSVC path is
   retained but unverified.
+- **License:** MIT (the target for the public release; the root `LICENSE` file is
+  not yet added — see open work).
 
 ---
 
@@ -44,6 +46,11 @@ the code wins — and `tools/check_docs.py` will flag it.
   their `xmm6-15`. Details in the journal S26.7-S26.9.
 - **0.7.4** — persistent mod quarantine (stamped on name+mtime+size), deferred
   shutdown, and a truthful hook mask.
+- **0.7.5** — the `lua_load` **script-load trace is on by default**: every named
+  shipped script the engine loads is logged (`scriptload[i] frame=.. bytes=..
+  chunk "{tag}Name"`), the primary discovery surface for mod authors
+  (`docs/qdlua-tool.md` S11). `DBH_TRACE_SCRIPTS=0` opts out;
+  `DBH_TRACE_SCRIPT_FILTER=<substring>` watches one script.
 
 ## Open work
 
@@ -54,10 +61,23 @@ the code wins — and `tools/check_docs.py` will flag it.
    a live-state helper are **planned, not implemented**.
 3. **Plugin-module fault guard** — extend `InSelf` to registered plugin image
    ranges so a plugin that faults in its own code is recovered (audit D4).
-4. **Script override question** — one live experiment: hook the engine's script
-   load path and confirm it reads a script fresh from `BigFile`.
+4. **Script override question** — **answered** by the M2 load-path experiment:
+   shipped `BigFile` scripts load **fresh through `lua_load`** at load time (a
+   boot burst; `docs/qdlua-tool.md` S11), so substitution at the load path is
+   viable. Next is the **M5** replace-a-chunk spike.
 5. **Phase 5 remainder** — a mod manager, a release pipeline, and a live smoke
    test of the 0.7.4 quarantine / deferred shutdown.
+6. **Script-level modding (`docs/qdlua-tool.md`)** — **QDLuaTool**, the author-side
+   toolchain: extract -> decompile -> named `.lua` -> recompile -> inject, sequenced
+   **add-first** (add a new script before replacing a shipped one). **M1 done**
+   (`docs/qdlua-tool.md` S10): the PC video-options UI is the BigFile script
+   `{996ef6cbd0b1d38d}GM fGestionOptions`, which drives engine getters/setters via
+   `CppCall` (`SetFrameRateLimit`, `SetVSync`, `SetHDR`, ...); the values persist in
+   `game/GraphicOptions.JSON`. **M2 done** — a live run confirmed the shipped
+   scripts load fresh through `lua_load` (`docs/qdlua-tool.md` S11.1); next is
+   the add-first spike (**M4**) and then the replace spike (**M5**).
+7. **MIT release tasks** — add the root `LICENSE`, keep third-party notices
+   (MinHook is BSD-2), and confirm no game-derived data is tracked.
 
 See `docs/DetroitSDK-Plan.md` for decisions, the target fingerprint, risks, and
 the legal/ethical scope; `docs/archive/phase3-journal.md` for the full history.
@@ -83,6 +103,7 @@ MSVC build skips the two thunk hooks).
 | `docs/script-model.md` | recovered scripting/frame model + name->RVA signature tables |
 | `docs/lua-api-surface.md` | observed Lua-visible `CppCall`/engine API surface |
 | `docs/bigfile-scripts.md` | `BigFile` format + shipped-script extraction |
+| `docs/qdlua-tool.md` | QDLuaTool plan: extract / decompile / recompile / inject |
 | `docs/phase0-baseline.md` | toolchain + version key baseline |
 | `docs/phase2-injection.md` | injection paths + bootstrap |
 | `docs/code-audit.md` | the repository audit (archived record) |

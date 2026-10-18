@@ -36,15 +36,22 @@ namespace {
 using DispatcherFn = void* (*)(void*);
 using SendEventFn = int (*)(void*);
 using CppCallFn = int (*)(void*);
+using LuaLoadFn = int (*)(void* L, void* reader, void* data, const char* chunkname);
 
 void* g_dispatcher_trampoline = nullptr;
 void* g_send_event_trampoline = nullptr;
 void* g_cpp_call_trampoline = nullptr;
+void* g_lua_load_trampoline = nullptr;
 
 std::atomic<std::uint64_t> g_frame_count{0};
 std::atomic<std::uint64_t> g_task_count{0};
 std::atomic<std::uint64_t> g_script_event_count{0};
 std::atomic<std::uint64_t> g_cpp_call_count{0};
+// lua_load script-load trace (M2). g_lua_load_count counts every intercepted
+// load; g_lua_load_logged caps the per-load log lines so a script storm cannot
+// flood the log.
+std::atomic<std::uint64_t> g_lua_load_count{0};
+std::atomic<std::uint64_t> g_lua_load_logged{0};
 
 // Last engine frame seen by the dispatcher detour. The per-task detour reads
 // this instead of touching the scheduler, so the task path does no memory
@@ -923,6 +930,125 @@ void RunCppCall(void* ctx) {
   c->ret = c->fn(c->L);
 }
 
+// --- lua_load script-load trace ---------------------------------------------
+// Answers whether the shipped BigFile scripts reach the VM through the Lua
+// loader at load time (fresh) or are handed to the VM from a cache/registry.
+// This is ON by default: the log it writes is the primary way a mod author finds
+// the name of a shipped script to edit, so it ships enabled. Set
+// DBH_TRACE_SCRIPTS=0 to turn it off. The design and how to read the output are
+// in docs/qdlua-tool.md S11.
+constexpr std::uint64_t kLuaLoadLogCap = 8192;
+
+// The engine also feeds lua_load short, dynamically-built expressions
+// (`SCRIPT_EXPRESSION_0x...`, hundreds per boot) that never come from BigFile,
+// so by default the trace logs only named (binary) chunks and skips those, and
+// the shipped-script loads are not drowned out. Setting DBH_TRACE_SCRIPT_FILTER
+// to a substring logs only names containing it (case-insensitive), uncapped --
+// the way to watch one script, e.g. DBH_TRACE_SCRIPT_FILTER=fGestionOptions.
+//
+// The engine calls lua_load the luaL_loadbuffer way: reader = getS, data =
+// LoadS{ const char* s; size_t size } (see dbhsdk/version_db.cpp and the
+// DbhChunkReader/LoadS pair in lua_bridge.cpp). The reader has not consumed the
+// buffer on entry, so reading it here is valid; a bad pointer is trapped by the
+// guard around the trace.
+struct LoadSView {
+  const char* s;
+  std::size_t size;
+};
+
+// The trace is on unless DBH_TRACE_SCRIPTS is explicitly falsy (0/false/no), so
+// the shipped default is enabled and only a regression needs an env opt-out.
+bool TraceScriptsEnabled() {
+  char v[8];
+  const DWORD n = GetEnvironmentVariableA("DBH_TRACE_SCRIPTS", v, sizeof(v));
+  if (n == 0 || n >= sizeof(v)) return true;  // unset (or malformed): on
+  const char c = v[0];
+  return !(c == '0' || c == 'f' || c == 'F' || c == 'n' || c == 'N');
+}
+
+// Optional name filter for the trace (read once; empty means no filter).
+const char* TraceFilter() {
+  static char buf[128];
+  static bool init = false;
+  if (!init) {
+    init = true;
+    const DWORD n = GetEnvironmentVariableA("DBH_TRACE_SCRIPT_FILTER", buf, sizeof(buf));
+    if (n == 0 || n >= sizeof(buf)) buf[0] = '\0';
+  }
+  return buf;
+}
+
+char AsciiLower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+bool ContainsCI(const char* hay, const char* needle) {
+  if (needle[0] == '\0') return true;
+  for (; *hay != '\0'; ++hay) {
+    const char* h = hay;
+    const char* n = needle;
+    while (*h != '\0' && *n != '\0' && AsciiLower(*h) == AsciiLower(*n)) {
+      ++h;
+      ++n;
+    }
+    if (*n == '\0') return true;
+  }
+  return false;
+}
+
+void TraceLuaLoad(void* data, const char* chunkname) {
+  const LoadSView* ls = static_cast<const LoadSView*>(data);
+  const char* src = ls != nullptr ? ls->s : nullptr;
+  const std::size_t len = ls != nullptr ? ls->size : 0;
+
+  char name[160];
+  name[0] = '\0';
+  bool binary = false;
+  if (src != nullptr && len >= 16 && static_cast<unsigned char>(src[0]) == 0x1b && src[1] == 'L' &&
+      src[2] == 'u' && src[3] == 'a') {
+    // Standard Lua 5.1 binary chunk: 12-byte header, then a size_t-prefixed
+    // source string (sizeof(size_t) == 4 for this VM). The stored length
+    // includes the trailing NUL.
+    binary = true;
+    std::uint32_t slen = 0;
+    std::memcpy(&slen, src + 12, sizeof(slen));
+    if (slen > 0 && static_cast<std::size_t>(12) + 4 + slen <= len) {
+      const std::size_t copy = slen < sizeof(name) - 1 ? slen : sizeof(name) - 1;
+      std::memcpy(name, src + 16, copy);
+      name[copy] = '\0';
+    }
+  } else if (chunkname != nullptr) {
+    std::snprintf(name, sizeof(name), "%s", chunkname);
+  }
+
+  const char* filter = TraceFilter();
+  if (filter[0] != '\0') {
+    if (!ContainsCI(name, filter)) return;  // watch one script, uncapped
+  } else {
+    if (!binary) return;  // skip the dynamic SCRIPT_EXPRESSION_* noise
+    const std::uint64_t idx = g_lua_load_logged.fetch_add(1, std::memory_order_relaxed);
+    if (idx > kLuaLoadLogCap) return;
+    if (idx == kLuaLoadLogCap) {
+      LogInfo("scriptload: log cap (%llu) reached; further named loads counted, not logged.",
+              static_cast<unsigned long long>(kLuaLoadLogCap));
+      return;
+    }
+  }
+
+  LogInfo("scriptload[%llu] frame=%u bytes=%zu %s \"%s\"",
+          static_cast<unsigned long long>(g_lua_load_count.load(std::memory_order_relaxed)),
+          g_cached_frame.load(std::memory_order_relaxed), len, binary ? "chunk" : "text", name);
+}
+
+// The guard takes a plain `void(*)(void*)`: this carries the trace arguments.
+struct TraceBody {
+  void* data;
+  const char* chunkname;
+};
+
+void RunTrace(void* ctx) {
+  TraceBody* b = static_cast<TraceBody*>(ctx);
+  TraceLuaLoad(b->data, b->chunkname);
+}
+
 }  // namespace
 
 extern "C" {
@@ -1034,6 +1160,17 @@ extern "C" int DetourCppCall(void* L) {
   return ret;
 }
 
+// lua_load entry. On by default (see TraceScriptsEnabled). Counts every load and
+// traces it, then runs the original loader. The trace runs under the guard so a
+// fault while reading engine memory is trapped rather than crashing.
+extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chunkname) {
+  g_lua_load_count.fetch_add(1, std::memory_order_relaxed);
+  TraceBody tb{data, chunkname};
+  GuardRun(&RunTrace, &tb);
+  auto fn = reinterpret_cast<LuaLoadFn>(g_lua_load_trampoline);
+  return fn(L, reader, data, chunkname);
+}
+
 extern "C" void dbh_task_advance(std::uint32_t task, void* scheduler) {
   // Runs on the hot path (144x per frame): use the dispatcher's cached frame
   // counter rather than re-reading (and re-validating) the scheduler.
@@ -1085,6 +1222,25 @@ bool InstallHooks(const Runtime& rt) {
     }
   } else {
     LogWarn("hooks: no cpp-call anchor; cpp-call counter disabled.");
+  }
+
+  // Script-load trace: on by default (it is how a mod author finds a script to
+  // edit). lua_load is the engine's chunk loader; tracing it shows which shipped
+  // BigFile scripts reach the VM at load time (see docs/qdlua-tool.md S11). A
+  // function-entry detour, so it also works on MSVC.
+  if (TraceScriptsEnabled()) {
+    if (rt.lua_load != 0) {
+      if (!HookInstall("lua_load_trace", kHookLuaLoad, reinterpret_cast<void*>(rt.lua_load),
+                       reinterpret_cast<void*>(&DetourLuaLoad), &g_lua_load_trampoline)) {
+        LogWarn("hooks: lua_load trace detour failed: %s", LastHookError());
+      } else {
+        LogInfo("hooks: lua_load script-load trace enabled.");
+      }
+    } else {
+      LogWarn("hooks: lua_load trace requested but the anchor is unresolved.");
+    }
+  } else {
+    LogInfo("hooks: script-load trace disabled (DBH_TRACE_SCRIPTS=0).");
   }
 
 #if defined(__GNUC__)
@@ -1149,6 +1305,7 @@ std::uint64_t HookScriptEventCount() {
   return g_script_event_count.load(std::memory_order_relaxed);
 }
 std::uint64_t HookCppCallCount() { return g_cpp_call_count.load(std::memory_order_relaxed); }
+std::uint64_t HookLuaLoadCount() { return g_lua_load_count.load(std::memory_order_relaxed); }
 
 void ReportMainThreadStall(int seconds) {
   const std::uint32_t slot = g_main_action_slot.load(std::memory_order_acquire);
@@ -1359,7 +1516,7 @@ void SetHookMask(unsigned mask) {
   // Enable/disable each bit; a requested bit with no installed hook (unresolved
   // anchor, or the MSVC thunk hooks) has nothing to switch, so warn and move on.
   const unsigned bits[] = {kHookFrameDispatcher, kHookFrameTask, kHookSendEvent,
-                           kHookRegistrar, kHookCppCall};
+                           kHookRegistrar, kHookCppCall, kHookLuaLoad};
   for (const unsigned bit : bits) {
     const bool want = (mask & bit) != 0;
     if (!HookSetEnabled(bit, want) && want) {
@@ -1370,11 +1527,11 @@ void SetHookMask(unsigned mask) {
   // GuardSetEnabled left in place, and the hook bits come from the engine.
   const unsigned applied = HookMask();
   LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
-          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u)",
+          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u)",
           mask, applied, (applied & kHookGuard) ? 1u : 0u,
           (applied & kHookFrameDispatcher) ? 1u : 0u, (applied & kHookFrameTask) ? 1u : 0u,
           (applied & kHookSendEvent) ? 1u : 0u, (applied & kHookRegistrar) ? 1u : 0u,
-          (applied & kHookCppCall) ? 1u : 0u);
+          (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u);
 }
 
 unsigned HookMask() {

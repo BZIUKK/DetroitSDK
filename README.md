@@ -9,7 +9,7 @@ Three eventual products, built **hook-first**:
 |---|---|
 | `DBHook.dll` | Injection + signature scanner + hook engine + event bus + Lua bridge. The spine. |
 | `DBHSDK` | Native C++ interface layer to recovered engine classes. Grows underneath DBHook. |
-| `DBMod` | Script access via BigFile (extract / possibly override the game's Luna scripts). **Scripts only** — a full asset pipeline is out of scope (prior art covers it). **Extraction spike done** (see `docs/bigfile-scripts.md`). |
+| `QDLuaTool` | Author-side script toolchain: extract the game's Luna scripts from `BigFile`, decompile to named `.lua`, recompile, inject. **Scripts only** — a full asset pipeline is out of scope (prior art covers it). **Extraction + name index done** (see `docs/bigfile-scripts.md`); the tool itself is planned (see `docs/qdlua-tool.md`). |
 
 See `docs/status.md` for the current build and phase state, `docs/hooks.md` for
 the hook framework, `docs/DetroitSDK-Plan.md` for the plan (decisions, target
@@ -17,13 +17,16 @@ fingerprint, risks), `docs/phase0-baseline.md` for the tooling baseline,
 `docs/script-model.md` for the scripting/frame model, `docs/phase2-injection.md`
 for injection + bootstrap, `docs/lua-api-surface.md` for the observed Lua-visible
 `CppCall`/engine API surface, `docs/bigfile-scripts.md` for the shipped-script
-extraction, and `docs/code-audit.md` for the full-repository cleanup/dead-code
+extraction, `docs/qdlua-tool.md` for the script toolchain plan, and
+`docs/code-audit.md` for the full-repository cleanup/dead-code
 audit.
 
-**Status (2026-10-18):** build **DBH 0.7.4**. Phases 0-3 are complete and verified
+**Status (2026-10-18):** build **DBH 0.7.5**. Phases 0-3 are complete and verified
 live; the Lua bridge *infrastructure* (injection, the `DBH` namespace, the
 per-frame callback, the `mods/*.lua` loader and the boot-crash quarantine) runs in
-the shipped Steam build. Phase 4's goal — a mapped, validated call/API surface — is
+the shipped Steam build, and the `lua_load` script-load trace logs the name of
+every shipped script the engine loads (the mod-author discovery surface; see
+`docs/qdlua-tool.md` S11). Phase 4's goal — a mapped, validated call/API surface — is
 **in progress**: the `CppCall` census is not yet saturated and DBH's own read layer
 is thin, though the engine-return harvest was verified live in 0.6.3. The game's own
 Luna scripts are now extractable from `BigFile` via `tools/bigfile/` (18,258 Lua
@@ -36,6 +39,10 @@ chunks). Current state, open work, and limitations are tracked in `docs/status.m
 - Clean-room from **shipped artifacts** + public documentation. Do not read
   leaked proprietary sources.
 - Third-party tools and prior art are credited, never vendored without license.
+- **License: MIT** (the root `LICENSE` file is to be added). Third-party notices
+  are kept — MinHook is BSD-2 (`third_party/minhook/LICENSE.txt`).
+- **Game-derived data is never committed.** Extracted/decompiled scripts and any
+  game assets stay under gitignored paths (`game/`, `out/`).
 
 ## Layout
 

@@ -41,11 +41,12 @@ void ShutdownLocked() {
   if (g_shutdown_done) return;
   g_shutdown_done = true;
   StopFrameWatch();
-  LogInfo("DBHook: shutting down (frames=%llu tasks=%llu scriptEvents=%llu cppCalls=%llu faults=%llu).",
+  LogInfo("DBHook: shutting down (frames=%llu tasks=%llu scriptEvents=%llu cppCalls=%llu luaLoads=%llu faults=%llu).",
           static_cast<unsigned long long>(HookFrameCount()),
           static_cast<unsigned long long>(HookTaskCount()),
           static_cast<unsigned long long>(HookScriptEventCount()),
           static_cast<unsigned long long>(HookCppCallCount()),
+          static_cast<unsigned long long>(HookLuaLoadCount()),
           static_cast<unsigned long long>(GuardFaultCount()));
   PluginHostShutdown();
   RemoveHooks();
