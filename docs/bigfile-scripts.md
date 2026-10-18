@@ -106,11 +106,26 @@ proto line 0-0  params=0 vararg=2 ... @{3363d61a91327a55}Amanda Garden Gameplay
       str 'Luna'  '_create_template_instance'  '92896edc-...'
 ```
 
-This is the canonical shape: each script registers a **template**
-(`QDR.QDScript.Luna._create_template(<uuid>, <tag>, <name>, ...)`) and exposes
-`OnRegistered`/`OnInit`/`OnUnregistered`, with `Luna._create_template_instance` /
-`_get_template_instance` / `_delete_template_instance` helpers, and a
-`GC_SCRIPT_CONTEXT` controller.
+This is the canonical shape. Disassembly (`tools/lua51_disasm.py`) pins
+it down exactly:
+
+```lua
+QDR.Luna._create_template(uuid, tag, name,
+  { GC_SCRIPT_CONTEXT = {          -- argument 4: the nodes map
+      OnRegistered   = function(...) ... end,
+      OnInit         = function(...) ... end,
+      OnUnregistered = function(...) ... end,
+  } },
+  {} )                             -- argument 5: the functions map (usually empty)
+```
+
+`QDR.Luna` is the real receiver: the `QDScript` constant in the pool is a **dead
+global load** (`GETGLOBAL` into a register that is never read), so the earlier
+`QDR.QDScript.Luna` reading was wrong — `QDR` has no `QDScript` field at runtime.
+The three handlers live in the nodes table, not on the instance: Luna dispatches
+`self.nodes[nodeName][handlerName](node, self)`. `_create_template_instance`,
+`_get_template_instance` and `_delete_template_instance` are the helpers the
+handlers wrap, and a second chunk of the same entry clears `QDR[uuid]` on unload.
 
 **A script that drives the C++ bridge** (`{a9da91ffb022c600}GM_fCheatCodeSound`)
 shows real `CppCall` sites and their arguments:

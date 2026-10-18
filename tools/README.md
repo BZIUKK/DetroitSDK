@@ -7,6 +7,10 @@ Offline helper tools:
 - `lua51_lundump.py` — Lua 5.1 bytecode parser (used for `@luna.lua` and the
   scripts extracted from `BigFile`). Exposes a `Lundump`/`Proto` parse API plus a
   CLI that prints a chunk's prototype tree and string/number constants.
+- `lua51_disasm.py` — Lua 5.1 bytecode **disassembler** (clean-room, built on the
+  parser above). Prints `pc OPCODE args` with resolved constants, upvalue names and
+  `GETGLOBAL`/`LOADK`/`GETTABLE` comments; `--filter`/`--path`/`--depth` select a
+  subtree, so one runtime function (e.g. `--path 0.17`) can be read on its own.
 - `frida_recon_phase2.js` — Frida recon script: observes when `DXGI_Helper.dll`
   loads and reads the live frame-dispatcher scheduler (evidence only).
 - `install_proxy.ps1` — install/uninstall the `DXGI_Helper.dll` proxy into the

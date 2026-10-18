@@ -95,9 +95,11 @@ not decoded; the index is id-addressed and version-keyed).
 Sequence the work **add-first**:
 
 1. **Add a new script** — register one via the engine's own idiom
-   (`QDR.QDScript.Luna._create_template(...)`, the shape every shipped script uses;
-   `docs/bigfile-scripts.md` S4). This proves the script registry is reachable and
-   that our chunks load at all, with a low blast radius.
+   (`QDR.Luna._create_template(uuid, tag, name, nodes, functions)` with
+   `nodes = { GC_SCRIPT_CONTEXT = { OnRegistered=..., OnInit=..., OnUnregistered=... } }`,
+   the shape every shipped script uses; `docs/bigfile-scripts.md` S4, proven in
+   S12). This proves the script registry is reachable and that our chunks load at
+   all, with a low blast radius.
 2. **Replace a chunk** — substitute bytecode at the load path. This depends on the
    load-path experiment below (fresh-from-`BigFile` vs cached).
 
@@ -146,7 +148,7 @@ A GUI, if built, wraps this CLI; the CLI is the contract. Planned entry point:
 | M1 | **Locate a settings symbol** in the extracted scripts (e.g. a framerate/settings name) to decide BigFile-script vs engine-side | name index (done) — **result in S10** |
 | M2 | **Load-path experiment**: log the resource id for a named script; fresh vs cached | hook framework (done) |
 | M3 | **Read path**: extract + decompile + `manifest.tsv` | M1 (informational), decompiler (S3) |
-| M4 | **Add-a-script spike**: register a new script; confirm it runs | M2 |
+| M4 | **Add-a-script spike**: register a new script; confirm it runs | M2 — **done, result in S12** |
 | M5 | **Replace-a-chunk spike**: substitution at the load path | M2, M3 |
 | M6 | **First real mod** (the framerate example): behavior via an engine setter `CppCall` where one exists, UI option via add/replace | M4, M5 |
 
@@ -274,3 +276,70 @@ run also showed two things the trace now handles:
   — the byte size matches the extracted chunk (entry 373171, 344,500 bytes), so
   the loader receives the raw shipped chunk. The `luaLoads=` total was absent
   because the game was closed without a clean shutdown line.
+
+## 12. M4 - the add-a-script spike (done: added handlers execute)
+
+M4 asks whether a mod can add a script that the engine's Luna runtime accepts and
+runs. It can. Three live stages, each a `mods/*.lua` spike in the shipped build:
+
+1. **Reach the registry** (`mods/m4probe.lua`): `QDR.Luna` exposes
+   `_create_template`, `_get_template`, `_delete_template`,
+   `_create_template_instance`, `_get_template_instance`,
+   `_delete_template_instance` as live Lua functions.
+2. **Register + instantiate** (`mods/m4add.lua`): a 5-argument
+   `_create_template(uuid, runtime_id, name, nodes, functions)` returns a template
+   carrying our identity (`_uuid`, `_runtime_id`, `_name`), and
+   `_create_template_instance(uuid, tag, <game object>)` returns a live instance
+   on `QDR.GameManager`. Teardown leaves no residue.
+3. **Run the handlers** (`mods/m4add.lua`, final form): with the shipped nodes
+   shape, `OnRegistered`, `OnInit` and `OnUnregistered` all execute through Luna's
+   own dispatch, and `_call_user_function` works once the instance carries a
+   `_user_functions = { <handler> = <node> }` map.
+
+### 12.1 How the runtime actually works
+
+The engine's embedded `@luna.lua` (exe offset `0x1d97190`) was **disassembled**
+with the new `tools/lua51_disasm.py`; the handlers are not instance methods:
+
+```lua
+-- registration: both tables are stored raw
+t._uuid, t._runtime_id, t._name = uuid, runtime_id, name
+t.nodes = nodes          -- argument 4: node name -> handler map
+t.functions = functions  -- argument 5: user-function map (usually empty)
+t.instances = {}
+QDR[uuid] = t
+
+-- dispatch
+Luna._call_internal_function(self, node_name, func_name)
+  -> self.nodes[node_name][func_name](node, self)
+
+Luna._call_user_function(self, func_name)
+  -> self._user_functions[func_name] -> _call_internal_function(node_name, func_name)
+```
+
+`inst.__index` only delegates `nodes` / `functions` / `instances` to the template,
+so `inst.OnInit` is **never** a field — reading it always returned nil, which is
+what stalled the first two attempts. The correct shape is the shipped one:
+
+```
+nodes     = { GC_SCRIPT_CONTEXT = { OnRegistered=..., OnInit=..., OnUnregistered=... } }
+functions = {}
+```
+
+`_set_behavior(self, behavior)` is template-side (`self.nodes = behavior`); it is
+not reachable on an instance.
+
+### 12.2 What this proves, and what it does not
+
+Proven: a DBHook mod can register a brand-new template at runtime, instantiate it
+on a real game object, and have its handler code execute through the engine's
+dispatch path, with clean teardown. That closes M4 and is the mechanism the
+add-first route (S5) needs.
+
+Not yet proven: the **engine** calling those handlers on its own schedule (the
+spike invokes the dispatcher directly, because a mod-registered template has no
+shipped context driving it). That belongs to M5/M6, where a real script either
+replaces a shipped chunk in a context the engine already advances, or is
+registered under a context the engine polls. The `tag` is the instance key
+(`template.instances[tag]`), so driving it is a matter of matching a real context
+name once M5 puts us on the load path.

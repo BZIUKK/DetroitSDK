@@ -74,8 +74,12 @@ the code wins — and `tools/check_docs.py` will flag it.
    `{996ef6cbd0b1d38d}GM fGestionOptions`, which drives engine getters/setters via
    `CppCall` (`SetFrameRateLimit`, `SetVSync`, `SetHDR`, ...); the values persist in
    `game/GraphicOptions.JSON`. **M2 done** — a live run confirmed the shipped
-   scripts load fresh through `lua_load` (`docs/qdlua-tool.md` S11.1); next is
-   the add-first spike (**M4**) and then the replace spike (**M5**).
+   scripts load fresh through `lua_load` (`docs/qdlua-tool.md` S11.1). **M4 done**
+   (`docs/qdlua-tool.md` S12) — a DBHook-added script template registers through
+   `QDR.Luna._create_template`, instantiates on a live game object, and its
+   `OnRegistered`/`OnInit`/`OnUnregistered` handlers execute through Luna's own
+   dispatch, with clean teardown. Next is the thin decompiler (**M3**), then the
+   replace-a-chunk spike (**M5**).
 7. **MIT release tasks** — add the root `LICENSE`, keep third-party notices
    (MinHook is BSD-2), and confirm no game-derived data is tracked.
 
