@@ -1,6 +1,18 @@
-# Phase 3 — Core hook framework
+# Hook framework journal (archived)
 
-Status: **Phase 3 complete (verified live)** — DBHook installs version-keyed
+> **Historical record.** This is the chronological engineering journal for the
+> hook framework (Phase 3 onward): dated sessions, live-run evidence, incidents,
+> and findings that were later superseded. It is kept for provenance, not as a
+> day-to-day reference.
+>
+> - Current reference (hook set, detour mechanics, guard, plugin ABI, mod
+>   loader, Lua surface): `docs/hooks.md`.
+> - Current status and open work: `docs/status.md`.
+>
+> Section numbers (S1-S26) are stable and cited from other docs; they are not
+> renumbered here.
+
+Status at the close of Phase 3 (historical): **Phase 3 complete (verified live)** — DBHook installs version-keyed
 detours on the frame loop and the script-event primitive, publishes typed
 events, and loads native plugins through a stable C ABI. A sample plugin
 subscribes to a frame event and a script event; the frame and per-task hooks
@@ -11,7 +23,7 @@ Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1C
 Address convention: image base `0x140000000`; every runtime address is
 `module_base + RVA` (the build is ASLR-relocated).
 
-See `docs/script-model.md` §3.4/§4 for how the hook points were recovered and
+See `docs/script-model.md` S3.4/S4 for how the hook points were recovered and
 `docs/phase2-injection.md` for the injection/bootstrap that this phase builds on.
 
 ---
@@ -31,15 +43,15 @@ summary.
 
 | Component | Files | Role |
 |---|---|---|
-| AOB scanner | `DBHSDK src/aob.cpp`, `include/dbhsdk/aob.h` | IDA-style pattern parse/scan over a mapped module image |
-| Version DB | `DBHSDK src/version_db.cpp`, `include/dbhsdk/version_db.h` | `exe sha256 → {rva, aob, aob_offset}` anchors; RVA-verify then scan fallback |
-| Runtime resolver | `DBHook src/runtime.{h,cpp}` | resolves every anchor once; reads the live scheduler |
-| Hook engine | `DBHook src/hook_engine.{h,cpp}` | MinHook wrapper; CFG-aware; tracks installed hooks |
-| Detours | `DBHook src/hooks.{h,cpp}` | the Phase 3 hook set (below) |
-| Assembly thunks | `DBHook src/thunks.S` | mid-function / arity-agnostic detours |
-| Event bus | `DBHook src/event_bus.{h,cpp}` | allocation-free typed pub/sub |
-| Crash guard | `DBHook src/guard.{h,cpp}` | first-chance VEH scoped to DBHook.dll |
-| Plugin ABI + host | `DBHook include/dbh/plugin_api.h`, `src/plugin_host.{h,cpp}` | C ABI; loads `plugins\*.dll` next to DBHook.dll |
+| AOB scanner | `src/DBHSDK/src/aob.cpp`, `include/dbhsdk/aob.h` | IDA-style pattern parse/scan over a mapped module image |
+| Version DB | `src/DBHSDK/src/version_db.cpp`, `include/dbhsdk/version_db.h` | `exe sha256 → {rva, aob, aob_offset}` anchors; RVA-verify then scan fallback |
+| Runtime resolver | `src/DBHook/src/runtime.{h,cpp}` | resolves every anchor once; reads the live scheduler |
+| Hook engine | `src/DBHook/src/hook_engine.{h,cpp}` | MinHook wrapper; CFG-aware; tracks installed hooks |
+| Detours | `src/DBHook/src/hooks.{h,cpp}` | the Phase 3 hook set (below) |
+| Assembly thunks | `src/DBHook/src/thunks.S` | mid-function / arity-agnostic detours |
+| Event bus | `src/DBHook/src/event_bus.{h,cpp}` | allocation-free typed pub/sub |
+| Crash guard | `src/DBHook/src/guard.{h,cpp}` | first-chance VEH scoped to DBHook.dll |
+| Plugin ABI + host | `src/DBHook/include/dbh/plugin_api.h`, `src/plugin_host.{h,cpp}` | C ABI; loads `plugins\*.dll` next to DBHook.dll |
 | Sample plugin | `src/DBHPluginSample/` | consumes frame + script events |
 | Anchor verifier | `tools/verify_anchors.cpp` | offline version-DB validation |
 | Vendor | `third_party/minhook` | MinHook (BSD-2) built as static lib `minhook` |
@@ -60,9 +72,9 @@ prologues), and hooking the wrong site is worse than not hooking at all.
 
 `tools/verify_anchors.exe <exe>` maps the executable as an image and exercises
 the real resolution code. The block below is the **Phase-3 ten-anchor snapshot**
-(historical). Phase 4 added the four Lua 5.1 C API anchors (§14.5), and the
+(historical). Phase 4 added the four Lua 5.1 C API anchors (S14.5), and the
 Phase-4 recon then added the 83 table-driven `NamedAnchor` rows
-(`docs/script-model.md` §3.5), so the database now holds **97 anchors** and
+(`docs/script-model.md` S3.5), so the database now holds **97 anchors** and
 `verify_anchors` resolves all of them with 0 failures. Result on the keyed
 Steam build at the end of Phase 3:
 
@@ -93,10 +105,10 @@ RVA-only because their *wildcarded* prologues were not unique in this image;
 `frame_dispatcher`, `frame_task_advance` and `CppCall` already self-located. The
 four `.data` globals are RVA-only by nature (no code signature), and the four
 Phase-4 Lua anchors (`lua_tolstring`, `lua_pushcclosure`, `lua_load`,
-`lua_pcall`) resolve and self-locate (§14.5).
+`lua_pcall`) resolve and self-locate (S14.5).
 
 **Phase-4 recon update (2026-10-17).** The registrar/accessor/`SendEvent`
-signatures are hardened to exact image-unique prefixes (34/28/40 bytes; §3.5 of
+signatures are hardened to exact image-unique prefixes (34/28/40 bytes; S3.5 of
 `docs/script-model.md`), and 83 named anchors (40 engine C functions + 43
 `GAME_ENGINE_SERVICE` methods) were added. `verify_anchors` now reports **97/97
 resolve, 93/93 signature-bearing anchors `sig-unique`, failures 0** (4 data
@@ -114,7 +126,7 @@ globals are RVA-only).
 | 3 | `GCP_SCRIPT_EVENT` registrar `FUN_14045e8a0` | `0x45E8A0` | function entry | `kEventScriptSystemReady` |
 | 4 | Luna `CppCall` `0x140549e90` | `0x549E90` | function entry (bare pointer target) | counted only (`HookCppCallCount`) |
 
-Facts that shaped the design (from `docs/script-model.md` §3.4):
+Facts that shaped the design (from `docs/script-model.md` S3.4):
 
 - The dispatcher is entered with the runtime **scheduler** pointer in `RCX`
   (`mov rdi, rcx`). `scheduler[0]` is the current-task index; the frame counter
@@ -301,12 +313,12 @@ Findings:
   not title/menu — it was the **entire first chapter played through**. `SendEvent`
   therefore never fires in normal play: the registered global is effectively
   unused by the game's scripts, so it is a dead observation point (the anchor is
-  still correct; see §13). The `GCP_SCRIPT_EVENT` registrar had already run
+  still correct; see S13). The `GCP_SCRIPT_EVENT` registrar had already run
   before injection even at frame 0, so that one-shot needs an earlier capture
   point.
 - The engine's runtime scheduler appeared to tick only ~1 Hz. That was **not**
   window throttling: it was the hot-path memory-validation overhead described in
-  §11 (once fixed, the same title/menu runs at ~60 fps).
+  S11 (once fixed, the same title/menu runs at ~60 fps).
 
 ---
 
@@ -362,7 +374,7 @@ Tooling added for this investigation: `DBHook_SetHookMask(mask)` /
 - **`SendEvent` never fires in normal play.** A full first chapter produced
   `scriptEvents=0`, so the registered global is a dead observation point. The
   real script traffic must be found on another path (`CppCall`, the
-  `GCP_SCRIPT_EVENT` machinery, or a storyboard/sequence driver) — §13 adds the
+  `GCP_SCRIPT_EVENT` machinery, or a storyboard/sequence driver) — S13 adds the
   probe. The one-shot registrar is not caught because it runs before injection.
 - **Script-event payloads are still opaque.** `kEventScriptEvent` carries the
   `lua_State*`; extracting names/arguments needs a verified `lua_tolstring`
@@ -370,7 +382,7 @@ Tooling added for this investigation: `DBHook_SetHookMask(mask)` /
 - **Three signatures were not unique** (registrar, accessor, `SendEvent`); their
   signature fallback was refused by design. **Fixed in the Phase-4 recon**
   (2026-10-17): each is hardened to an exact image-unique prefix, so all three
-  now self-locate (§3.5 of `docs/script-model.md`).
+  now self-locate (S3.5 of `docs/script-model.md`).
 - **CFG is not enforced on this build** (`GuardCFFunctionTable = 0`), but the
   engine still calls `SetProcessValidCallTargets` when the mitigation reports
   enforcement, as policy.
@@ -388,11 +400,11 @@ Tooling added for this investigation: `DBHook_SetHookMask(mask)` /
 
 The full-chapter acceptance run settled the open question from Phase 3: the Luna
 `SendEvent` global is **never called during gameplay**. The anchor is correct
-(registration-site evidence in `docs/script-model.md` §3.4), but it is a dead
+(registration-site evidence in `docs/script-model.md` S3.4), but it is a dead
 observation point, so the next step is to find where the game's script→engine
 traffic really goes.
 
-Decision (plan §7): **stay minimal and take the lay of the land** before building
+Decision (plan S7): **stay minimal and take the lay of the land** before building
 the `DBH` namespace. This pass adds two read-only probes; it does not yet touch
 the Lua C API.
 
@@ -525,11 +537,11 @@ Script-object globals are namespaced `_Luna_gobjs_<uuid>` / `_Luna_goCpt_<uuid>`
 script-event overrides read like `<uuid>::On` / `<uuid>::Cl` and QDR object
 refs `QDR.<uuid>`.
 
-**Refinement (implemented, §13.6).** The census was re-keyed on **(service
+**Refinement (implemented, S13.6).** The census was re-keyed on **(service
 pointer, method, arg-type pattern)** — dropping argument *values* — so the
 surface is **bounded** (argument values are gone), service objects can be grouped,
 and each call is attributed to a `lua_State`. It is bounded but not yet *saturated*;
-see the correction under §13.6.
+see the correction under S13.6.
 
 ### 13.6 Full `CppCall` inventory (live run, 2026-10-16)
 
@@ -546,7 +558,7 @@ Third session: **the entire first chapter, ~13 min** (19:35:48–19:48:53).
 
 **Correction (2026-10-17): the census is a running measurement, not a saturated
 surface.** These counts are one session's snapshot. A later full-chapter run
-(`docs/phase3-hooks.md` §24) reached **428 signatures / 76 methods** and was still
+(`docs/archive/phase3-journal.md` S24) reached **428 signatures / 76 methods** and was still
 climbing when the log ended; `0 overflow` only means the current cap was not hit,
 not that the surface is complete. Read "complete" here as "complete for this
 chapter".
@@ -608,7 +620,7 @@ This is the scripting surface `DBH.*` should mirror.
 
 ## 14. The DBH Lua bridge (Phase 4)
 
-The `CppCall` surface (§13.6) showed where scripts talk *to* the engine; §14 is
+The `CppCall` surface (S13.6) showed where scripts talk *to* the engine; S14 is
 the reverse direction — a `DBH` namespace the engine's Lua can call.
 
 ### 14.1 Injection point
@@ -633,7 +645,7 @@ the game's own `CppCall` never sees our pushes.
 ### 14.2 Why a Lua chunk instead of raw API calls
 
 Only four Lua C functions were needed, and all four were already identified in
-§9/§13:
+S9/S13:
 
 | function | RVA |
 |---|---|
@@ -646,7 +658,7 @@ Defining the namespace in a Lua chunk (rather than hand-rolling `lua_newtable` /
 `lua_setfield` / `lua_setglobal`) drops the need to anchor those functions and
 keeps policy in Lua, where it is easier to extend. The four functions share
 near-identical prologues, so their AOB patterns extend past the register-save
-block; all four verify uniquely (§10).
+block; all four verify uniquely (S10).
 
 **Correction (found live at the first run).** `0x6B4750` is
 **`lua_load(L, reader, data, chunkname)`**, *not* `luaL_loadbuffer`. The game
@@ -687,7 +699,7 @@ is caught by the `lua_pcall` and logged — it never reaches the game. The sampl
   engine C functions and 43 `GAME_ENGINE_SERVICE` methods, plus hardened
   registrar/accessor/`SendEvent` signatures; `verify_anchors` reports 97/97
   resolve with every signature-bearing anchor unique (`docs/script-model.md`
-  §3.5).
+  S3.5).
 * New export `DBHook_LuaBridgeReady()` -> 1 once `DBH` is injected.
 * The DBHook version is a single constant
   (`src/DBHook/src/dbh_version.h`, `DBHOOK_VERSION_STRING`) read by both the
@@ -728,7 +740,7 @@ Two notes for the next slice:
 ### 14.7 Frame source decoupled (2026-10-16)
 
 `DBH.OnFrame` no longer rides `CppCall`. The tick now runs from the frame
-dispatcher (`DetourFrameDispatcher`, §13.1), which fires every frame regardless
+dispatcher (`DetourFrameDispatcher`, S13.1), which fires every frame regardless
 of script activity. Bootstrap still happens on the first `CppCall`; the frame
 dispatcher then takes over, with the `CppCall` path kept as a fallback until the
 frame source proves it runs on the Lua thread.
@@ -857,7 +869,7 @@ the game's own script API because they run in the game's global environment.
 **Note (2026-10-17).** "Exit criterion met" is narrower than "Phase 4 done". The
 reads here go through the engine's *own* API (`QDR.GameManager`,
 `QDScript.<CLASS>[""]`), not through a DBH-mapped surface. The phase's mapping and
-correct-usage work is still in progress; see §24.
+correct-usage work is still in progress; see S24.
 
 ### 16.1 Results
 
@@ -1236,9 +1248,9 @@ cppret[12]: svc=0x83460760 "GetVariableBool" = TSDone -> true
 **Correction (2026-10-17): no such line was ever produced.** This section
 originally assumed the arguments stay on the stack beneath the results and read the
 result at `base + nargs*16`; the engine's handler collapses the stack instead, so
-the harvest bailed on its first call and logged nothing (§21.9, §23.2). The
+the harvest bailed on its first call and logged nothing (S21.9, S23.2). The
 corrected harvest (results are the top `ret` slots) shipped as DBH 0.6.3 and is
-still **unverified live** (§23.4) - no session has run it. Until it does, there is
+still **unverified live** (S23.4) - no session has run it. Until it does, there is
 no ground-truth comparison for the read path, which is the open prerequisite for
 `DBH.Settings` over the verified getters.
 
@@ -1496,7 +1508,7 @@ EXCEPTION : code=0xc0000005  addr=DetroitBecomeHuman.exe + 0xb1d044  thread=1876
 AV        : read at 0x0
 ```
 
-This one is **not** the owner bug of §21: the new gate refused nothing
+This one is **not** the owner bug of S21: the new gate refused nothing
 (`variable-owner table published: 3 binding(s) of 3 recorded, ... refused 0 old /
 0 dead`), the single handout of the session (`TSDone -> 0xe28606f8`) read back
 correctly (`VAR: TSDone = true`), and no mod callback was running at the time
@@ -1582,7 +1594,7 @@ The decisive detail is that there is **no return address below `rsp+0x98`**: the
 faulting function was tail-dispatched out of the handler, so its return address
 is still our detour's `0x938e`. And the innermost DBHook frame is the detour's
 own trampoline call - not our `Tick`/publish path, which is what the 00:07 stack
-of §21 showed.
+of S21 showed.
 
 ### 22.5 Why this is not (visibly) ours
 
@@ -1625,7 +1637,7 @@ in order of cost:
   line names the call, whether it is the game's or a mod's.
 * Record `exe + 0xb1d044`, `0x54a42a`, `0x46ed18` and `0x4775c3` in the version
   DB so the next dump localises immediately.
-* The Phase 5 guard extension (§21.12) remains valid and orthogonal: a fault
+* The Phase 5 guard extension (S21.12) remains valid and orthogonal: a fault
   inside a *mod-issued* `CppCall` should be recovered and returned to Lua as an
   error rather than killing the process. It would not have caught this fault,
   which the game's own script drove.
@@ -1682,14 +1694,14 @@ was after.
 
 Session `01:03:12` - `01:14:03` (pid 4276): 11 minutes, frames `0 -> 37822` at a
 steady ~59 fps, **`faults=0` and no minidump written at all** - including the
-chapter load that killed the 00:36 session of §22. So that crash is not
+chapter load that killed the 00:36 session of S22. So that crash is not
 deterministic, which is itself the most useful thing this run says about it.
 
 The 0.6.2 breadcrumb armed (`guard: crash breadcrumb armed - a fault outside
 DBHook logs the last cppcall.`) and never had a reason to fire: a
 diagnostics-only build that changes nothing when nothing goes wrong.
 
-The owner gate of §21 behaved exactly as designed:
+The owner gate of S21 behaved exactly as designed:
 
 ```
 01:03:31  owner handout svc=0x83460760 name="SceneStart" owner=0xe28a06f8
@@ -1703,14 +1715,14 @@ The owner gate of §21 behaved exactly as designed:
           ttl 1800 frames, overflow 0, refused 1 old / 0 dead
 ```
 
-One stale owner was refused - the exact §21 case, now a log line instead of a
+One stale owner was refused - the exact S21 case, now a log line instead of a
 crash - and every other read agreed with the engine's own. The mods ran to the
 end: `heartbeat: frame=37800 ticks=37800`, `GS: live.Difficulty = 2`,
 `live.Storyboard = userdata: 000000008530C4D0`, `Actors = 1`, `Characters = 1`.
 
 Two counters are worth remembering because they stayed flat in *both* sessions:
 `script=0` in every `frame-watch` line (the script-event hook sees no gameplay
-traffic at all - §19), and `frameEvents` = the frame number (one frame event per
+traffic at all - S19), and `frameEvents` = the frame number (one frame event per
 frame, as expected).
 
 ### 23.2 The ground truth we were still missing: the harvest never ran
@@ -1727,7 +1739,7 @@ three arguments. The harvest looked for the result at `base + nargs * 16` - "the
 arguments stay on the stack, the results go above them" - but this engine's
 handler *collapses* the stack, so nothing was there, and because the diagnostic
 is a one-shot it gave up permanently on its first attempt. That single line
-explains why §20/§21 have no `cppret[...]` evidence in any session.
+explains why S20/S21 have no `cppret[...]` evidence in any session.
 
 The assumption was wrong about Lua as well. In 5.1 a C function's results are
 taken from the *top* of the stack - `luaD_poscall(L, L->top - n)` - so they are
@@ -1755,11 +1767,11 @@ Deployed as `DBHook.dll`
 
 **Status (2026-10-17): deployed and exercised live.** The 13:16 session (pid
 5152, 36,000 frames, `faults=0`, no minidump) ran 0.6.3 and the corrected harvest
-produced real output - the block below is what it *did* emit (§25 records the
+produced real output - the block below is what it *did* emit (S25 records the
 observed lines). The read path is now validated against the engine's own return
 values.
 
-### 23.4 What the harvest showed (0.6.3, confirmed live - see §25)
+### 23.4 What the harvest showed (0.6.3, confirmed live - see S25)
 
 ```
 cppret: harvesting (nargs=4 ret=1 slots=1 first-result=0)
@@ -1775,7 +1787,7 @@ lives. With the harvest working, `DBH` gains a way to check any read of ours
 against what the engine itself saw for the same name in the same frame - the
 prerequisite for `DBH.Settings` over the verified getters.
 
-**Confirmed live on the 2026-10-17 13:16 session - see §25 for the observed
+**Confirmed live on the 2026-10-17 13:16 session - see S25 for the observed
 output.** The rule held: the result is the single `top` slot (`slots=1`) and the
 arguments are still above it.
 
@@ -1793,11 +1805,11 @@ record.
 
 | File | Session | Note |
 |---|---|---|
-| `DBHook.prev.log` | 2026-10-17 00:07 | the §21 stale-owner crash |
-| `DBHook.0036.log` | 00:36 | the §22 chapter-load crash |
-| `DBHook.0103.log` | 01:03 | the clean 11-minute run (§23) |
+| `DBHook.prev.log` | 2026-10-17 00:07 | the S21 stale-owner crash |
+| `DBHook.0036.log` | 00:36 | the S22 chapter-load crash |
+| `DBHook.0103.log` | 01:03 | the clean 11-minute run (S23) |
 | `DBHook.log` | 00:36, 01:03 **and** 13:16 | the live append log (it is not truncated on load), so it holds every session's lines |
-| `DBHook.crash.log` | 2026-10-16 20:08–20:09 | the §18 fabricated-handle incident (3 launches) |
+| `DBHook.crash.log` | 2026-10-16 20:08–20:09 | the S18 fabricated-handle incident (3 launches) |
 | `DBHProxy.log` | all sessions | proxy installed, `IsWindowsSupportHDR` forwarded from `DXGI_Helper_orig.dll` |
 | `mods\` | — | `hello.lua`, `gamestate.lua`, `vars.lua`, `deepapi.lua`; `.dbh_state` = `ok` |
 | `plugins\` | — | `DBHPluginSample.dll` |
@@ -1810,7 +1822,7 @@ steady ~59 fps with `faults=0`.
 
 ### 24.2 What the logs change
 
-1. **The census is not saturated (§13.6 correction).** During the 01:03
+1. **The census is not saturated (S13.6 correction).** During the 01:03
    chapter the census grew monotonically and was still climbing at the log's last
    line:
 
@@ -1819,7 +1831,7 @@ steady ~59 fps with `faults=0`.
    01:13:43  cppcall census: 428 sigs (0 overflow), 76 methods, 58 var names
    ```
 
-   So §13.6's "278 / 77 complete" is one session's snapshot, not a finished
+   So S13.6's "278 / 77 complete" is one session's snapshot, not a finished
    surface. The plan's Phase 4 "77 methods, complete" was corrected accordingly.
 
 2. **The engine-return harvest had never run (as of this 13:03 audit).** Across
@@ -1830,11 +1842,11 @@ steady ~59 fps with `faults=0`.
    cppret: first call seen with nargs=3 but no result slot above it (ret=1, top-base=16); nothing to harvest
    ```
 
-   `cppstack` appeared **zero** times. §20.4's `cppret[12]: … = TSDone -> true` was
+   `cppstack` appeared **zero** times. S20.4's `cppret[12]: … = TSDone -> true` was
    an *intended* line, not an observed one. So at the time of the audit there was
-   **no ground truth** for DBH's own reads. **Superseded by §25:** the 13:16
+   **no ground truth** for DBH's own reads. **Superseded by S25:** the 13:16
    session (after this audit) ran 0.6.3 and produced both `cppstack` and `cppret`;
-   the bail-out above is the pre-0.6.3 behaviour that §23.3 fixed.
+   the bail-out above is the pre-0.6.3 behaviour that S23.3 fixed.
 
 3. **The DBH-owned read layer is thin and unstable.** The owner table flaps across
    a single chapter and most sweeps resolve nothing:
@@ -1850,9 +1862,9 @@ steady ~59 fps with `faults=0`.
    observed owner))`; the real successes are `TSDone` and `SceneStart`. The
    working game-state reads come from the engine's **own** API
    (`gamestate.lua` on `QDR.GameManager`: `difficulty=2`, class counts), not from
-   `DBH.GetVariable`. §16 now says this explicitly.
+   `DBH.GetVariable`. S16 now says this explicitly.
 
-4. **Status headings overclaimed.** "Phase 4 closed" (§16) and the plan's
+4. **Status headings overclaimed.** "Phase 4 closed" (S16) and the plan's
    "Phases 0-4 done" were reduced to "exit criterion met / Phase 4 infra verified
    live, mapping in progress".
 
@@ -1860,7 +1872,7 @@ steady ~59 fps with `faults=0`.
    `mods/archive/`; the prose references were updated.
 
 6. **Cosmetic:** the `DBHook.crash.log` of 20:09 still labels the `0x6B4750`
-   anchor `luaL_loadbuffer`; it is `lua_load` (corrected in §14.2). Older logs keep
+   anchor `luaL_loadbuffer`; it is `lua_load` (corrected in S14.2). Older logs keep
    their original labels; only the current build's labels should be trusted.
 
 ### 24.3 Corrected status
@@ -1868,19 +1880,19 @@ steady ~59 fps with `faults=0`.
 | Area | Status |
 |---|---|
 | Injection (proxy + launcher) | **Done, verified live** |
-| Version DB + anchor resolution | **Done** (97 anchors: 14 fields + 83 recon; every signature unique - §3.5) |
+| Version DB + anchor resolution | **Done** (97 anchors: 14 fields + 83 recon; every signature unique - S3.5) |
 | Hook framework + event bus + plugin ABI | **Done, verified live** |
 | Lua bridge infrastructure (namespace, OnFrame, mods, quarantine) | **Done, verified live** |
 | `CppCall` surface mapping | **In progress** — 428 sigs / 76 methods after one chapter, still growing |
-| DBH-owned variable read/write (`DBH.GetVariable` et al.) | **Partial** — few bindings, age out; read path now validated by the engine (§25) |
-| Engine-return harvest (ground truth) | **Verified live** (0.6.3, 2026-10-17 13:16 - §25) |
+| DBH-owned variable read/write (`DBH.GetVariable` et al.) | **Partial** — few bindings, age out; read path now validated by the engine (S25) |
+| Engine-return harvest (ground truth) | **Verified live** (0.6.3, 2026-10-17 13:16 - S25) |
 | Phase 5 hardening + distribution | **Not started** |
 
 **Implication:** the novel and hard part (getting Lua running inside the shipped
 game and driving it per-frame) is done and reproducible. The remaining Phase 4
 work is data-gathering — mapping the surface and learning correct arity/owner
 usage — which is why extracting the game's own Luna scripts from `BigFile` (plan
-§7 item 2) is the highest-leverage next step: it states the answers the census is
+S7 item 2) is the highest-leverage next step: it states the answers the census is
 reconstructing.
 
 ---
@@ -1889,7 +1901,7 @@ reconstructing.
 
 ### 25.1 The session
 
-The build that carries the §23.3 fix (`DBH.version = '0.6.3'`) was exercised for
+The build that carries the S23.3 fix (`DBH.version = '0.6.3'`) was exercised for
 the first time in a session from `13:16:58` to `13:27:18` (pid 5152, engine base
 `0x7ff6ce0d0000`):
 
@@ -1898,19 +1910,19 @@ the first time in a session from `13:16:58` to `13:27:18` (pid 5152, engine base
 | frames | 36,000 (~59 fps, `+580–595/10s`) |
 | duration | ~10.5 minutes |
 | `cpp` (`CppCall` invocations) | 1,047,915 |
-| `scriptEvents` | 0 (the `SendEvent` hook is still dead - §19) |
+| `scriptEvents` | 0 (the `SendEvent` hook is still dead - S19) |
 | guard faults | **0** |
 | minidump written | **none** (the newest `.dmp` on disk is still `00:36:49`) |
 | mods | 4 files, 0 quarantined; `GS: live.Difficulty = 2`, storyboard/actors/characters read |
 
 The 0.6.2 breadcrumb armed as usual (`guard: crash breadcrumb armed …`) and had no
-reason to fire - so this run also produced **no** repeat of the §22 chapter-load
-crash (consistent with §23.1: it is intermittent). The census grew monotonically
+reason to fire - so this run also produced **no** repeat of the S22 chapter-load
+crash (consistent with S23.1: it is intermittent). The census grew monotonically
 and was still climbing at the last line (`cppcall census: 367 sigs, 78 methods,
-54 var names`), reconfirming §13.6/§24.2: the surface is a running measurement,
+54 var names`), reconfirming S13.6/S24.2: the surface is a running measurement,
 not a saturated one.
 
-### 25.2 The harvest produced output (the §23.4 prediction, confirmed)
+### 25.2 The harvest produced output (the S23.4 prediction, confirmed)
 
 The one-shot no longer bails - it harvests:
 
@@ -1919,7 +1931,7 @@ cppret: harvesting (nargs=3 ret=1 slots=1 first-result=0)
 ```
 
 The `cppstack` block (the first eight variable-shaped calls) confirms the rule the
-§23.3 fix encodes - the result is the single `top` slot (`slots=1`) and the
+S23.3 fix encodes - the result is the single `top` slot (`slots=1`) and the
 arguments are still legible *above* it:
 
 ```
@@ -1941,7 +1953,7 @@ cppret[13]: svc=0x83460760 "GetVariableBool" = SceneActivated -> true
 
 ### 25.3 The acceptance test passed
 
-The §20.4 test - compare a `cppret` line with a `DBH.GetVariable` line for the
+The S20.4 test - compare a `cppret` line with a `DBH.GetVariable` line for the
 same name in the same frame - is met. At `13:17:31.830` both lines carry the same
 millisecond and the same value:
 
@@ -1955,7 +1967,7 @@ true` / `cppret[13]: … -> true`), and the owner handouts
 (`lua_bridge: owner handout svc=0x83460760 name="TSDone" owner=0xe28406f8`) are on
 the record for both.
 
-The owner gate behaved exactly as §21.7 designed:
+The owner gate behaved exactly as S21.7 designed:
 
 ```
 13:17:16  owner handout svc=0x83460760 name="TSDone" owner=0xe28406f8
@@ -1969,7 +1981,7 @@ The owner gate behaved exactly as §21.7 designed:
 ```
 
 Publishes flapped as before (`0-5 binding(s) of 4-9 recorded, refused 2 old / 0
-dead`), and a stale owner became a log line rather than the §21 crash - which is
+dead`), and a stale owner became a log line rather than the S21 crash - which is
 the point of 0.6.1+.
 
 **Caveat.** The harvest does not tag whether a captured call is the engine's *own*
@@ -1990,7 +2002,7 @@ cppstack[7]:   in-top   : (none)
 cppstack[7]:   at/above : [0]=lud 0x859006a0 [1]="GetGlobalVariableInt" [2]="iKeyBinding_Cross"
 ```
 
-That is the real cause of §19.4's `GES.GetGlobalVariableInt(<name>) -> nil` - it is
+That is the real cause of S19.4's `GES.GetGlobalVariableInt(<name>) -> nil` - it is
 not a timing artefact, the method produces no value on this path. By contrast
 `GS_GLOBAL_VARIABLES.GetVariableInt` (`0x83b95ca0`, the 2-arg `(str)` form) *does*
 return values (`iControllerType -> 2`, `iDifficultySet -> 2` above). So the
@@ -2001,15 +2013,15 @@ owner-less reader to build `DBH` on is `GS_GLOBAL_VARIABLES.GetVariableInt`, not
 
 The engine-return harvest is **verified live** and the DBH-owned read path is
 **validated against the engine**. What remains unvalidated is *independence*
-(§25.3) and the breadth of the read layer (the owner table is still thin and ages
+(S25.3) and the breadth of the read layer (the owner table is still thin and ages
 out). With the harvest closed, the highest-leverage next move remains extracting
-the game's own Luna scripts from `BigFile` (plan §7 item 2), since the shipped
+the game's own Luna scripts from `BigFile` (plan S7 item 2), since the shipped
 scripts state the method names, arities, owners and variable names authoritatively.
 
 ## 26. Phase 5 hardening: mod isolation, hot reload, and mod-issued CppCall faults (DBH 0.7.0)
 
 This section closes the Phase 5 hardening items. It is a *code* change, now
-exercised in a live session (§26.6): the isolation, reload and fault-recovery
+exercised in a live session (S26.6): the isolation, reload and fault-recovery
 behaviour below is verified on a running game, single-player and offline.
 
 ### 26.1 Per-mod environments (`setfenv`)
@@ -2027,7 +2039,7 @@ Reads fall through to `_G` (so `DBH`, `math`, `tostring`, `CppCall` still
 resolve), writes land in the mod's own table. The four shipped mods are
 all-local and are unaffected.
 
-The same environment carries the `CppCall` wrapper that makes §26.3 work:
+The same environment carries the `CppCall` wrapper that makes S26.3 work:
 
 ```lua
 env.CppCall = function(...)
@@ -2136,19 +2148,19 @@ all of it passes:
   ```
 
   Candidates 2-4 faulted at `exe+0x5a4888` and `exe+0x46ed18` (the latter is one
-  of the S22 variants, §22). Each recovery wrote exactly one
+  of the S22 variants, S22). Each recovery wrote exactly one
   `guard: foreign fault ... recovered to Lua` line, `frame-watch` reported
   `faults=3`, and the session carried on - frames advancing, mods ticking - so the
   logging is bounded and the game survives the fault.
 - **Isolation:** the mods ran in their per-mod environments with no cross-talk.
 
-Two bugs were found on the way, neither of them in the test: §26.7 is the
-re-fault loop that hung 0.7.0, §26.8 the lost non-volatile register that crashed
+Two bugs were found on the way, neither of them in the test: S26.7 is the
+re-fault loop that hung 0.7.0, S26.8 the lost non-volatile register that crashed
 0.7.1.
 
 ### 26.7 The recovery landing pad was mis-placed: a re-fault loop (DBH 0.7.1)
 
-The first live run of the §26.6 fault test did not crash, but it did not
+The first live run of the S26.6 fault test did not crash, but it did not
 recover either: `mods/faulttest.lua` candidate 2 triggered the foreign fault
 (`ERROR guard: foreign fault 0xc0000005 at rip=0x...4888 recovered to Lua`), and
 then the same thread logged `guard: fault 0xc0000005 at rip=0x7ff9818643a3
@@ -2199,11 +2211,11 @@ Two changes in `guard.cpp` / its `CMakeLists.txt`:
 
 Restoring `rbp` alone turned out not to be enough to hand the caller back a
 usable context; the next live run recovered the fault and then died. That is
-§26.8.
+S26.8.
 
 ### 26.8 The unwind dropped the skipped frames' non-volatile registers (DBH 0.7.2)
 
-With §26.7 in, 0.7.1 stopped hanging - and crashed instead, ~1.4 s after mods
+With S26.7 in, 0.7.1 stopped hanging - and crashed instead, ~1.4 s after mods
 loaded (the game's own reporter wrote `97ed7bcc-...dmp`):
 
 ```
@@ -2223,7 +2235,7 @@ pins the real state down twice over: `Rbp = 0x84da0038` is exactly
 injected into - while `Rbx`, `R13` and `R14` held engine pointers. Only `rbp` was
 being restored.
 
-That is a hole in the §26.7 reasoning, which claimed the other non-volatile
+That is a hole in the S26.7 reasoning, which claimed the other non-volatile
 registers "already hold the caller's value" at the fault. They do not: the x64
 ABI only promises a callee restores the non-volatile registers **when it
 returns**, and every frame between the fault and the unwind target never
@@ -2259,13 +2271,13 @@ killing the process.
 
 ### 26.9 The recovery still handed back engine xmm6-15 (DBH 0.7.3)
 
-§26.8 closed by claiming `-mgeneral-regs-only` "keeps the guarded function off
+S26.8 closed by claiming `-mgeneral-regs-only` "keeps the guarded function off
 `xmm6-15`, which the unwind does not restore". The first half is true only of
 `guard.cpp` itself. The guarded body runs in `hooks.cpp`, a different translation
 unit that is *not* built with that flag, so the engine call `DetourCppCall` makes
 is free to use `xmm6-15`. They are callee-saved on Windows x64 for exactly the
 reason `rbx`/`rsi`/... are, so a frame the unwind skips - none of which returned -
-leaves the caller looking at the engine's xmm values: the same hole §26.8 fixed
+leaves the caller looking at the engine's xmm values: the same hole S26.8 fixed
 for the GPRs, left open for the SSE half.
 
 The fix is the same shape:
@@ -2280,7 +2292,7 @@ The fix is the same shape:
 - `movups` (unaligned) so no assembler-time alignment of the destination is
   assumed, and `guard.cpp` still carries `-mgeneral-regs-only` so its own code
   leaves xmm6-15 alone between entry and capture - the values read are the
-  caller's. The flag no longer carries the load §26.8 implied for the *body*.
+  caller's. The flag no longer carries the load S26.8 implied for the *body*.
 
 Verified by disassembly: the capture issues the seven `movq`s then ten `movups`,
 and the handler's `memcpy` writes `Xmm6` through `Xmm15` before unlinking

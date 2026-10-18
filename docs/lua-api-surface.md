@@ -10,26 +10,26 @@ Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-
 > **Status (2026-10-17).** The introspection-derived tables (the `_G` scan, the
 > `QDR.GameManager` method list, the `QDScript` class registry) are *complete*
 > enumerations read from the live VM. The `CppCall`-derived material (the
-> method-by-receiver census in §4) is **not** complete - the census was still
-> growing at the end of a full chapter. See `docs/phase3-hooks.md` §13.6 and §24.
+> method-by-receiver census in S4) is **not** complete - the census was still
+> growing at the end of a full chapter. See `docs/archive/phase3-journal.md` S13.6 and S24.
 
-> **Harvest note (2026-10-17, `docs/phase3-hooks.md` §25).** The 0.6.3 engine-return
+> **Harvest note (2026-10-17, `docs/archive/phase3-journal.md` S25).** The 0.6.3 engine-return
 > harvest was verified live and settled one route: `GAME_ENGINE_SERVICE.GetGlobalVariableInt`
 > returns **no** result (`ret=0`), so the owner-less reader is
 > `GS_GLOBAL_VARIABLES.GetVariableInt` (`0x83b95ca0`, the 2-arg `(str)` form), which
 > returns real values. `DBH.GetVariable` reads agree with the engine's own return
 > values for `TSDone` and `SceneActivated`.
 
-> **Script correlation (2026-10-17, `docs/bigfile-scripts.md` §7).** The shipped
+> **Script correlation (2026-10-17, `docs/bigfile-scripts.md` S7).** The shipped
 > Luna scripts are now extractable from `BigFile`, so the census below has a
 > ground-truth oracle. Decoding every static `CppCall` site in
 > `SCRIPT_COLLECTION` (344,793 sites, 183 distinct methods) confirms **54 of the 74
-> §4 census methods** *and their arities* outright; 129 methods are script-only
-> (the census grows - §24), and the remaining **20 census-only** methods
+> S4 census methods** *and their arities* outright; 129 methods are script-only
+> (the census grows - S24), and the remaining **20 census-only** methods
 > (`HasVariable`, `HasGlobalVariable`, the `*GlobalVariable*` pair, the
 > `ScriptEventOverride` iterator, the settings setters `SetHDR`/`SetVSync`/…) are
 > called by the engine's **embedded `@luna.lua`** runtime, not by a shipped
-> `BigFile` script. The §4 tables are therefore confirmed, not just observed.
+> `BigFile` script. The S4 tables are therefore confirmed, not just observed.
 
 ## 1. Native C functions visible to Lua
 

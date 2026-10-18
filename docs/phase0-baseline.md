@@ -1,6 +1,6 @@
 # Phase 0 — Tooling & baseline
 
-Status: **complete** (see `docs/DetroitSDK-Plan.md` §4 Phase 0)
+Status: **complete** (see `docs/status.md`)
 Date: 2026-10-15
 Target: Detroit: Become Human, Steam build, x64, offline single-player
 
@@ -21,7 +21,7 @@ This document records the verified Phase 0 baseline. Everything below is
 | Engine build path (from crash dump) | `D:\BuildAgent\work\3c4d2effe4c6ad00\Release\8.0.4.Fix\ICE\output\x64\Retail\DetroitBecomeHumanSteamRetail.pdb` |
 
 The SHA-256 is the version key. All AOB signatures and RVA offsets in the SDK
-are keyed to it (see plan §4 Phase 3).
+are keyed to it (see `docs/status.md` for phase state).
 
 `runtime.ini` languages: ENG;JPN;POL;RUS;FRE;ITA;GER;SPA;POR;ARA;BRA;MEX (text
 adds DUT;DAN;FIN;NOR;SWE;GRE;CZE;HUN;TUR;CRO;CHI;KOR).
@@ -32,7 +32,7 @@ adds DUT;DAN;FIN;NOR;SWE;GRE;CZE;HUN;TUR;CRO;CHI;KOR).
 
 | Tool | Status | Notes |
 |---|---|---|
-| REA (`rea-agents` 6.5.0) | ✅ CLI | Drives Ghidra headless; see §3 |
+| REA (`rea-agents` 6.5.0) | ✅ CLI | Drives Ghidra headless; see S3 |
 | Ghidra 12.1.4 | ✅ | `C:\ghidra_12.1.4_PUBLIC`, `analyzeHeadless.bat` present, native decompiler `win_x86_64` |
 | JDK 25 (Temurin) | ✅ | `C:\Program Files\Eclipse Adoptium\jdk-25.0.4.101-hotspot` |
 | Frida | ✅ | `local` device present; 80 processes visible |
@@ -46,12 +46,12 @@ adds DUT;DAN;FIN;NOR;SWE;GRE;CZE;HUN;TUR;CRO;CHI;KOR).
 | **vcpkg** | ❌ absent | plan expected vcpkg deps |
 | clang / LLVM | ❌ absent | |
 
-> ⚠️ The plan (`docs/DetroitSDK-Plan.md` §4 Phase 0) assumed VS 2022 + vcpkg.
+> ⚠️ The original plan (`docs/DetroitSDK-Plan.md`) assumed VS 2022 + vcpkg.
 > Neither is installed.
 >
 > **Decision (user, 2026-10-15): proceed with the installed MinGW-w64**
 > (UCRT). No VS 2022 install. MinHook works on x64 under MinGW; the proxy-DLL
-> ABI caveat is tracked in §6.
+> ABI caveat is tracked in S6.
 
 ---
 
@@ -137,13 +137,13 @@ Both `.idx` and `.dep` begin with the 20-byte magic `QUANTICDREAMTABINDEX`
 followed by a little-endian `u32` (`0x00000012` = 18). Filenames are not stored
 in plaintext (ID/hash-addressed). Full parsing is deferred; the project's only
 container scope is **extracting the game's Lua scripts** (see
-`docs/DetroitSDK-Plan.md` §4 Follow-on).
+`docs/DetroitSDK-Plan.md`).
 
 ---
 
 ## 5. Build baseline
 
-Repository scaffold created (Phase 0 §4 exit criterion):
+Repository scaffold created (Phase 0 S4 exit criterion):
 
 ```
 CMakeLists.txt          toolchain-agnostic (MinGW-w64 UCRT verified; MSVC path retained)

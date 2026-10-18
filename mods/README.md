@@ -3,8 +3,9 @@
 Lua mods authored against the engine's own Lua API and the `DBH` helper namespace
 exposed by `DBHook.dll`. They are loaded from `<game>\mods\*.lua` at bootstrap and
 hot-reloaded while the game runs (polled every ~2 s; a changed file is reloaded in
-place, an added one loaded, a deleted one unloaded). See `docs/phase3-hooks.md`
-§14/§15, and §26 for the 0.7.0 loader.
+place, an added one loaded, a deleted one unloaded). See `docs/hooks.md` for the
+loader and the `DBH` surface; the 0.7.0 loader design (per-mod `setfenv`, hot
+reload) is in `docs/archive/phase3-journal.md` S26.
 
 Each mod runs in its **own environment** (`setfenv`, reads falling through to the
 real globals), so a mod's globals cannot clobber another mod's or the engine's.

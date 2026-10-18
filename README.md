@@ -11,25 +11,23 @@ Three eventual products, built **hook-first**:
 | `DBHSDK` | Native C++ interface layer to recovered engine classes. Grows underneath DBHook. |
 | `DBMod` | Script access via BigFile (extract / possibly override the game's Luna scripts). **Scripts only** — a full asset pipeline is out of scope (prior art covers it). **Extraction spike done** (see `docs/bigfile-scripts.md`). |
 
-See `docs/DetroitSDK-Plan.md` for the full plan, `docs/phase0-baseline.md` for
-the tooling baseline, `docs/script-model.md` for the scripting/frame model,
-`docs/phase2-injection.md` for injection + bootstrap, `docs/phase3-hooks.md`
-for the hook framework, `docs/lua-api-surface.md` for the observed Lua-visible
+See `docs/status.md` for the current build and phase state, `docs/hooks.md` for
+the hook framework, `docs/DetroitSDK-Plan.md` for the plan (decisions, target
+fingerprint, risks), `docs/phase0-baseline.md` for the tooling baseline,
+`docs/script-model.md` for the scripting/frame model, `docs/phase2-injection.md`
+for injection + bootstrap, `docs/lua-api-surface.md` for the observed Lua-visible
 `CppCall`/engine API surface, `docs/bigfile-scripts.md` for the shipped-script
 extraction, and `docs/code-audit.md` for the full-repository cleanup/dead-code
 audit.
 
-**Status (2026-10-17):** Phases 0-3 are complete and verified live. The Lua bridge
-*infrastructure* (injection, the `DBH` namespace, the per-frame callback, the
-`mods/*.lua` loader and the boot-crash quarantine) runs in the shipped Steam build.
-Phase 4 is **not closed** - the `CppCall` surface is still being mapped and the
-census is not yet saturated - but the **engine-return harvest (0.6.3) was verified
-live** in the 13:16 session and DBH's own variable read path now agrees with the
-engine's return values. On the mapping front, the **game's own Luna scripts are now
-extractable** from `BigFile`: `tools/bigfile/` pulls 18,258 Lua chunks out of
-`SCRIPT_COLLECTION` and the shipped scripts state the intended API directly (see
-`docs/bigfile-scripts.md`). See `docs/phase3-hooks.md` §25 (harvest run) and §24
-(the earlier reconciliation against the on-disk game logs).
+**Status (2026-10-18):** build **DBH 0.7.4**. Phases 0-3 are complete and verified
+live; the Lua bridge *infrastructure* (injection, the `DBH` namespace, the
+per-frame callback, the `mods/*.lua` loader and the boot-crash quarantine) runs in
+the shipped Steam build. Phase 4's goal — a mapped, validated call/API surface — is
+**in progress**: the `CppCall` census is not yet saturated and DBH's own read layer
+is thin, though the engine-return harvest was verified live in 0.6.3. The game's own
+Luna scripts are now extractable from `BigFile` via `tools/bigfile/` (18,258 Lua
+chunks). Current state, open work, and limitations are tracked in `docs/status.md`.
 
 ## Legal / ethical scope
 
@@ -98,5 +96,5 @@ powershell -ExecutionPolicy Bypass -File tools\install_proxy.ps1 install
 
 `DBHook.log` (next to the DLL) gets a versioned banner, resolved anchors, a
 `DBHook: online. N hook(s), M plugin(s), CFG=…` line, and the sample plugin's per-frame
-summary. See `docs/phase3-hooks.md` for the hook set and evidence; injection
+summary. See `docs/hooks.md` for the hook set and evidence; injection
 details are in `docs/phase2-injection.md`.

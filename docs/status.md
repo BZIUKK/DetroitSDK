@@ -1,0 +1,101 @@
+# Status — DetroitSDK
+
+Single source of truth for **what is built right now** and **what is open**.
+Everything here is derived from the code; if this file disagrees with the code,
+the code wins — and `tools/check_docs.py` will flag it.
+
+- **Current build: DBH `0.7.4`** (`src/DBHook/src/dbh_version.h`, macro
+  `DBHOOK_VERSION_STRING`).
+- **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
+  retail, x64, offline single-player.
+- **Version key (SHA-256):**
+  `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`.
+- **Toolchain:** MinGW-w64 UCRT (gcc/g++ 16.1.0) verified; the MSVC path is
+  retained but unverified.
+
+---
+
+## Phase status
+
+| Phase | State | Where |
+|---|---|---|
+| 0 — Tooling & baseline | **Done** | `docs/phase0-baseline.md` |
+| 1 — Script-model fingerprint | **Done** | `docs/script-model.md` |
+| 2 — Injection & bootstrap | **Done** | `docs/phase2-injection.md` |
+| 3 — Core hook framework | **Done** | `docs/hooks.md` |
+| 4 — Lua bridge | **Infra done; goal in progress** | `docs/hooks.md`, journal S13-S25 |
+| 5 — Hardening & distribution | **In progress** | journal S26 |
+
+- **Phase 3** is complete and verified live: version-keyed detours on the frame
+  loop and the script-event primitive, a typed event bus, a crash guard, and a
+  native plugin ABI. `verify_anchors` resolves 97/97 anchors, 0 failures.
+- **Phase 4**'s *infrastructure* runs in the shipped build (the `DBH` namespace,
+  the per-frame callback, the `mods/*.lua` loader, boot-crash quarantine). Its
+  *goal* — a mapped, validated call/API surface — is **not complete**: the
+  `CppCall` census is not saturated and DBH's own read layer is thin.
+- **Phase 5** hardening landed across 0.7.0-0.7.4 (below).
+
+## What shipped recently
+
+- **0.7.0** — per-mod `setfenv` environments, ~2 s hot reload, and recovery of
+  mod-issued `CppCall` faults (a Lua error instead of a crash).
+- **0.7.1-0.7.3** — fixes to the fault-recovery unwind: a mis-placed recovery
+  landing pad (re-fault loop), the skipped frames' non-volatile GPRs, and then
+  their `xmm6-15`. Details in the journal S26.7-S26.9.
+- **0.7.4** — persistent mod quarantine (stamped on name+mtime+size), deferred
+  shutdown, and a truthful hook mask.
+
+## Open work
+
+1. **Map the `CppCall` surface** and validate DBH's read path against the engine
+   (Phase 4 goal). `GetCI` (the hottest call, 60,061 static sites) remains
+   unresolved — no single statically-readable handler.
+2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)`, `DBH.Settings`, and
+   a live-state helper are **planned, not implemented**.
+3. **Plugin-module fault guard** — extend `InSelf` to registered plugin image
+   ranges so a plugin that faults in its own code is recovered (audit D4).
+4. **Script override question** — one live experiment: hook the engine's script
+   load path and confirm it reads a script fresh from `BigFile`.
+5. **Phase 5 remainder** — a mod manager, a release pipeline, and a live smoke
+   test of the 0.7.4 quarantine / deferred shutdown.
+
+See `docs/DetroitSDK-Plan.md` for decisions, the target fingerprint, risks, and
+the legal/ethical scope; `docs/archive/phase3-journal.md` for the full history.
+
+---
+
+## Known limitations
+
+The authoritative list is `docs/hooks.md` section 10. In brief: `SendEvent` never
+fires in normal play; the guard does not catch faults inside plugin modules; the
+per-thread read cache assumes long-lived regions; `thunks.S` is GNU-as only (the
+MSVC build skips the two thunk hooks).
+
+---
+
+## Documentation map
+
+| Read this | For |
+|---|---|
+| `docs/status.md` (this file) | current build, phase state, open work |
+| `docs/hooks.md` | the hook framework: hook set, detours, guard, plugin ABI, mod loader, `DBH` surface |
+| `docs/DetroitSDK-Plan.md` | decisions, target fingerprint, architecture, risks, legal scope |
+| `docs/script-model.md` | recovered scripting/frame model + name->RVA signature tables |
+| `docs/lua-api-surface.md` | observed Lua-visible `CppCall`/engine API surface |
+| `docs/bigfile-scripts.md` | `BigFile` format + shipped-script extraction |
+| `docs/phase0-baseline.md` | toolchain + version key baseline |
+| `docs/phase2-injection.md` | injection paths + bootstrap |
+| `docs/code-audit.md` | the repository audit (archived record) |
+| `docs/archive/phase3-journal.md` | chronological engineering journal (provenance only) |
+
+## Doc conventions
+
+- **Cite the code.** Any factual claim about behaviour must name a symbol or
+  `path:line` that exists under `src/`. Claims about the binary must carry the
+  exe SHA-256 above.
+- **Section refs are ASCII.** Use `S25`/`S3.4`, never the section-sign glyph
+  (U+00A7) — it mangles in Windows tooling and breaks copy/paste.
+- **State vs history.** Put current state in `docs/status.md`; put dated
+  sessions and superseded findings in the archive.
+- **Run the drift check:** `python tools/check_docs.py` flags docs that mention a
+  version, `docs/` path, or `src/` path the tree no longer has.

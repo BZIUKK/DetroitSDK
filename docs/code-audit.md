@@ -61,7 +61,7 @@ polish. ✅ = fixed in this pass, ⏸ = deferred with a recommendation.
 |---|---|---|---|---|
 | 12 | M | `README.md`, `CMakeLists.txt` | Both claimed the tree was "verified with MSVC 2022 and MinGW", but `docs/phase0-baseline.md` records MSVC/VS 2022 as **absent** and MinGW as the user-approved toolchain. | ✅ corrected to "MinGW verified; MSVC path retained but unverified" |
 | 13 | M | `docs/DetroitSDK-Plan.md` | Executable size stated as `58,986,328`; the real file is `57,986,328` (matches `phase0-baseline.md`). | ✅ corrected |
-| 14 | M | `docs/phase0-baseline.md` | Status still "in progress"; checklist had `[~]`/`[ ]` items; §6 "Open decisions" described a resolved choice; §5 referenced the now-removed `vcpkg.json`. | ✅ status → complete, checklist closed, §6 → "Decisions (resolved)", scaffold corrected |
+| 14 | M | `docs/phase0-baseline.md` | Status still "in progress"; checklist had `[~]`/`[ ]` items; S6 "Open decisions" described a resolved choice; S5 referenced the now-removed `vcpkg.json`. | ✅ status → complete, checklist closed, S6 → "Decisions (resolved)", scaffold corrected |
 | 15 | M | `.gitignore` | `analysis/logs/` rule stale after #10. | ✅ removed |
 | 16 | L | `tools/README.md` | `frida_recon_phase2.js` present but undocumented. | ✅ documented |
 
@@ -129,7 +129,7 @@ These were reviewed and found sound; they are noted so future passes do not
   `DBH_Event` (`plugin_host.cpp`).
 - **Per-thread readable-region cache** in `process_util.cpp` — the documented fix
   for the ~1.2 fps regression; the caveat about transient regions is recorded in
-  `docs/phase3-hooks.md` §12.
+  `docs/archive/phase3-journal.md` S12.
 - **Signals-only shutdown** (`bootstrap.cpp` `RequestShutdown` via
   `std::atomic` exchange) and the `DllMain` rule to only tear down on explicit
   unload.

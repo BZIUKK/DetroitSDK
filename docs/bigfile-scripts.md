@@ -3,8 +3,8 @@
 **Status (2026-10-17):** the container is parsed and the **entire Lua script
 bundle is extractable** (18,258 chunks / 8,593 scripts); the **name index** is
 built and the static **`CppCall` surface is decoded and correlated** against the
-live census (§7); and the **override-feasibility question is decided** on the
-evidence available, pending one live experiment (§8). A read-only reader
+live census (S7); and the **override-feasibility question is decided** on the
+evidence available, pending one live experiment (S8). A read-only reader
 (`tools/bigfile/`) walks `BigFile_PC.idx`, pulls the script containers out of the
 `.dat`/`.dNN` payloads, and every embedded Lua 5.1 chunk is found, parsed and
 dumpable with `tools/lua51_lundump.py`. The scripts are the **authoritative
@@ -43,7 +43,7 @@ fails loudly rather than mis-reading payloads.
 ## 2. Where the scripts live
 
 `SCRIPT_COLLECTION` (0x003F) is the primary bundle: 850 of its 855 entries hold
-**18,258 parseable Lua chunks** (~8.6 k distinct scripts; §3).
+**18,258 parseable Lua chunks** (~8.6 k distinct scripts; S3).
 
 The other two types that carry embedded Lua are now swept **exhaustively** —
 every stored byte, streamed straight out of a read-only mmap (`extract_lua.py
@@ -66,7 +66,7 @@ see through them: the `segs` variant (2,533 entries) is a zlib-deflate segment
 stream, and the larger `DC_INFO`/`DC_DATA` object containers store some of their
 sub-resources as LZMA blocks. Any Lua inside a compressed block is invisible to
 the sweep; reaching it needs the `DC_INFO`/`DC_DATA` framing decoded (a
-follow-on, §6). The raw sweep's `DATA_CONTAINER` total is therefore exactly the
+follow-on, S6). The raw sweep's `DATA_CONTAINER` total is therefore exactly the
 94 uncompressed `@FXEvent` chunks above — the zlib/LZMA containers are **out of
 reach of a raw scan**.
 
@@ -184,14 +184,14 @@ See `tools/bigfile/README.md`.
 - **The pivot is validated.** The shipped scripts authoritatively enumerate the
   API surface — method names, the `GC_*`/`GO_*` object model, controller wiring
   and `CppCall` argument shapes — so they can be used to *seed and validate* the
-  live census instead of only observing it. §7 records the correlation.
+  live census instead of only observing it. S7 records the correlation.
 - **Template identity is recoverable.** Each script carries both a 16-hex tag and
   a dashed template uuid; the two are the join key between scripts, `GO_*` object
   ids and the runtime `_create_template*` bridge calls. The name index records
   both.
 - **Next steps:** (1) name index — **done**, `script_api.py index`; (2) census
-  correlation — **done**, `script_api.py cppcalls`/`correlate` (§7); (3) the
-  override-feasibility question — **decided on the evidence available** (§8;
+  correlation — **done**, `script_api.py cppcalls`/`correlate` (S7); (3) the
+  override-feasibility question — **decided on the evidence available** (S8;
   needs one live experiment to close).
 
 ## 7. Name index and census correlation (2026-10-17)
@@ -227,20 +227,20 @@ site with `nargs = B - 1`, the method is the string in R(k+2)). Result over
 | distinct method names | **183** |
 | sites with a non-constant method | 0 |
 
-The **hottest method is `GetCI` (60,061 sites)** — the same call §20.1 of
-`docs/phase3-hooks.md` flagged as unexplained (it is the per-object "current
+The **hottest method is `GetCI` (60,061 sites)** — the same call S20.1 of
+`docs/archive/phase3-journal.md` flagged as unexplained (it is the per-object "current
 interface" fetch). Next: `ActivateObject` 45,849, `RegisterObject` 27,169,
 `InstantiateObjectPack` 27,167, `RegisterScriptEventOverride` 26,872,
 `GetVariableComInstance` 26,318.
 
-### 7.3 Correlation against the live census (`docs/lua-api-surface.md` §4)
+### 7.3 Correlation against the live census (`docs/lua-api-surface.md` S4)
 
 Joined against the 74 methods the live census recorded on named receivers:
 
 | Bucket | Count | Meaning |
 |---|---|---|
 | **confirmed** | **54** | in the census *and* named statically by a shipped script |
-| **script-only** | **129** | named by scripts, not seen in that census session (census grows; §24) |
+| **script-only** | **129** | named by scripts, not seen in that census session (census grows; S24) |
 | **census-only** | **20** | seen live, never named by a `SCRIPT_COLLECTION` script |
 
 The 54 confirmations also confirm the **arities**, independently of the live
@@ -285,7 +285,7 @@ Decision: **runtime substitution at the engine's script-load path is the viable
 route; rewriting `BigFile_PC.idx`/`.dat` in place is not a small job.** Evidence:
 
 1. **There is no spare room.** Every `SCRIPT_COLLECTION` entry has
-   `padded_size == 0` (§1) — the stored `size` is exact and the chunk stream
+   `padded_size == 0` (S1) — the stored `size` is exact and the chunk stream
    inside a container is packed. A replacement chunk of a different size cannot
    be written at the original offset without rebuilding the container and the
    index entry.
@@ -303,7 +303,7 @@ route; rewriting `BigFile_PC.idx`/`.dat` in place is not a small job.** Evidence
 
 Concretely, the load path is already localised in the analysis: the
 `runScript`/`scriptFile`/`scriptName` strings and the `genericScriptOwner`
-registry (`docs/script-model.md` §1), the `GenericFunctionToEvaluate` runtime
+registry (`docs/script-model.md` S1), the `GenericFunctionToEvaluate` runtime
 compiler, and the `GameManager` methods `AddBigFile`/`RemoveBigFile`/
 `AddContainer`/`RunLuaFile`. A Phase-4 follow-on would hook the point where a
 `SCRIPT_COLLECTION` resource is turned into a loaded chunk and substitute our
@@ -324,7 +324,7 @@ code hook, not an archive rewrite.
   not yet decoded).
 - `SEQUENCE` and `DATA_CONTAINER` are now swept **exhaustively**: `extract_lua.py
   sweep` streamed all 5,479 + 3,265 entries (360 MB + 26.28 GB) through a cached
-  read-only mmap, so no entry was materialised (§2). The 26.6 GB run is I/O-bound
+  read-only mmap, so no entry was materialised (S2). The 26.6 GB run is I/O-bound
   (tens of seconds warm, minutes cold), not RAM-bound.
 - The sweep is a **raw byte scan**, so it only sees Lua stored uncompressed. The
   bulk of `DATA_CONTAINER` is compressed (`segs` = zlib-deflate; the large

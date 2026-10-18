@@ -31,6 +31,10 @@ Offline helper tools:
   probe against synthetic objects (the boundary that decides whether a cached
   owner pointer is safe to hand back). Not part of the DLL build:
   `g++ -O1 -o probe_check.exe tools/probe_check.cpp`.
+- `check_docs.py` — doc-drift check. Flags docs that reference a path the tree no
+  longer has, mention a DBH version older than the code, or use the non-ASCII
+  section-sign glyph. Run `python tools/check_docs.py` (see `docs/status.md`,
+  "Doc conventions").
 - `bigfile/` — read-only `QUANTICDREAMTABINDEX` (`BigFile_PC.idx`) reader scoped
   to **extracting the game's Luna scripts**. `bigfile.py` parses the index and
   reads/by-type-lists/scans resources; `extract_lua.py` walks the script

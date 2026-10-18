@@ -1,7 +1,7 @@
 # Script model — Detroit: Become Human (ICE engine)
 
 Status: **Phase 1 complete** — string/bytecode model + Ghidra function model
-recorded (§3.4); the frame dispatcher and Lua host are named and located. A
+recorded (S3.4); the frame dispatcher and Lua host are named and located. A
 short Frida session confirmed the frame dispatcher dynamically.
 Date: 2026-10-15
 Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
@@ -89,7 +89,7 @@ Not present as strings (expected): `lua_pcall`, `luaL_newstate`, `package.loaded
   `@luna.lua` bootstrap chunk, and the **Luna VM service** (`DAT_142a14978`) that
   owns the live `lua_State*` array (`+0x58`). The host is `FUN_140545380`
   (`VM::CreateState`), first called from the VM constructor `FUN_140542610`
-  (see §3.4).
+  (see S3.4).
 - **H2 — Gameplay is data-driven, Lua as glue.** 🟡 **Refined**: gameplay scripts
   *are* Lua (Luna templates/instances/controllers), but they are driven by the
   C++ frame pipeline (`FP_SCRIPTCONTROLLERS_*`, `FP_UPDATEVARIABLES_*`,
@@ -98,7 +98,7 @@ Not present as strings (expected): `lua_pcall`, `luaL_newstate`, `package.loaded
 - **H3 — `GCP_SCRIPT_EVENT` / script-event overrides are central.** ✅
   `_raise_user_event` + `ScriptEventOverride*` are confirmed in Luna; the native
   carrier is `DAT_142a14358` with registrar `FUN_14045e8a0` and accessor
-  `FUN_1404341b0` (§3.4).
+  `FUN_1404341b0` (S3.4).
 - **H4 — `GS_VM_SERVICE` wraps the scripting VM.** ✅ `GS_VM_SERVICE` is a
   concrete engine service object (`DAT_142a14110`, ctor `FUN_140486b00`,
   accessor `FUN_140486cc0`) sitting alongside the separate Luna VM service
@@ -232,7 +232,7 @@ Identified by walking `luaopen_base`:
 | `FUN_1406c0b00` | **state allocator** (`lua_newstate`-shaped) | mallocs `0x268` via `FUN_1406b7540` (the allocator), fills the state struct, returns the pointer |
 | `FUN_1406c01a0` | **Lua REPL** | prints `lua_debug> `, `loadbuffer`+`pcall`; **no callers** (debug entry, likely dead) |
 
-`FUN_1406ba730` is called only from `0x140544860` (§ below); `FUN_1406c01a0`
+`FUN_1406ba730` is called only from `0x140544860` (S below); `FUN_1406c01a0`
 (the REPL) has **zero** callers — so the game does not use the interactive
 shell, it is a leftover debug path.
 
@@ -342,21 +342,21 @@ Registered Luna C functions (name → handler), in order:
 hash-table base (`+0x16588`/`+0x16590` bucket array for scripts, `+0x165b0`/
 `+0x165b8` for the VM service).
 
-### 3.5 Lua-surface cross-reference (Phase 4 recon, plan §7.7)
+### 3.5 Lua-surface cross-reference (Phase 4 recon, plan S7.7)
 
 _Recovered clean-room from the shipped exe - no live game, no hooks, no
 behaviour change. The authoritative name lists are the introspection tables in
-`docs/lua-api-surface.md` §1 and §4; this section ties each name to an RVA in
+`docs/lua-api-surface.md` S1 and S4; this section ties each name to an RVA in
 the binary and to an image-unique signature, so the Lua surface observed at
 runtime and the disassembly can be checked against one another._
 
-**Where the names come from.** `FUN_140544860` (`VM::RegisterLibraries`, §3.4)
+**Where the names come from.** `FUN_140544860` (`VM::RegisterLibraries`, S3.4)
 registers 41 C functions into Lua `_G` with
 `lua_pushcclosure(L, handler, 0)` (`FUN_1406b3690`) followed by
 `lua_setfield(L, LUA_GLOBALSINDEX /* 0xffffd8ee */, "name")`
 (`FUN_1406b3fe0`). Three of those - `assert`, `collectgarbage`, `getgccount` -
-are stock/runtime helpers and are excluded from §1, leaving 38 engine
-functions. The two remaining §1 names, `GetGameManager` and `InvokeFXEvent`,
+are stock/runtime helpers and are excluded from S1, leaving 38 engine
+functions. The two remaining S1 names, `GetGameManager` and `InvokeFXEvent`,
 are registered separately by `FUN_140702d50`. The 43 `GAME_ENGINE_SERVICE`
 methods are published by `FUN_140490a10` as
 `FUN_14059e0d0(param_1, "Name", "desc", &handler)`.
@@ -364,7 +364,7 @@ methods are published by `FUN_140490a10` as
 **Signature policy.** Every recon anchor stores its RVA plus the *shortest
 exact byte prefix at that RVA that occurs exactly once in the image* (mapped
 `LOAD_LIBRARY_AS_IMAGE_RESOURCE`-style; uniqueness proven offline by
-`tools/aob_lab.py`, 16-69 bytes). The RVA is authoritative for this build
+`tools/verify_anchors.cpp`, 16-69 bytes). The RVA is authoritative for this build
 (SHA-256 key); the signature is the cross-build fallback and the self-check.
 No non-unique signature was accepted, and no absolute VA is hardcoded: the
 table stores `module_base + RVA`.
@@ -376,7 +376,7 @@ signature with its RVA forced to 0. Result: **97/97 anchors resolve (83 recon +
 14 hook anchors), all 93 signature-bearing anchors are image-unique, failures
 0.**
 
-**Three hook-driving signatures hardened** (plan §7.7). The `GCP_SCRIPT_EVENT`
+**Three hook-driving signatures hardened** (plan S7.7). The `GCP_SCRIPT_EVENT`
 registrar (`FUN_14045e8a0`) and accessor (`FUN_1404341b0`) and `SendEvent`
 (`FUN_140549c30`) shared a *wildcarded* large-frame prologue with 263 / 295 / 9
 other sites. Those wildcards are now replaced by the exact image-unique tail
@@ -391,13 +391,13 @@ handler under several names: `QDT_Error`/`QDT_Warning` share the stock
 `ForceBreak`/`SetForceBreakOnAssert`/`ErrorHandler` share the retail `return 0`
 stub `FUN_140131250`.
 
-**Out of scope / still unresolved.** `QDScript` class-method mapping (§2,
-2,872 singletons) and the hot `GetCI` call (`docs/phase3-hooks.md` §20) are
+**Out of scope / still unresolved.** `QDScript` class-method mapping (S2,
+2,872 singletons) and the hot `GetCI` call (`docs/archive/phase3-journal.md` S20) are
 **not** part of this slice. `GetCI` is observed only on per-object `GO_*`
-receivers (§4) with no single statically-readable handler, so it is left
+receivers (S4) with no single statically-readable handler, so it is left
 explicitly unresolved rather than guessed.
 
-#### 3.5.1 The 40 §1 engine C functions (name -> RVA -> signature length)
+#### 3.5.1 The 40 S1 engine C functions (name -> RVA -> signature length)
 
 | Lua name | RVA | sig (B) | registered by |
 |---|---|---:|---|
@@ -494,13 +494,13 @@ explicitly unresolved rather than guessed.
 `kNamedAnchors[]` in `tools/recon_named_anchors.cpp` (tool-only, so the table is
 not linked into `DBHook.dll`). The 43 methods are the
 *complete* published table, a superset of the 10-method live census in
-`docs/lua-api-surface.md` §4.
+`docs/lua-api-surface.md` S4.
 
 ---
 
 ## 4. Hook-point shortlist (drives Phase 3/4)
 
-_String-level, now upgraded with function evidence (§3.4)._
+_String-level, now upgraded with function evidence (S3.4)._
 
 | # | Hook point | Address / global | Why |
 |---|---|---|---|
