@@ -78,8 +78,10 @@ the code wins — and `tools/check_docs.py` will flag it.
    (`docs/qdlua-tool.md` S12) — a DBHook-added script template registers through
    `QDR.Luna._create_template`, instantiates on a live game object, and its
    `OnRegistered`/`OnInit`/`OnUnregistered` handlers execute through Luna's own
-   dispatch, with clean teardown. Next is the thin decompiler (**M3**), then the
-   replace-a-chunk spike (**M5**).
+   dispatch, with clean teardown. **M3 done** (`docs/qdlua-tool.md` S13):
+   `tools/lua51_decomp.py` turns a shipped chunk back into readable Lua, using
+   the chunk's debug info for real local names and line annotations, validated
+   against the exe's `@luna.lua`. Next is the replace-a-chunk spike (**M5**).
 7. **MIT release tasks** — add the root `LICENSE`, keep third-party notices
    (MinHook is BSD-2), and confirm no game-derived data is tracked.
 

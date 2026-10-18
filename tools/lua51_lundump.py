@@ -45,7 +45,7 @@ class Reader:
 
 class Proto:
     __slots__ = ("source", "linedef", "lastlinedef", "nups", "numparams", "is_vararg",
-                 "maxstack", "code", "consts", "protos", "upvalues")
+                 "maxstack", "code", "consts", "protos", "upvalues", "lines", "locvars")
 
     def __init__(self):
         self.source = None
@@ -59,6 +59,9 @@ class Proto:
         self.consts: list[tuple[str, object]] = []
         self.protos: list["Proto"] = []
         self.upvalues: list[str | None] = []
+        # Debug info (present only when the chunk was compiled with it).
+        self.lines: list[int] = []                      # source line per instruction
+        self.locvars: list[tuple[str, int, int]] = []   # (name, startpc, endpc)
 
     def strings(self):
         """Yield every string constant (and the source name) in this subtree."""
@@ -153,12 +156,11 @@ class Lundump:
         nproto = self.read_int()
         p.protos = [self._read_proto() for _ in range(nproto)]
         nline = self.read_int()
-        self.r.p += nline * self.size_int
+        p.lines = [self.read_int() for _ in range(nline)]
         nloc = self.read_int()
         for _ in range(nloc):
-            self.read_string()
-            self.read_int()
-            self.read_int()
+            name = self.read_string()
+            p.locvars.append((name, self.read_int(), self.read_int()))
         nup = self.read_int()
         p.upvalues = [self.read_string() for _ in range(nup)]
         return p

@@ -1,0 +1,953 @@
+#!/usr/bin/env python3
+"""Lua 5.1 bytecode -> Lua source (clean-room, MIT).
+
+Built on `tools/lua51_lundump.py` (parser, knows the engine's 4-byte
+`lua_Number`) and the public Lua 5.1 opcode layout. No third-party decompiler
+code is used.
+
+What it does:
+
+- recovers statements, expressions, calls, table constructors, closures
+- recovers `if`/`elseif`/`else`, `while`, `repeat`, numeric `for`,
+  generic `for`, and `break` from the jump structure
+- uses the chunk's **debug info** when present: local variable names from the
+  `locvars` table and source lines from the line table (the shipped `BigFile`
+  scripts carry both)
+- falls back to `tN` temporaries when a chunk has no debug info
+
+This is the "thin" decompiler of `docs/qdlua-tool.md` S3: it is meant to make a
+shipped script readable and editable, not to be a provably exact decompiler.
+Constructs it cannot structure are left as a comment rather than silently
+dropped.
+
+Usage:
+    py -3 tools/lua51_decomp.py <file.luac> [--offset 0x0] [--lines]
+    py -3 tools/lua51_decomp.py --scan <binary> <file_offset_hex> [--lines]
+"""
+from __future__ import annotations
+
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from lua51_disasm import OPCODES, fields  # noqa: E402
+from lua51_lundump import Lundump, Proto  # noqa: E402
+
+OPS = {name: i for i, (name, _mode) in enumerate(OPCODES)}
+
+P_OR, P_AND, P_CMP, P_CONCAT = 1, 2, 3, 4
+P_ADD, P_MUL, P_UNARY, P_POW = 5, 6, 7, 8
+P_ATOM = 90
+
+KEYWORDS = set("""and break do else elseif end false for function if in local nil
+not or repeat return then true until while""".split())
+
+
+# ---------------------------------------------------------------- primitives
+
+class E:
+    """An expression: rendered text + the precedence needed to re-parenthesise."""
+
+    __slots__ = ("s", "p", "neg")
+
+    def __init__(self, s: str, p: int = P_ATOM, neg: "E | None" = None):
+        self.s = s
+        self.p = p
+        self.neg = neg
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"E({self.s!r})"
+
+
+class Table:
+    __slots__ = ("items", "fields", "open")
+
+    def __init__(self):
+        self.items: list[E] = []
+        self.fields: list[tuple[str, E]] = []
+        self.open = True
+
+    def src(self) -> str:
+        """Relative-indented source: fields at +1 level, closing brace at 0."""
+        parts = [v.s for v in self.items] + [f"{k} = {v.s}" for k, v in self.fields]
+        if not parts:
+            return "{}"
+        one = "{ " + ", ".join(parts) + " }"
+        if len(one) <= 100 and "\n" not in one:
+            return one
+        pad = "  "
+        body = "".join(pad + p.replace("\n", "\n" + pad) + ",\n" for p in parts)
+        return "{\n" + body + "}"
+
+
+def _bare_return(line: str) -> bool:
+    t = line.strip()
+    if "  -- L" in t:
+        t = t.split("  -- L")[0].rstrip()
+    return t == "return"
+
+
+class Multi:
+    """A call/vararg that produced a variable number of results."""
+
+    __slots__ = ("src",)
+
+    def __init__(self, src: str):
+        self.src = src
+
+
+class Method:
+    __slots__ = ("obj", "name")
+
+    def __init__(self, obj: E, name: str):
+        self.obj = obj
+        self.name = name
+
+
+def paren(e: E, need: int) -> str:
+    return f"({e.s})" if e.p < need else e.s
+
+
+def binop(op: str, left: E, right: E, prec: int, right_assoc: bool = False) -> E:
+    if right_assoc:
+        ls = paren(left, prec + 1)
+        rs = paren(right, prec)
+    else:
+        ls = paren(left, prec)
+        rs = paren(right, prec + 1)
+    return E(f"{ls} {op} {rs}", prec)
+
+
+CMP_NEG = {"==": "~=", "~=": "==", "<": ">=", ">=": "<", "<=": ">", ">": "<="}
+
+
+def cmpop(op: str, left: E, right: E) -> E:
+    txt = f"{paren(left, P_CMP)} {op} {paren(right, P_CMP + 1)}"
+    pos = E(txt, P_CMP)
+    if op in CMP_NEG:
+        ntxt = f"{paren(left, P_CMP)} {CMP_NEG[op]} {paren(right, P_CMP + 1)}"
+        neg = E(ntxt, P_CMP, pos)
+        pos.neg = neg
+    return pos
+
+
+def negate(e: E) -> E:
+    if e.neg is not None:
+        return e.neg
+    return E(f"not {paren(e, P_UNARY)}", P_UNARY, e)
+
+
+def num_text(v: float) -> str:
+    if v != v:
+        return "(0/0)"
+    if v == float("inf"):
+        return "(1/0)"
+    if v == float("-inf"):
+        return "(-1/0)"
+    if float(v).is_integer() and abs(v) < 1e15:
+        return str(int(v))
+    for digits in range(1, 10):
+        s = f"{v:.{digits}g}"
+        try:
+            if struct.unpack("<f", struct.pack("<f", float(s)))[0] == v:
+                return s
+        except (ValueError, OverflowError):
+            pass
+    return repr(v)
+
+
+def quote(s: str) -> str:
+    out = ['"']
+    for ch in s:
+        o = ord(ch)
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif 32 <= o < 127:
+            out.append(ch)
+        else:
+            out.append("\\%03d" % (o & 0xFF))
+    out.append('"')
+    return "".join(out)
+
+
+def ident_ok(name: str) -> bool:
+    return name.isidentifier() and name not in KEYWORDS
+
+
+def global_text(name: str) -> str:
+    return name if ident_ok(name) else f"_G[{quote(name)}]"
+
+
+def field_text(obj: E, key: E) -> str:
+    """obj.key when the key is a plain string, else obj[key]."""
+    if key.p >= P_ATOM and key.s.startswith('"'):
+        try:
+            raw = key.s[1:-1]
+        except IndexError:
+            raw = ""
+        if ident_ok(raw) and "\\" not in raw:
+            return E(f"{paren(obj, P_ATOM)}.{raw}", P_ATOM)
+    return E(f"{paren(obj, P_ATOM)}[{key.s}]", P_ATOM)
+
+
+# ---------------------------------------------------------------- options
+
+class Options:
+    show_lines = False
+
+
+# ---------------------------------------------------------------- per function
+
+class Fn:
+    def __init__(self, opts: Options, proto: Proto):
+        self.o = opts
+        self.p = proto
+        self.regs: dict[int, E | Table | Multi] = {}
+        self.last_write: dict[int, int] = {}
+        self.out: list[str] = []
+        self.temps: set[int] = set()
+        self.suppress: set[tuple[int, int]] = set()
+        self.loops = self._find_loops()
+        self._loc_cache: dict[int, dict[int, str]] = {}
+        self.pending: dict[int, list[tuple[int, str, E]]] = {}
+        self.depth = 0
+
+    # -- helpers ----------------------------------------------------------
+
+    def f(self, pc: int):
+        return fields(self.p.code[pc])
+
+    def ins_name(self, pc: int) -> str:
+        op = self.p.code[pc] & 0x3F
+        return OPCODES[op][0] if op < len(OPCODES) else "?"
+
+    def locals_at(self, pc: int) -> dict[int, str]:
+        if pc in self._loc_cache:
+            return self._loc_cache[pc]
+        names: dict[int, str] = {}
+        i = 0
+        for name, start, end in self.p.locvars:
+            if start <= pc < end:
+                names[i] = name if name and ident_ok(name) else f"l{i}"
+                i += 1
+        self._loc_cache[pc] = names
+        return names
+
+    def as_e(self, v) -> E:
+        if v is None:
+            return E("nil")
+        if isinstance(v, E):
+            return v
+        if isinstance(v, Table):
+            v.open = False
+            return E(v.src())
+        if isinstance(v, Multi):
+            return E(v.src)
+        if isinstance(v, Method):
+            return E(f"{paren(v.obj, P_ATOM)}:{v.name}")
+        return E(str(v))
+
+    def reg(self, r: int, pc: int) -> E:
+        loc = self.locals_at(pc)
+        if r in loc:
+            return E(loc[r])
+        v = self.regs.get(r)
+        if v is None:
+            self.temps.add(r)
+            return E(f"t{r}")
+        return self.as_e(v)
+
+    def ktext(self, k: int) -> E:
+        if not (0 <= k < len(self.p.consts)):
+            return E(f"K{k}")
+        kind, val = self.p.consts[k]
+        if kind == "str":
+            return E(quote(val))
+        if kind == "num":
+            return E(num_text(val))
+        if kind == "bool":
+            return E("true" if val else "false")
+        return E("nil")
+
+    def rk_e(self, x: int, pc: int) -> E:
+        if x & 0x100:
+            return self.ktext(x - 0x100)
+        return self.reg(x, pc)
+
+    def top(self) -> int:
+        regs = [r for r, v in self.regs.items() if v is not None]
+        return max(regs) if regs else 0
+
+    def _find_loops(self) -> dict[int, int]:
+        loops: dict[int, int] = {}
+        code = self.p.code
+        for pc, ins in enumerate(code):
+            op, _a, _b, _c, _bx, sbx = fields(ins)
+            if op == OPS["JMP"] and sbx < 0:
+                target = pc + 1 + sbx
+                if target >= 0:
+                    loops[target] = pc + 1
+            elif op == OPS["FORLOOP"]:
+                target = pc + 1 + sbx
+                if target >= 1:
+                    loops[target - 1] = pc + 1
+        return loops
+
+    def is_cond(self, pc: int) -> bool:
+        if pc >= len(self.p.code):
+            return False
+        nm = self.ins_name(pc)
+        if nm in ("EQ", "LT", "LE"):
+            return True
+        if nm in ("TEST", "TESTSET"):
+            return pc + 1 < len(self.p.code) and self.ins_name(pc + 1) in ("JMP", "TEST", "TESTSET")
+        return False
+
+    def jump_target(self, pc: int) -> int:
+        return pc + 1 + self.f(pc)[5]
+
+    # -- emission ---------------------------------------------------------
+
+    def emit(self, depth: int, text: str, pc: int | None = None) -> None:
+        if self.o.show_lines and pc is not None and pc < len(self.p.lines):
+            text = f"{text}  -- L{self.p.lines[pc]}"
+        if "\n" in text:
+            text = text.replace("\n", "\n" + "  " * depth)
+        self.out.append("  " * depth + text)
+
+    # -- declarations -----------------------------------------------------
+
+    def declare(self, pc: int, depth: int) -> None:
+        if pc == 0:
+            return
+        prev = self.locals_at(pc - 1)
+        cur = self.locals_at(pc)
+        new = [(r, n) for r, n in sorted(cur.items())
+               if r not in prev and (pc, r) not in self.suppress]
+        if not new:
+            return
+        inits = []
+        for r, name in new:
+            v = self.regs.get(r)
+            fresh = self.last_write.get(r, -1) < pc
+            if v is not None and fresh:
+                e = E(v.src) if isinstance(v, Multi) else self.as_e(v)
+                inits.append((r, name, e))
+            else:
+                inits.append((r, name, None))
+        if all(e is not None for _r, _n, e in inits):
+            names = ", ".join(n for _r, n, _e in inits)
+            vals = ", ".join(e.s for _r, _n, e in inits)
+            self.emit(depth, f"local {names} = {vals}", pc)
+        else:
+            names = ", ".join(n for _r, n, _e in inits)
+            self.emit(depth, f"local {names}", pc)
+            for _r, name, e in inits:
+                if e is not None:
+                    self.emit(depth, f"{name} = {e.s}", pc)
+        for r, name in new:
+            self.regs[r] = E(name)
+            self.last_write[r] = pc
+
+    def flush(self, pc: int, regs_written) -> None:
+        loc = self.locals_at(pc)
+        for r in regs_written:
+            if r not in loc:
+                continue
+            name = loc[r]
+            v = self.regs.get(r)
+            if v is None:
+                continue
+            e = self.as_e(v)
+            if e.s == name:
+                continue
+            self.emit(self.depth, f"{name} = {e.s}", pc)
+            self.regs[r] = E(name)
+
+    # -- values -----------------------------------------------------------
+
+    def values(self, a: int, b: int, pc: int) -> list[E]:
+        if b > 0:
+            out: list[E] = []
+            for r in range(a, a + b - 1):
+                v = self.regs.get(r)
+                if isinstance(v, Multi):
+                    # a call/vararg expands here and owns every later slot
+                    out.append(E(v.src))
+                    break
+                out.append(self.reg(r, pc))
+            return out
+        out: list[E] = []
+        v = self.regs.get(a)
+        if isinstance(v, Multi):
+            return [E(v.src)]
+        out.append(self.reg(a, pc))
+        for r in range(a + 1, self.top() + 1):
+            vv = self.regs.get(r)
+            if vv is None:
+                continue
+            if isinstance(vv, Multi):
+                # the call expands into this and every later argument slot
+                out.append(E(vv.src))
+                break
+            out.append(self.as_e(vv))
+        return out
+
+    def call_text(self, fnval, args: list[E]) -> str:
+        if isinstance(fnval, Method):
+            # R(A+1) holds the receiver; `obj:name(...)` supplies it implicitly.
+            argt = ", ".join(x.s for x in args[1:])
+            return f"{paren(fnval.obj, P_ATOM)}:{fnval.name}({argt})"
+        argt = ", ".join(x.s for x in args)
+        f = self.as_e(fnval)
+        if f.p < P_ATOM:
+            f = E(f"({f.s})")
+        return f"{f.s}({argt})"
+
+    def table(self, r: int) -> Table:
+        v = self.regs.get(r)
+        if isinstance(v, Table):
+            return v
+        t = Table()
+        self.regs[r] = t
+        return t
+
+    # -- use analysis -----------------------------------------------------
+
+    def reads_reg(self, pc: int, r: int) -> bool:
+        op, a, b, c, _bx, _sbx = self.f(pc)
+        nm = OPCODES[op][0]
+
+        def rk(x: int) -> bool:
+            return not (x & 0x100) and x == r
+
+        if nm in ("MOVE", "UNM", "NOT", "LEN"):
+            return b == r
+        if nm == "GETTABLE":
+            return rk(b) or rk(c)
+        if nm == "SETTABLE":
+            return rk(b) or rk(c)
+        if nm == "SELF":
+            return rk(b)
+        if nm in ("ADD", "SUB", "MUL", "DIV", "MOD", "POW", "EQ", "LT", "LE"):
+            return rk(b) or rk(c)
+        if nm == "CONCAT":
+            return b <= r <= c
+        if nm in ("CALL", "TAILCALL"):
+            return b == 0 or (a + 1) <= r < (a + b)
+        if nm == "RETURN":
+            return b == 0 or (b > 1 and a <= r < a + b - 1)
+        if nm == "SETLIST":
+            return b == 0 or (a + 1) <= r < (a + b)
+        if nm in ("SETGLOBAL", "SETUPVAL"):
+            return a == r
+        if nm == "TEST":
+            return a == r
+        if nm == "TESTSET":
+            return a == r or b == r
+        return False
+
+    def consumed(self, pc: int, r: int) -> bool:
+        """Is the value written to register r at pc used afterwards?"""
+        nxt = pc + 1
+        if nxt >= len(self.p.code):
+            return False
+        if r not in self.locals_at(pc) and r in self.locals_at(nxt):
+            return True
+        if self.reads_reg(nxt, r):
+            return True
+        if self.ins_name(nxt) == "JMP":
+            tgt = self.jump_target(nxt)
+            if 0 <= tgt < len(self.p.code) and self.reads_reg(tgt, r):
+                return True
+        return False
+
+    # -- condition recovery ----------------------------------------------
+
+    def cond_branch(self, pc: int):
+        """Return (condition-to-jump, jump-target, fallthrough-pc)."""
+        op, a, b, c, _bx, sbx = self.f(pc)
+        nm = OPCODES[op][0]
+        if nm in ("TEST", "TESTSET"):
+            e = self.reg(b, pc) if nm == "TESTSET" else self.reg(a, pc)
+            if nm == "TESTSET":
+                self.regs[a] = e
+                self.last_write[a] = pc
+            # lvm.c: jump when (is_false != C); C=0 -> on false, C=1 -> on true.
+            jc = e if c == 1 else negate(e)
+            return jc, self.jump_target(pc + 1), pc + 2
+        if nm in ("EQ", "LT", "LE"):
+            sym = {"EQ": "==", "LT": "<", "LE": "<="}[nm]
+            cmp = cmpop(sym, self.rk_e(b, pc), self.rk_e(c, pc))
+            # lvm.c: jump when (cmp == A); A=1 -> on true, A=0 -> on false.
+            jc = cmp if a == 1 else negate(cmp)
+            return jc, self.jump_target(pc + 1), pc + 2
+        return E("true"), pc + 1, pc + 2
+
+    def read_cond(self, pc: int, stop: int):
+        """Walk value instructions up to the conditional at/after pc."""
+        test_pc = pc
+        while test_pc < stop and not self.is_cond(test_pc):
+            self.exec_silent(test_pc)
+            test_pc += 1
+        if test_pc >= stop:
+            return E("true"), stop, stop
+        jump_if, tgt, _nxt = self.cond_branch(test_pc)
+        return jump_if, tgt, test_pc
+
+    def cond_target(self, pc: int):
+        op, _a, _b, _c, _bx, sbx = self.f(pc)
+        nm = OPCODES[op][0]
+        if nm in ("TEST", "TESTSET"):
+            if sbx == 0 and pc + 1 < len(self.p.code):
+                return self.jump_target(pc + 1)
+            return pc + 1 + sbx
+        if nm in ("EQ", "LT", "LE") and pc + 1 < len(self.p.code):
+            return self.jump_target(pc + 1)
+        return None
+
+    def exec_silent(self, pc: int) -> None:
+        self.depth += 0
+        old = self.out
+        self.out = []
+        try:
+            self.step(pc, 0)
+        finally:
+            self.out = old
+
+    # -- main loop --------------------------------------------------------
+
+    def run(self, start: int, end: int, depth: int) -> None:
+        self.depth = depth
+        pc = start
+        guard = 0
+        while pc < end:
+            guard += 1
+            if guard > 200000:
+                self.emit(depth, "-- decompiler guard: giving up here")
+                return
+            if pc in self.pending:
+                for (reg, op, old) in self.pending.pop(pc):
+                    cur = self.regs.get(reg)
+                    right = self.as_e(cur) if cur is not None else E("nil")
+                    prec = P_OR if op == "or" else P_AND
+                    self.regs[reg] = binop(op, old, right, prec)
+            self.declare(pc, depth)
+            nm = self.ins_name(pc)
+
+            if nm == "FORPREP":
+                pc = self.emit_numeric_for(pc, end, depth)
+                continue
+            if nm == "JMP" and self._is_generic_for(pc):
+                pc = self.emit_generic_for(pc, depth)
+                continue
+            if pc in self.loops and self.loops[pc] <= end:
+                pc = self.emit_loop(pc, self.loops[pc], depth)
+                continue
+            if self.is_cond(pc):
+                op2, _a2, _b2, _c2, _bx2, sbx2 = self.f(pc)
+                value_test = (OPCODES[op2][0] == "TESTSET" and sbx2 == 0)
+                if not value_test:
+                    nxt = self.emit_if(pc, end, depth)
+                    if nxt is not None:
+                        pc = nxt
+                        continue
+            pc = self.step(pc, depth)
+
+    def step(self, pc: int, depth: int) -> int:
+        op, a, b, c, bx, sbx = self.f(pc)
+        nm = OPCODES[op][0]
+        written: list[int] = []
+
+        def put(r: int, v) -> None:
+            self.regs[r] = v
+            self.last_write[r] = pc
+            written.append(r)
+
+        if nm == "MOVE":
+            put(a, self.reg(b, pc))
+        elif nm == "LOADK":
+            put(a, self.ktext(bx))
+        elif nm == "LOADBOOL":
+            put(a, E("true" if b else "false"))
+            if c:
+                return pc + 2
+        elif nm == "LOADNIL":
+            for r in range(a, b + 1):
+                put(r, E("nil"))
+        elif nm == "GETUPVAL":
+            put(a, E(self.upval_name(b)))
+        elif nm == "GETGLOBAL":
+            put(a, E(global_text(self.const_str(bx), )))
+        elif nm == "GETTABLE":
+            put(a, field_text(self.rk_e(b, pc), self.rk_e(c, pc)))
+        elif nm == "SETGLOBAL":
+            self.emit(depth, f"{global_text(self.const_str(bx))} = {self.as_e(self.regs.get(a)).s}", pc)
+        elif nm == "SETUPVAL":
+            self.emit(depth, f"{self.upval_name(b)} = {self.as_e(self.regs.get(a)).s}", pc)
+        elif nm == "SETTABLE":
+            key = self.rk_e(b, pc)
+            val = self.rk_e(c, pc)
+            raw = self.regs.get(a)
+            if isinstance(raw, Table):
+                raw.fields.append((self.field_label(key), val))
+            else:
+                target = field_text(self.reg(a, pc), key)
+                self.emit(depth, f"{target.s} = {val.s}", pc)
+        elif nm == "SELF":
+            obj = self.rk_e(b, pc)
+            put(a + 1, obj)
+            put(a, Method(obj, self.field_label(self.rk_e(c, pc), dot=True)))
+        elif nm in ("ADD", "SUB", "MUL", "DIV", "MOD", "POW"):
+            sym = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/", "MOD": "%", "POW": "^"}[nm]
+            prec = P_POW if nm == "POW" else (P_MUL if nm in ("MUL", "DIV", "MOD") else P_ADD)
+            put(a, binop(sym, self.rk_e(b, pc), self.rk_e(c, pc), prec, right_assoc=(nm == "POW")))
+        elif nm == "UNM":
+            put(a, E(f"-{paren(self.reg(b, pc), P_UNARY)}", P_UNARY))
+        elif nm == "NOT":
+            put(a, negate(self.reg(b, pc)))
+        elif nm == "LEN":
+            put(a, E(f"#{paren(self.reg(b, pc), P_UNARY)}", P_UNARY))
+        elif nm == "CONCAT":
+            parts = [self.reg(r, pc) for r in range(b, c + 1)]
+            expr = parts[0]
+            for nxt in parts[1:]:
+                expr = binop("..", expr, nxt, P_CONCAT, right_assoc=True)
+            put(a, expr)
+        elif nm == "NEWTABLE":
+            put(a, Table())
+        elif nm == "SETLIST":
+            tbl = self.table(a)
+            vals = self.values(a + 1, b, pc)
+            tbl.items.extend(vals)
+            if c == 0:
+                # next word is the raw block index
+                return pc + 2
+        elif nm == "CALL":
+            args = self.values(a + 1, b, pc)
+            fnval = self.regs.get(a)
+            text = self.call_text(fnval if fnval is not None else E(f"t{a}"), args)
+            if c == 1 or not self.consumed(pc, a):
+                # expression-statement: Lua still materialises one result in A
+                self.emit(depth, text, pc)
+                self.regs[a] = E(text)
+                self.last_write[a] = pc
+            elif c == 2:
+                put(a, E(text))
+            else:
+                put(a, Multi(text))
+        elif nm == "TAILCALL":
+            args = self.values(a + 1, b, pc)
+            fnval = self.regs.get(a)
+            self.emit(depth, "return " + self.call_text(fnval if fnval is not None else E(f"t{a}"), args), pc)
+        elif nm == "RETURN":
+            vals = self.values(a, b, pc)
+            if not vals or (len(vals) == 1 and vals[0].s == "nil"):
+                self.emit(depth, "return", pc)
+            else:
+                self.emit(depth, "return " + ", ".join(v.s for v in vals), pc)
+        elif nm == "VARARG":
+            if b == 0:
+                put(a, Multi("..."))
+            elif b == 1:
+                pass
+            else:
+                put(a, E("..."))
+        elif nm == "CLOSURE":
+            child = self.p.protos[bx]
+            put(a, self.closure(child, depth))
+            # upvalue binding pseudo-instructions follow
+            upc = len(child.upvalues)
+            for k in range(upc):
+                pc2 = pc + 1 + k
+                if pc2 < len(self.p.code):
+                    o2, _a2, b2, _c2, _bx2, _sbx2 = self.f(pc2)
+                    if OPCODES[o2][0] == "MOVE":
+                        self.regs[b2] = self.reg(b2, pc2)
+            return pc + 1 + upc
+        elif nm == "CLOSE":
+            pass
+        elif nm == "JMP":
+            tgt = pc + 1 + sbx
+            if self.loops and tgt == max(self.loops.values()) and tgt > pc:
+                self.emit(depth, "break", pc)
+            elif tgt < pc:
+                pass
+            else:
+                return tgt
+        elif nm == "TESTSET":
+            if sbx == 0 and pc + 1 < len(self.p.code) and self.ins_name(pc + 1) == "JMP":
+                old = self.reg(b, pc)
+                put(a, old)
+                target = self.jump_target(pc + 1)
+                self.pending.setdefault(target, []).append(
+                    (a, "or" if c == 1 else "and", old))
+                return pc + 2
+            self.cond_branch(pc)
+            return pc + 2
+        elif nm == "TEST":
+            self.cond_branch(pc)
+            return pc + 2
+        elif nm in ("EQ", "LT", "LE"):
+            return pc + 2
+        else:
+            self.emit(depth, f"-- unhandled {nm} {a} {b} {c}", pc)
+
+        self.flush(pc, written)
+        return pc + 1
+
+    # -- naming -----------------------------------------------------------
+
+    def const_str(self, k: int) -> str:
+        if 0 <= k < len(self.p.consts):
+            kind, val = self.p.consts[k]
+            if kind == "str":
+                return val
+        return f"K{k}"
+
+    def upval_name(self, i: int) -> str:
+        if 0 <= i < len(self.p.upvalues) and self.p.upvalues[i]:
+            return self.p.upvalues[i]
+        return f"U{i}"
+
+    def field_label(self, key: E, dot: bool = False) -> str:
+        if key.s.startswith('"') and key.s.endswith('"') and len(key.s) >= 2:
+            raw = key.s[1:-1]
+            if ident_ok(raw):
+                return raw
+        return f"[{key.s}]"
+
+    def closure(self, child: Proto, depth: int = 0) -> E:
+        """Relative-indented closure: body at +1 level, `end` at 0."""
+        sub = Fn(self.o, child)
+        sig = self.signature(child)
+        sub.run(0, len(child.code), 0)
+        lines = list(sub.out)
+        while lines and (not lines[-1].strip() or _bare_return(lines[-1])):
+            lines.pop()
+        body = "\n".join("  " + ln for ln in lines) if lines else ""
+        text = f"function({sig})"
+        if body:
+            text += "\n" + body + "\nend"
+        else:
+            text += " end"
+        return E(text)
+
+    def signature(self, proto: Proto) -> str:
+        loc = {}
+        i = 0
+        for name, start, _end in proto.locvars:
+            if start == 0:
+                loc[i] = name if name and ident_ok(name) else f"l{i}"
+                i += 1
+        params = [loc.get(k, f"l{k}") for k in range(proto.numparams)]
+        if proto.is_vararg:
+            params.append("...")
+        return ", ".join(params)
+
+    # -- constructs -------------------------------------------------------
+
+    def emit_numeric_for(self, pc: int, end: int, depth: int) -> int:
+        _op, a, _b, _c, _bx, sbx = self.f(pc)
+        forloop = pc + 1 + sbx
+        init = self.reg(a, pc)
+        limit = self.reg(a + 1, pc)
+        step = self.reg(a + 2, pc)
+        var_reg = a + 3
+        name = self.locals_at(pc + 1).get(var_reg)
+        if not name:
+            self.temps.add(var_reg)
+            name = f"t{var_reg}"
+        head = f"for {name} = {init.s}, {limit.s}"
+        if not (step.s == "1"):
+            head += f", {step.s}"
+        self.emit(depth, head + " do", pc)
+        self.suppress.add((pc + 1, var_reg))
+        self.regs[var_reg] = E(name)
+        self.run(pc + 1, forloop, depth + 1)
+        self.emit(depth, "end")
+        return forloop + 1
+
+    def _is_generic_for(self, pc: int) -> bool:
+        tgt = self.jump_target(pc)
+        return 0 <= tgt < len(self.p.code) and self.ins_name(tgt) == "TFORLOOP" and tgt > pc
+
+    def emit_generic_for(self, pc: int, depth: int) -> int:
+        tfor = self.jump_target(pc)
+        _op, a, _b, c, _bx, _sbx = self.f(tfor)
+        exprs = [self.reg(a + k, pc) for k in range(3)]
+        if exprs[1].s == "nil":
+            exprs = exprs[:1]
+        elif exprs[2].s == "nil":
+            exprs = exprs[:2]
+        names = []
+        for k in range(c):
+            r = a + 3 + k
+            nm = self.locals_at(pc + 1).get(r) or f"t{r}"
+            self.suppress.add((pc + 1, r))
+            self.regs[r] = E(nm)
+            names.append(nm)
+        self.emit(depth, f"for {', '.join(names)} in {', '.join(e.s for e in exprs)} do", pc)
+        self.run(pc + 1, tfor, depth + 1)
+        self.emit(depth, "end")
+        return tfor + 2
+
+    def emit_loop(self, pc: int, end_pc: int, depth: int) -> int:
+        last = end_pc - 1
+        back = last >= pc and self.ins_name(last) == "JMP" and self.jump_target(last) == pc
+        is_repeat = (back and last - 1 >= pc and self.is_cond(last - 1)
+                     and self.cond_target(last - 1) == end_pc)
+        if is_repeat:
+            cond_pc = last - 1
+            start = cond_pc
+            line = self.p.lines[cond_pc] if cond_pc < len(self.p.lines) else -1
+            while (start > pc and start - 1 < len(self.p.lines)
+                   and self.p.lines[start - 1] == line and not self.is_cond(start - 1)):
+                start -= 1
+            self.out.append("  " * depth + "repeat")
+            self.run(pc, start, depth + 1)
+            for p in range(start, cond_pc):
+                self.exec_silent(p)
+            jump_if, _tgt, _nxt = self.cond_branch(cond_pc)
+            self.emit(depth, f"until {negate(jump_if).s}")
+            return end_pc
+        cond, tgt, test_pc = self.read_cond(pc, end_pc)
+        if tgt == end_pc and test_pc < end_pc:
+            self.out.append("  " * depth + f"while {negate(cond).s} do")
+            self.run(test_pc + 2, last, depth + 1)
+            self.emit(depth, "end")
+            return end_pc
+        self.emit(depth, "-- unrecognised loop", pc)
+        saved = self.loops.pop(pc, None)
+        try:
+            self.run(pc, end_pc, depth + 1)
+        finally:
+            if saved is not None:
+                self.loops[pc] = saved
+        return end_pc
+
+    def emit_if(self, pc: int, end: int, depth: int):
+        # Collect a run of comparisons. Every comparison but the last jumps to
+        # the same target B (the body); the last one jumps past it. That is the
+        # `if a or b or ... then` shape. Loads between comparisons are silent.
+        pairs: list[tuple[E, int, int]] = []
+        p = pc
+        while p < end:
+            nm = self.ins_name(p)
+            if nm in ("EQ", "LT", "LE", "TEST", "TESTSET") and p + 1 < end \
+                    and self.ins_name(p + 1) == "JMP":
+                tgt = self.jump_target(p + 1)
+                pairs.append((self.cond_branch(p)[0], p, tgt))
+                p += 2
+                if len(pairs) > 1 and tgt != pairs[0][2]:
+                    break
+            elif nm in ("GETUPVAL", "GETGLOBAL", "GETTABLE", "MOVE", "LOADK",
+                        "LOADBOOL", "LOADNIL", "NEWTABLE"):
+                self.exec_silent(p)
+                p += 1
+            else:
+                break
+        if not pairs:
+            return None
+        body, first_pc = pairs[0][2], pairs[0][1]
+        if body <= first_pc + 2 or body > end:
+            return None
+
+        if len(pairs) == 1:
+            cond = negate(pairs[0][0])
+            if body - 1 >= pc + 2 and self.ins_name(body - 1) == "JMP" \
+                    and self.jump_target(body - 1) > body:
+                else_end = self.jump_target(body - 1)
+                self.emit(depth, f"if {cond.s} then", pc)
+                self.run(pc + 2, body - 1, depth + 1)
+                self.emit(depth, "else")
+                self.run(body, else_end, depth + 1)
+                self.emit(depth, "end")
+                return else_end
+            self.emit(depth, f"if {cond.s} then", pc)
+            mark = len(self.out)
+            self.run(pc + 2, body, depth + 1)
+            if len(self.out) == mark:
+                # body produced no statements: do not leave an empty block
+                self.out.pop()
+                return body
+            self.emit(depth, "end")
+            return body
+
+        last_jc, last_pc, last_tgt = pairs[-1]
+        parts = [q[0] for q in pairs[:-1]] + [negate(last_jc)]
+        cond = parts[0]
+        for q in parts[1:]:
+            cond = binop("or", cond, q, P_OR)
+        self.emit(depth, f"if {cond.s} then", pc)
+        self.run(last_pc + 2, last_tgt, depth + 1)
+        self.emit(depth, "end")
+        return last_tgt
+
+    # -- output -----------------------------------------------------------
+
+    def text(self) -> str:
+        if not self.temps:
+            return "\n".join(self.out)
+        names = ", ".join(f"t{r}" for r in sorted(self.temps))
+        return f"local {names}\n" + "\n".join(self.out)
+
+
+def decompile(data: bytes, offset: int = 0, opts: Options | None = None) -> str:
+    opts = opts or Options()
+    lu = Lundump(data, offset)
+    root = lu.parse()
+    # The chunk wrapper is `CLOSURE 0 0; CALL 0 1 1; RETURN`: emit the body.
+    if (root.protos and len(root.code) <= 4
+            and (root.code[0] & 0x3F) == OPS["CLOSURE"]):
+        body = root.protos[0]
+        fn = Fn(opts, body)
+        fn.run(0, len(body.code), 0)
+        text = fn.text()
+    else:
+        fn = Fn(opts, root)
+        fn.run(0, len(root.code), 0)
+        text = fn.text()
+    # the implicit `return` of a chunk body carries no meaning for a reader
+    lines = text.split("\n")
+    while lines and (not lines[-1].strip() or _bare_return(lines[-1])):
+        lines.pop()
+    return "\n".join(lines)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if not args:
+        print(__doc__)
+        return 2
+    opts = Options()
+    if "--lines" in args:
+        opts.show_lines = True
+        args.remove("--lines")
+    if args and args[0] == "--scan":
+        path, off = args[1], int(args[2], 16)
+        data = open(path, "rb").read()
+        print(decompile(data, off, opts))
+        return 0
+    path = args[0]
+    offset = 0
+    if "--offset" in args:
+        offset = int(args[args.index("--offset") + 1], 16)
+    with open(path, "rb") as fh:
+        data = fh.read()
+    print(decompile(data, offset, opts))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

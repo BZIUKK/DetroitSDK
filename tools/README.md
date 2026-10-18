@@ -11,6 +11,10 @@ Offline helper tools:
   parser above). Prints `pc OPCODE args` with resolved constants, upvalue names and
   `GETGLOBAL`/`LOADK`/`GETTABLE` comments; `--filter`/`--path`/`--depth` select a
   subtree, so one runtime function (e.g. `--path 0.17`) can be read on its own.
+- `lua51_decomp.py` — Lua 5.1 bytecode **decompiler** (clean-room, built on the
+  parser above; no third-party decompiler code). Recovers statements, calls,
+  table constructors, closures, `if`/`while`/`repeat`/`for`/`break`, and uses
+  the chunk's debug info for real local names and `-- L<line>` annotations.
 - `frida_recon_phase2.js` — Frida recon script: observes when `DXGI_Helper.dll`
   loads and reads the live frame-dispatcher scheduler (evidence only).
 - `install_proxy.ps1` — install/uninstall the `DXGI_Helper.dll` proxy into the

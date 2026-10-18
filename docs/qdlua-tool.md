@@ -2,7 +2,7 @@
 
 **Status (2026-10-18): M1 (settings-symbol lookup) done (S10); M2 (script-load
 experiment) done — a live run confirms the shipped scripts load fresh through
-`lua_load` (S11).**
+`lua_load` (S11); M4 (add-a-script) done (S12); M3 (decompiler) done (S13).**
 This file is the author-side
 toolchain plan. Current build state lives in `docs/status.md`, the hook framework
 in `docs/hooks.md`, and the container/extraction findings in
@@ -147,7 +147,7 @@ A GUI, if built, wraps this CLI; the CLI is the contract. Planned entry point:
 |---|---|---|
 | M1 | **Locate a settings symbol** in the extracted scripts (e.g. a framerate/settings name) to decide BigFile-script vs engine-side | name index (done) — **result in S10** |
 | M2 | **Load-path experiment**: log the resource id for a named script; fresh vs cached | hook framework (done) |
-| M3 | **Read path**: extract + decompile + `manifest.tsv` | M1 (informational), decompiler (S3) |
+| M3 | **Read path**: extract + decompile + `manifest.tsv` | M1 (informational), decompiler (S3) — **done, result in S13** |
 | M4 | **Add-a-script spike**: register a new script; confirm it runs | M2 — **done, result in S12** |
 | M5 | **Replace-a-chunk spike**: substitution at the load path | M2, M3 |
 | M6 | **First real mod** (the framerate example): behavior via an engine setter `CppCall` where one exists, UI option via add/replace | M4, M5 |
@@ -343,3 +343,71 @@ replaces a shipped chunk in a context the engine already advances, or is
 registered under a context the engine polls. The `tag` is the instance key
 (`template.instances[tag]`), so driving it is a matter of matching a real context
 name once M5 puts us on the load path.
+
+## 13. M3 - the decompiler (done: shipped chunks back to readable Lua)
+
+`tools/lua51_decomp.py` is the second half of the read path (S2): a clean-room
+Lua 5.1 bytecode-to-source emitter written on top of the parser from S4. It adds
+no third-party code, so the MIT constraint of S3 holds.
+
+### 13.1 What it recovers
+
+- statements and expressions: locals, assignments, arithmetic, concatenation,
+  comparisons, `and`/`or` values, and unary `not`/`-`/`#`
+- calls, including `obj:method(...)` and nested `CppCall(...)` argument lists
+- table constructors, including named fields (`{ GC_SCRIPT_CONTEXT = ... }`)
+- closures with their parameter names
+- control flow: `if`/`elseif`/`else`, `while`, `repeat ... until`, numeric and
+  generic `for`, and `break`
+
+### 13.2 Debug info is reused
+
+The shipped chunks still carry Lua debug info: every proto in
+`GM fGestionOptions` has a line table and 336 of 337 have local names. The
+parser now keeps both (`Proto.lines`, `Proto.locvars`), so the emitter prints
+real identifiers and can annotate statements with `-- L<line>` (`--lines`).
+
+That is why handler parameters come out as `Id, ThisObject, Context` instead of
+`a1, a2, a3` - the names are recovered from the chunk, not guessed. It also
+confirms the argument order noted in S12.
+
+### 13.3 Validation
+
+- Decompiling the engine's own `@luna.lua` reproduces the `__index` from S12.1
+  exactly, including the duplicated `key == __key_instance_nodes__` test - an
+  independent check of comparison polarity and chain folding.
+- `GM fGestionOptions` (entry 373171, 344,500 bytes, 337 protos) decompiles to
+  874 KB of Lua with no unhandled opcodes and no temporary placeholders.
+- The M1 settings path is readable again:
+
+```lua
+CppCall(QDScript.GS_3D_ENGINE[""], "SetFrameRateLimit",
+        CppCall(QDScript.GC_VARIABLE_CONTAINER[""], "GetVariableInt",
+               "9cb15ea6-2945-4eb7-9ce2-6a5ade0f278c",
+               QDScript.GO_5eedd0b7efaaa5c4[""]))
+```
+
+### 13.4 Known limitations
+
+- `a, b = f()` on **existing** locals renders as `a = f()`; only
+  `local a, b = f()` declarations keep the multiple-result form.
+- A table assigned to an existing local and then mutated renders as separate
+  statements instead of one constructor.
+- Only `or` chains are folded into a single condition; `and` chains spanning
+  several tests stay nested `if`s.
+- An `if` whose else branch only returns may show a bare `return`.
+
+These are cosmetic or narrow. None of them blocks the replace path, where the
+edited script is compiled from source rather than re-derived from bytecode.
+
+### 13.5 Using it
+
+```
+py -3 tools/lua51_decomp.py <chunk.luac> --lines
+py -3 tools/lua51_decomp.py --scan <binary> <file_offset_hex>
+```
+
+Add `--offset 0x...` when the chunk does not start at the beginning of the file.
+`--lines` is what a mod author wants: it makes the recovered source line up with
+the original `-- L<line>` numbers, so a decompiled script can be compared with
+the engine's own error messages.
