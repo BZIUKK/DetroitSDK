@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.7.5`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.7.6`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -51,6 +51,12 @@ the code wins — and `tools/check_docs.py` will flag it.
   chunk "{tag}Name"`), the primary discovery surface for mod authors
   (`docs/qdlua-tool.md` S11). `DBH_TRACE_SCRIPTS=0` opts out;
   `DBH_TRACE_SCRIPT_FILTER=<substring>` watches one script.
+- **0.7.6** — **script substitution at the load path** (M5): `DBH_SCRIPT_SUBST`
+  replaces a chunk the engine is about to load with a `.luac` built by the
+  vendored Lua 5.1.5 compiler (`third_party/lua-5.1.5`,
+  `tools/build_luac_float.ps1`), matching the engine's 4-byte `lua_Number` and
+  4-byte string lengths. Proven live on `{75dc9c228091bed9}Fake Progress Bar`
+  (`docs/qdlua-tool.md` S14).
 
 ## Open work
 
@@ -61,10 +67,13 @@ the code wins — and `tools/check_docs.py` will flag it.
    a live-state helper are **planned, not implemented**.
 3. **Plugin-module fault guard** — extend `InSelf` to registered plugin image
    ranges so a plugin that faults in its own code is recovered (audit D4).
-4. **Script override question** — **answered** by the M2 load-path experiment:
-   shipped `BigFile` scripts load **fresh through `lua_load`** at load time (a
-   boot burst; `docs/qdlua-tool.md` S11), so substitution at the load path is
-   viable. Next is the **M5** replace-a-chunk spike.
+4. **Script override question** — **answered and done** (M2 + M5): shipped
+   `BigFile` scripts load **fresh through `lua_load`** at load time (a boot burst;
+   `docs/qdlua-tool.md` S11), and that detour now substitutes a chunk with one
+   built by our compiler. A live run replaced
+   `{75dc9c228091bed9}Fake Progress Bar` (1,384 -> 1,273 bytes) and the engine
+   registered the edited template (`docs/qdlua-tool.md` S14). The archive is
+   never modified.
 5. **Phase 5 remainder** — a mod manager, a release pipeline, and a live smoke
    test of the 0.7.4 quarantine / deferred shutdown.
 6. **Script-level modding (`docs/qdlua-tool.md`)** — **QDLuaTool**, the author-side
@@ -81,7 +90,10 @@ the code wins — and `tools/check_docs.py` will flag it.
    dispatch, with clean teardown. **M3 done** (`docs/qdlua-tool.md` S13):
    `tools/lua51_decomp.py` turns a shipped chunk back into readable Lua, using
    the chunk's debug info for real local names and line annotations, validated
-   against the exe's `@luna.lua`. Next is the replace-a-chunk spike (**M5**).
+   against the exe's `@luna.lua`. **M5 done** (`docs/qdlua-tool.md` S14):
+   `DBH_SCRIPT_SUBST` substitutes a chunk at the load path, proven live with a
+   chunk built by the vendored Lua 5.1.5 compiler. Next is the first real mod
+   (**M6**).
 7. **MIT release tasks** — add the root `LICENSE`, keep third-party notices
    (MinHook is BSD-2), and confirm no game-derived data is tracked.
 

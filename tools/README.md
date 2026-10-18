@@ -15,6 +15,10 @@ Offline helper tools:
   parser above; no third-party decompiler code). Recovers statements, calls,
   table constructors, closures, `if`/`while`/`repeat`/`for`/`break`, and uses
   the chunk's debug info for real local names and `-- L<line>` annotations.
+- `build_luac_float.ps1` — builds `build/luac-float/luac.exe` from the vendored
+  `third_party/lua-5.1.5` sources with the engine's ABI (4-byte `lua_Number`,
+  4-byte string lengths), so edited scripts compile to a chunk the VM accepts.
+  The vendored tree is pristine; the script patches a copy.
 - `frida_recon_phase2.js` — Frida recon script: observes when `DXGI_Helper.dll`
   loads and reads the live frame-dispatcher scheduler (evidence only).
 - `install_proxy.ps1` — install/uninstall the `DXGI_Helper.dll` proxy into the

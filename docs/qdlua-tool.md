@@ -2,7 +2,9 @@
 
 **Status (2026-10-18): M1 (settings-symbol lookup) done (S10); M2 (script-load
 experiment) done — a live run confirms the shipped scripts load fresh through
-`lua_load` (S11); M4 (add-a-script) done (S12); M3 (decompiler) done (S13).**
+`lua_load` (S11); M4 (add-a-script) done (S12); M3 (decompiler) done (S13);
+M5 (replace-a-chunk) done — the engine runs a chunk built by our compiler
+(S14).**
 This file is the author-side
 toolchain plan. Current build state lives in `docs/status.md`, the hook framework
 in `docs/hooks.md`, and the container/extraction findings in
@@ -149,7 +151,7 @@ A GUI, if built, wraps this CLI; the CLI is the contract. Planned entry point:
 | M2 | **Load-path experiment**: log the resource id for a named script; fresh vs cached | hook framework (done) |
 | M3 | **Read path**: extract + decompile + `manifest.tsv` | M1 (informational), decompiler (S3) — **done, result in S13** |
 | M4 | **Add-a-script spike**: register a new script; confirm it runs | M2 — **done, result in S12** |
-| M5 | **Replace-a-chunk spike**: substitution at the load path | M2, M3 |
+| M5 | **Replace-a-chunk spike**: substitution at the load path | M2, M3 — **done, result in S14** |
 | M6 | **First real mod** (the framerate example): behavior via an engine setter `CppCall` where one exists, UI option via add/replace | M4, M5 |
 
 M1 is deliberately first and cheap: a single name lookup decides which route the
@@ -411,3 +413,71 @@ Add `--offset 0x...` when the chunk does not start at the beginning of the file.
 `--lines` is what a mod author wants: it makes the recovered source line up with
 the original `-- L<line>` numbers, so a decompiled script can be compared with
 the engine's own error messages.
+
+## 14. M5 - the replace-a-chunk spike (done: a shipped chunk runs our build)
+
+M5 asked whether bytecode can be substituted **at the engine's script-load path**.
+It can, and the live run proves the engine executes the replacement.
+
+### 14.1 Method
+
+1. Pick a target from the **boot burst**, not from the bundle by name alone. The
+   `scriptload` trace (S11) lists the chunks the engine actually hands to
+   `lua_load` during startup; `{75dc9c228091bed9}Fake Progress Bar` (1,384 bytes)
+   is one of the smallest and does exactly one thing: register a template.
+2. Decompile it with `tools/lua51_decomp.py` (S13) and change **only** the
+   template's display-name string, so the replacement cannot change behaviour:
+   `"Fake Progress Bar"` -> `"Fake Progress Bar [DBH M5]"`.
+3. Compile it with the vendored float-ABI compiler (S14.2).
+4. Point DBHook at it with
+   `DBH_SCRIPT_SUBST=75dc9c228091bed9=<path to the new chunk>` (S14.3).
+5. Read the template back from the live registry with a mod script
+   (`QDR["5cd62361-800a-4a17-bc63-26c91f175fe3"]._name`).
+
+### 14.2 The compiler
+
+The write path uses genuine Lua 5.1.5 (MIT) vendored under
+`third_party/lua-5.1.5/` and built by `tools/build_luac_float.ps1` into
+`build/luac-float/`. The build patches a *copy* of the sources so the serialized
+ABI matches the engine exactly:
+
+- `lua_Number` is `float`, with `%f`/`%.9g` scan and format strings
+- string lengths are written as 4-byte values (the engine's `sizeof(size_t)` is 4)
+
+The result carries the header the engine itself emits:
+`version=0x51 format=0 endian=1 int=4 size_t=4 instr=4 number=4 integral=0`.
+Building before those patches produced `size_t=8`, which the engine's undump would
+reject - checking the header is what makes the ABI verifiable rather than assumed.
+
+### 14.3 The substitution hook
+
+`lua_load` is already detoured for the script-load trace (S11). The same detour
+now also rewrites the loader's `(buffer, size)` pair when the chunk's embedded
+source name matches a configured rule; `docs/hooks.md` documents the environment
+format, the limits (4 rules, 64 MiB, Lua binary signature required) and the
+`subst:` log lines. Substitution works with the trace switched off.
+
+### 14.4 Result (live)
+
+```
+subst: loaded "...fakepb_m5.luac" (1273 bytes) for pattern "75dc9c228091bed9".
+subst: "{75dc9c228091bed9}Fake Progress Bar" bytes=1384 -> 1273 (...)
+M5: template name = Fake Progress Bar [DBH M5] uuid=5cd62361-800a-4a17-bc63-26c91f175fe3 runtime=75dc9c228091bed9
+M5: ** SUBSTITUTION CONFIRMED **
+```
+
+The engine loaded a chunk produced by our compiler in place of the shipped
+1,384-byte one, and the live Luna registry then held the edited template name.
+The archive on disk was not touched.
+
+### 14.5 What this does and does not cover
+
+- A substitution fires whenever the engine calls `lua_load` for a matching chunk,
+  so any shipped script is reachable **when it loads**.
+- Scripts that only load in a later scene do not appear in a menu-only session and
+  so never match. The first attempt targeted
+  `{3363d61a91327a55}Amanda Garden Gameplay`, a scene script, and produced no
+  `subst:` line at all; that is a targeting mistake, not a hook limitation. Choose
+  the target from the observed `scriptload` list.
+- Only the loader path is covered. Engine-side behaviour reachable solely through
+  `@luna.lua` (S9) remains out of scope.

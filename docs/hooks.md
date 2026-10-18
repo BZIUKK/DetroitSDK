@@ -94,6 +94,21 @@ script to edit, so it ships enabled and can be turned off with
 `DBH_TRACE_SCRIPTS=0` (or `--hookmask` without bit 64)
 (`src/DBHook/src/hooks.cpp` `InstallHooks` -> `TraceScriptsEnabled`).
 
+The same detour can also **substitute** a chunk (M5). Set
+`DBH_SCRIPT_SUBST=<substring>=<path>[;<substring>=<path>]` to replace the bytes
+the engine is about to load: at most four rules, files up to 64 MiB, each must
+be a Lua binary chunk (`\x1bLua`). The substring is matched case-insensitively
+against the chunk's embedded source name (`{tag}Human Name`), the first match
+wins, and substitution works with the trace switched off. Each applied rule logs
+`subst: "<name>" bytes=<orig> -> <repl> (<path>)`; each loaded file logs
+`subst: loaded "<path>" (<n> bytes) for pattern "<pat>".`; startup reports
+`hooks: lua_load detour enabled (trace=..., subst=...)`.
+
+This is **load-path** substitution: it fires when the engine actually loads a
+matching script, so the target must be one the current session loads (read the
+`scriptload` lines). `BigFile` is never modified; the archive bytes on disk stay
+untouched (`docs/qdlua-tool.md` S14).
+
 ---
 
 ## 4. How the detours are built

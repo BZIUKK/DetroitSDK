@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -1049,6 +1050,147 @@ void RunTrace(void* ctx) {
   TraceLuaLoad(b->data, b->chunkname);
 }
 
+// ---- script substitution (M5) -------------------------------------------
+//
+// DBH_SCRIPT_SUBST=<chunk-name substring>=<path to .luac>[;...]
+//
+// At the lua_load path a matching named chunk is handed to the engine's own
+// loader as replacement bytes. It is a pointer swap inside the detour frame:
+// nothing is patched on disk and the archive is never touched.
+constexpr int kMaxSubstRules = 4;
+constexpr std::size_t kMaxSubstBytes = 64u * 1024u * 1024u;
+
+struct SubstRule {
+  char match[96];
+  char path[480];
+  char* data;
+  std::size_t size;
+  bool loaded;
+  bool ok;
+};
+
+SubstRule g_subst[kMaxSubstRules];
+int g_subst_count = 0;
+bool g_subst_parsed = false;
+std::mutex g_subst_mutex;
+
+void ParseSubstRules() {
+  if (g_subst_parsed) return;
+  g_subst_parsed = true;
+  char spec[2048];
+  const DWORD n = GetEnvironmentVariableA("DBH_SCRIPT_SUBST", spec, sizeof(spec));
+  if (n == 0 || n >= sizeof(spec)) return;
+  char* p = spec;
+  while (*p != '\0' && g_subst_count < kMaxSubstRules) {
+    char* end = p;
+    while (*end != '\0' && *end != ';') ++end;
+    const char sep = *end;
+    *end = '\0';
+    char* eq = p;
+    while (*eq != '\0' && *eq != '=') ++eq;
+    if (*eq == '=') {
+      *eq = '\0';
+      const char* pattern = p;
+      const char* path = eq + 1;
+      if (pattern[0] != '\0' && path[0] != '\0') {
+        SubstRule& r = g_subst[g_subst_count];
+        std::snprintf(r.match, sizeof(r.match), "%s", pattern);
+        std::snprintf(r.path, sizeof(r.path), "%s", path);
+        r.data = nullptr;
+        r.size = 0;
+        r.loaded = false;
+        r.ok = false;
+        ++g_subst_count;
+      }
+    }
+    *end = sep;
+    if (sep == '\0') break;
+    p = end + 1;
+  }
+  if (g_subst_count > 0) {
+    LogInfo("subst: %d rule(s) configured (DBH_SCRIPT_SUBST).", g_subst_count);
+  }
+}
+
+bool SubstConfigured() {
+  std::lock_guard<std::mutex> lock(g_subst_mutex);
+  ParseSubstRules();
+  return g_subst_count > 0;
+}
+
+bool LoadSubstRule(SubstRule& r) {
+  if (r.loaded) return r.ok;
+  r.loaded = true;
+  HANDLE h = CreateFileA(r.path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    LogWarn("subst: cannot open \"%s\" (error %lu).", r.path, GetLastError());
+    return false;
+  }
+  LARGE_INTEGER sz;
+  if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 ||
+      static_cast<unsigned long long>(sz.QuadPart) > kMaxSubstBytes) {
+    LogWarn("subst: \"%s\" has an unsupported size.", r.path);
+    CloseHandle(h);
+    return false;
+  }
+  const std::size_t size = static_cast<std::size_t>(sz.QuadPart);
+  char* buf = static_cast<char*>(std::malloc(size));
+  if (buf == nullptr) {
+    LogWarn("subst: out of memory for \"%s\".", r.path);
+    CloseHandle(h);
+    return false;
+  }
+  DWORD got = 0;
+  const BOOL read = ReadFile(h, buf, static_cast<DWORD>(size), &got, nullptr);
+  CloseHandle(h);
+  if (!read || got != size) {
+    LogWarn("subst: short read on \"%s\".", r.path);
+    std::free(buf);
+    return false;
+  }
+  if (size < 16 || static_cast<unsigned char>(buf[0]) != 0x1b || buf[1] != 'L' || buf[2] != 'u' ||
+      buf[3] != 'a') {
+    LogWarn("subst: \"%s\" is not a Lua binary chunk.", r.path);
+    std::free(buf);
+    return false;
+  }
+  r.data = buf;
+  r.size = size;
+  r.ok = true;
+  LogInfo("subst: loaded \"%s\" (%zu bytes) for pattern \"%s\".", r.path, size, r.match);
+  return true;
+}
+
+// Name of the chunk being loaded, from the binary header or the loader's name.
+void DescribeChunk(const char* src, std::size_t len, const char* chunkname, char* name,
+                   std::size_t cap, bool* binary) {
+  name[0] = '\0';
+  *binary = false;
+  if (src != nullptr && len >= 16 && static_cast<unsigned char>(src[0]) == 0x1b && src[1] == 'L' &&
+      src[2] == 'u' && src[3] == 'a') {
+    *binary = true;
+    std::uint32_t slen = 0;
+    std::memcpy(&slen, src + 12, sizeof(slen));
+    if (slen > 0 && static_cast<std::size_t>(12) + 4 + slen <= len) {
+      const std::size_t copy = slen < cap - 1 ? slen : cap - 1;
+      std::memcpy(name, src + 16, copy);
+      name[copy] = '\0';
+    }
+  } else if (chunkname != nullptr) {
+    std::snprintf(name, cap, "%s", chunkname);
+  }
+}
+
+SubstRule* MatchSubstRule(const char* name) {
+  std::lock_guard<std::mutex> lock(g_subst_mutex);
+  ParseSubstRules();
+  for (int i = 0; i < g_subst_count; ++i) {
+    if (ContainsCI(name, g_subst[i].match) && LoadSubstRule(g_subst[i])) return &g_subst[i];
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 extern "C" {
@@ -1168,6 +1310,22 @@ extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chun
   TraceBody tb{data, chunkname};
   GuardRun(&RunTrace, &tb);
   auto fn = reinterpret_cast<LuaLoadFn>(g_lua_load_trampoline);
+
+  // M5: optional substitution at the load path (DBH_SCRIPT_SUBST).
+  const LoadSView* ls = static_cast<const LoadSView*>(data);
+  if (ls != nullptr && ls->s != nullptr && ls->size >= 16 && ls->size <= kMaxSubstBytes) {
+    char name[160];
+    bool binary = false;
+    DescribeChunk(ls->s, ls->size, chunkname, name, sizeof(name), &binary);
+    if (name[0] != '\0') {
+      SubstRule* rule = MatchSubstRule(name);
+      if (rule != nullptr) {
+        LoadSView repl{rule->data, rule->size};
+        LogInfo("subst: \"%s\" bytes=%zu -> %zu (%s)", name, ls->size, rule->size, rule->path);
+        return fn(L, reader, &repl, chunkname);
+      }
+    }
+  }
   return fn(L, reader, data, chunkname);
 }
 
@@ -1228,16 +1386,19 @@ bool InstallHooks(const Runtime& rt) {
   // edit). lua_load is the engine's chunk loader; tracing it shows which shipped
   // BigFile scripts reach the VM at load time (see docs/qdlua-tool.md S11). A
   // function-entry detour, so it also works on MSVC.
-  if (TraceScriptsEnabled()) {
+  const bool trace_scripts = TraceScriptsEnabled();
+  const bool subst_scripts = SubstConfigured();
+  if (trace_scripts || subst_scripts) {
     if (rt.lua_load != 0) {
       if (!HookInstall("lua_load_trace", kHookLuaLoad, reinterpret_cast<void*>(rt.lua_load),
                        reinterpret_cast<void*>(&DetourLuaLoad), &g_lua_load_trampoline)) {
-        LogWarn("hooks: lua_load trace detour failed: %s", LastHookError());
+        LogWarn("hooks: lua_load detour failed: %s", LastHookError());
       } else {
-        LogInfo("hooks: lua_load script-load trace enabled.");
+        LogInfo("hooks: lua_load detour enabled (trace=%s, subst=%s).",
+                trace_scripts ? "on" : "off", subst_scripts ? "on" : "off");
       }
     } else {
-      LogWarn("hooks: lua_load trace requested but the anchor is unresolved.");
+      LogWarn("hooks: lua_load detour requested but the anchor is unresolved.");
     }
   } else {
     LogInfo("hooks: script-load trace disabled (DBH_TRACE_SCRIPTS=0).");
