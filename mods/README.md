@@ -15,6 +15,17 @@ error (catchable with `pcall`) instead of taking the process down.
 
 Active mods:
 
+- `unlock_fps.lua` — **the first real mod.** Lifts the PC frame-rate cap by
+  writing the cap *setting* (`SetFrameRateLimit(4)` = Unlimited) once, re-applying
+  only if it reverts. The engine's cap enum was measured live as
+  `{0=30, 1=60, 2=90, 3=144, 4=Unlimited}`; the PC menu only exposes `0/1`.
+  It deliberately never calls `UnlockFrameRate()`: the pause menu drives the same
+  frame-rate lock (`GameManager` also has `PauseGame`/`ResumeGame`/`SetPauseMode`),
+  so a periodic `UnlockFrameRate()` un-pauses the game by itself. Verified live:
+  the game boots at setting `0`, the mod raises it to `4` for the whole session
+  (133-1286 fps measured, VSync off), and `GraphicOptions.JSON` stays the game's
+  own file (it kept `0`), so the mod re-applies each launch. Needs VSync off / a
+  >60 Hz panel for the increase to be visible.
 - `hello.lua` — bridge smoke test (`DBH.Log` + a `DBH.OnFrame` heartbeat).
 - `gamestate.lua` — reads live game state through the engine's own
   `QDR.GameManager` / `QDScript` API; this is the read path that currently works.
@@ -23,7 +34,11 @@ Active mods:
 - `deepapi.lua` — read-only probe of owner-less `CppCall` methods.
 
 `archive/` holds superseded one-shot probes kept for reference
-(`introspect.lua`, `introspect2.lua`, `classmap.lua`, `deepapi-owner-matrix.lua`).
+(`introspect.lua`, `introspect2.lua`, `classmap.lua`, `deepapi-owner-matrix.lua`,
+`probe_options*.lua`).
+
+Note: `DBHook.log` is **truncated at startup** — one file per run — so it only
+ever holds the current session's lines.
 
 Kill switches:
 

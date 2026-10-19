@@ -109,6 +109,36 @@ matching script, so the target must be one the current session loads (read the
 `scriptload` lines). `BigFile` is never modified; the archive bytes on disk stay
 untouched (`docs/qdlua-tool.md` S14).
 
+### Configuration (`DBHook.ini`)
+
+Every startup setting can come from either an environment variable or a
+`DBHook.ini` file next to the game executable (the folder DBHook.dll is injected
+from, alongside `GraphicOptions.JSON`). The **environment variable wins** when
+both are set, so a one-off run can override the file without editing it.
+
+| key (`DBHook.ini`) | env var | default | effect |
+|---|---|---|---|
+| `trace_scripts` | `DBH_TRACE_SCRIPTS` | `1` | script-load trace on/off |
+| `trace_script_filter` | `DBH_TRACE_SCRIPT_FILTER` | *(empty)* | trace only names containing this substring |
+| `script_subst` | `DBH_SCRIPT_SUBST` | *(empty)* | substitution rules, `;`-separated `match=path` |
+| `no_mods` | `DBH_NO_MODS` | `0` | disable every mod (same as the `mods\disabled` file) |
+
+The file is `key = value`, one per line; `;` or `#` start a **whole-line**
+comment (an inline `;` is data — the substitution rules use it as a separator),
+keys are case-insensitive, and a boolean is false when its first character is
+`0/f/F/n/N` and true otherwise. An empty value counts as unset. The file is read
+once, lazily, at startup; when it yields at least one setting the loader logs
+`cfg: loaded N setting(s) from <path>` (`src/DBHook/src/config.cpp`,
+`ConfigGet` / `ConfigGetBool`).
+
+```ini
+; DBHook.ini - startup configuration (environment variables override these).
+trace_scripts       = 1
+trace_script_filter =
+script_subst        = 996ef6cbd0b1d38d=mods\opts\GM_fGestionOptions.mod.luac
+no_mods             = 0
+```
+
 ---
 
 ## 4. How the detours are built

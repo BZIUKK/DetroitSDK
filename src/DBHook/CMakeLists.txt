@@ -13,6 +13,7 @@ endif()
 
 add_library(DBHook SHARED
   src/dllmain.cpp
+  src/config.cpp
   src/log.cpp
   src/process_util.cpp
   src/frame_watch.cpp
@@ -21,6 +22,7 @@ add_library(DBHook SHARED
   src/guard.cpp
   src/hook_engine.cpp
   src/hooks.cpp
+  src/bigfile_trace.cpp
   src/lua_bridge.cpp
   src/plugin_host.cpp
   src/bootstrap.cpp

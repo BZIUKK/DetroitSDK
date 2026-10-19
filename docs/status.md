@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.7.6`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.7.8`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -57,6 +57,15 @@ the code wins — and `tools/check_docs.py` will flag it.
   `tools/build_luac_float.ps1`), matching the engine's 4-byte `lua_Number` and
   4-byte string lengths. Proven live on `{75dc9c228091bed9}Fake Progress Bar`
   (`docs/qdlua-tool.md` S14).
+- **0.7.7** — **`DBHook.ini`**: the startup settings (`trace_scripts`,
+  `trace_script_filter`, `script_subst`, `no_mods`) can now come from a config
+  file next to the game executable instead of exported `DBH_*` environment
+  variables, which still override it per-launch (`src/DBHook/src/config.cpp`,
+  `ConfigGet`/`ConfigGetBool`). Lets a mod user keep substitution/trace settings
+  without a shell wrapper.
+- **0.7.8** — **`DBHook.log` is truncated at startup** (one file per run) instead
+  of being appended to forever (`src/DBHook/src/log.cpp`, `LogInit`); the
+  append-only file made successive sessions pile up in one log.
 
 ## Open work
 
@@ -92,10 +101,33 @@ the code wins — and `tools/check_docs.py` will flag it.
    the chunk's debug info for real local names and line annotations, validated
    against the exe's `@luna.lua`. **M5 done** (`docs/qdlua-tool.md` S14):
    `DBH_SCRIPT_SUBST` substitutes a chunk at the load path, proven live with a
-   chunk built by the vendored Lua 5.1.5 compiler. Next is the first real mod
-   (**M6**).
-7. **MIT release tasks** — add the root `LICENSE`, keep third-party notices
-   (MinHook is BSD-2), and confirm no game-derived data is tracked.
+   chunk built by the vendored Lua 5.1.5 compiler. **M6 (first real mod) - done and
+   verified live**: `mods/unlock_fps.lua` is a *plain* mod (no substitution) that
+   raises the runtime frame-rate cap. A live session logged the game's own setting
+   as `0` (30 fps) before the mod ran and `4` for the rest of the run (86 samples,
+   **133-1286 fps** with VSync off), with the pause menu intact - it never calls
+   `UnlockFrameRate()`, which shares machinery with the pause state
+   (`docs/lua-api-surface.md` S5.2). The *scripted* menu version, and the next mod
+   ("New Options": an FPS "OFF" row, more volume sliders, and menu theming if the
+   colours turn out to be data rather than textures), is **blocked on new tooling**
+   (item 7).
+7. **UI-resource tooling (`UI_MENU_RESOURCE`)** — the options screen's control
+   definitions (choice lists, widget keys) are **not** in Lua: they live in the
+   binary BigFile resource `#373743` (fileID 217), format `COM_CONT` v6 with
+   1-byte length-prefixed strings. The FPS control is the static binding
+   `$GUI_MENU_OPTIONS_VIDEO_FPSLIMIT` + `30` + `60` + key `iFPS` (an int index);
+   the script can only read/write existing keys, and the sole script-settable
+   choice list anywhere is `strAllResolutions`. Adding an FPS choice or a new
+   volume row therefore needs a `COM_CONT` parser/writer plus a `UI_MENU_RESOURCE`
+   substitution hook (the analogue of `DBH_SCRIPT_SUBST`; no BigFile writer exists).
+   Target mod: **"New Options"** - separate from Unlock Frame Rate - showing an FPS
+   "OFF"/Unlimited row, additional volume sliders, and (open question) menu
+   theming / dark mode **if the menu colours are data values rather than textures**;
+   that must be settled once the `COM_CONT` parser exposes the style data.
+8. **MIT release tasks** — add the root `LICENSE`, keep third-party notices
+   (MinHook is BSD-2), and confirm no game-derived data is tracked. The **first
+   public artifact** is the standalone Unlock Frame Rate mod (DBHook bundled),
+   distributed outside the repo; the repo/SDK itself is not public yet.
 
 See `docs/DetroitSDK-Plan.md` for decisions, the target fingerprint, risks, and
 the legal/ethical scope; `docs/archive/phase3-journal.md` for the full history.

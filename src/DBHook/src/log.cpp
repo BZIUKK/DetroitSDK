@@ -43,7 +43,9 @@ bool LogInit(HMODULE self) {
 
   const std::wstring log_path = dir + L"\\DBHook.log";
 
-  FILE* f = _wfopen(log_path.c_str(), L"ab");
+  // Truncate on every startup: DBHook.log is one file per run, not an
+  // append-only history (the old "ab" made successive runs pile up in one file).
+  FILE* f = _wfopen(log_path.c_str(), L"wb");
   if (f == nullptr) return false;
   std::lock_guard<std::mutex> lock(g_lock);
   // Bootstrap calls this once, but closing a previous handle makes a re-init

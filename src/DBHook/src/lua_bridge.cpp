@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "config.h"
 #include "guard.h"
 #include "hooks.h"
 #include "dbh_version.h"
@@ -790,13 +791,13 @@ bool ResolveModDir() {
   return true;
 }
 
-// Kill switches. 'disabled' (or DBH_NO_MODS) turns every mod off without
-// touching the folder; renaming a mod to *.lua.off disables just that one.
+// Kill switches. mods\disabled, DBH_NO_MODS, or no_mods=1 in DBHook.ini turns
+// every mod off without touching the folder; renaming a mod to *.lua.off
+// disables just that one.
 bool ModsDisabled() {
   const std::wstring disabled = g_mod_dir + L"\\disabled";
-  wchar_t env[8] = {0};
-  return GetFileAttributesW(disabled.c_str()) != INVALID_FILE_ATTRIBUTES ||
-         GetEnvironmentVariableW(L"DBH_NO_MODS", env, 8) > 0;
+  if (GetFileAttributesW(disabled.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+  return ConfigGetBool("no_mods", "DBH_NO_MODS", false);
 }
 
 // `initial` is the bootstrap scan (quarantine stamp applies, nothing loaded
@@ -813,11 +814,11 @@ void ScanMods(void* L, bool initial) {
   if (ModsDisabled()) {
     if (!g_loaded_mods.empty()) {
       for (const LoadedMod& m : g_loaded_mods) ClearModCallbacks(L, m.name);
-      LogInfo("lua_bridge: mods disabled (mods\\disabled or DBH_NO_MODS); %zu unloaded.",
+      LogInfo("lua_bridge: mods disabled (mods\\disabled or no_mods); %zu unloaded.",
               g_loaded_mods.size());
       g_loaded_mods.clear();
     } else if (initial) {
-      LogInfo("lua_bridge: mods disabled (mods\\disabled or DBH_NO_MODS); none loaded.");
+      LogInfo("lua_bridge: mods disabled (mods\\disabled or no_mods); none loaded.");
     }
     return;
   }

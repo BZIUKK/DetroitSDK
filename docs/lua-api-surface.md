@@ -423,3 +423,55 @@ Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-
 
 * `DispatchMessage`
 
+## 5. Live engine behaviour (runtime mod findings)
+
+These come from live mod probes (`mods/archive/probe_options*.lua`,
+`mods/unlock_fps.lua`), not the static census.
+
+### 5.1 The frame-rate cap is a five-value enum; the PC menu exposes two
+`GS_3D_ENGINE:GetFrameRateLimit` / `SetFrameRateLimit(<int>)` read/write the cap.
+Measured live with VSync off (150-frame windows, FPS from `DBHook.log` stamps - see 5.5):
+
+| setting | observed fps |
+|---|---|
+| 0 | 29.8 |
+| 1 | 59.2 |
+| 2 | 85.3 |
+| 3 | 134.0 |
+| 4 | 496.7 |
+
+`SetFrameRateLimit` accepts `0-4`; any other value (5, 6, 16, 64, 144, ...) clamps
+to `0`. The PC options menu offers only `0/1` (30/60). `GameManager:UnlockFrameRate()`
+also uncaps (487 fps) and `LockFrameRate(<int>)` takes a number; **neither changes
+the `GetFrameRateLimit` read-back** - they drive a separate runtime lock.
+
+### 5.2 The pause menu drives that same lock - do not poll `UnlockFrameRate`
+`GameManager` exposes both `LockFrameRate`/`UnlockFrameRate` and
+`PauseGame`/`ResumeGame`/`SetPauseMode`/`SwitchPauseGame`, and the pause menu uses
+the frame-rate lock. A mod calling `UnlockFrameRate()` every 600 frames **un-paused
+the game by itself** while sitting in the menu (and left the pause music duck
+stuck). There is no pause getter (`IsPaused`/`GetPauseMode` do not exist). A working
+FPS-uncap mod therefore writes the cap *setting* once and never touches the runtime
+lock (`mods/unlock_fps.lua`).
+
+### 5.3 `GameManager` volume API is inert in this build
+`SetUserMasterVolume`, `SetUserMusicVolume`, `SetUserSoundVolume`,
+`SetUserVoiceVolume` accept a value (tested `0`, `0.5`, `1` and `-80`..`100`) but
+the matching `GetUser*Volume` getters read back `0` every time.
+
+### 5.4 `QDT.COM_SOUND_MANAGER` is set-only
+39 functions, all `[function]`, **no getters** (`CustomizeBusMixing`,
+`GetNumChannels`, `LoadBank`, `PauseAll*`, `PostEvent*`, `PostTrigger*`,
+`Register*RTPC`, `ResumeAllEvents`, `SetMasteringConfiguration`,
+`SetPadSpeakerVolume`, `SetRTPC_*`, `SetState`, `SetSwitch_*`, `StopAllEvents`,
+`StopEvent`, `Unregister*`). The only working volume path observed is
+`SetRTPC_Global(<rtpc 228>, <float>)`, which is what the shipped audio-options
+handler uses.
+
+### 5.5 Measurement technique
+The mod sandbox has **no clock** (`os.clock` is nil). FPS is derived from
+`DBHook.log`: DBHook stamps every line to 1 ms, so a mod that logs a line every N
+frames yields `fps = N / (t2 - t1)`. Validated against the `hello.lua` heartbeat
+(300 frames -> ~59.5 fps). `DBHook.log` is **truncated at startup** (one file per
+run), so a fresh session starts from an empty file.
+

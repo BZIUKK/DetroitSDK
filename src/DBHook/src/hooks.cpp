@@ -8,6 +8,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "config.h"
 #include "event_bus.h"
 #include "guard.h"
 #include "hook_engine.h"
@@ -960,11 +961,8 @@ struct LoadSView {
 // The trace is on unless DBH_TRACE_SCRIPTS is explicitly falsy (0/false/no), so
 // the shipped default is enabled and only a regression needs an env opt-out.
 bool TraceScriptsEnabled() {
-  char v[8];
-  const DWORD n = GetEnvironmentVariableA("DBH_TRACE_SCRIPTS", v, sizeof(v));
-  if (n == 0 || n >= sizeof(v)) return true;  // unset (or malformed): on
-  const char c = v[0];
-  return !(c == '0' || c == 'f' || c == 'F' || c == 'n' || c == 'N');
+  // DBH_TRACE_SCRIPTS env var, else trace_scripts in DBHook.ini, else on.
+  return ConfigGetBool("trace_scripts", "DBH_TRACE_SCRIPTS", true);
 }
 
 // Optional name filter for the trace (read once; empty means no filter).
@@ -973,8 +971,8 @@ const char* TraceFilter() {
   static bool init = false;
   if (!init) {
     init = true;
-    const DWORD n = GetEnvironmentVariableA("DBH_TRACE_SCRIPT_FILTER", buf, sizeof(buf));
-    if (n == 0 || n >= sizeof(buf)) buf[0] = '\0';
+    // DBH_TRACE_SCRIPT_FILTER env var, else trace_script_filter in DBHook.ini.
+    ConfigGet("trace_script_filter", "DBH_TRACE_SCRIPT_FILTER", buf, sizeof(buf));
   }
   return buf;
 }
@@ -1078,8 +1076,8 @@ void ParseSubstRules() {
   if (g_subst_parsed) return;
   g_subst_parsed = true;
   char spec[2048];
-  const DWORD n = GetEnvironmentVariableA("DBH_SCRIPT_SUBST", spec, sizeof(spec));
-  if (n == 0 || n >= sizeof(spec)) return;
+  // DBH_SCRIPT_SUBST env var, else script_subst in DBHook.ini.
+  if (!ConfigGet("script_subst", "DBH_SCRIPT_SUBST", spec, sizeof(spec))) return;
   char* p = spec;
   while (*p != '\0' && g_subst_count < kMaxSubstRules) {
     char* end = p;
@@ -1108,7 +1106,7 @@ void ParseSubstRules() {
     p = end + 1;
   }
   if (g_subst_count > 0) {
-    LogInfo("subst: %d rule(s) configured (DBH_SCRIPT_SUBST).", g_subst_count);
+    LogInfo("subst: %d rule(s) configured (script_subst).", g_subst_count);
   }
 }
 
@@ -1401,7 +1399,7 @@ bool InstallHooks(const Runtime& rt) {
       LogWarn("hooks: lua_load detour requested but the anchor is unresolved.");
     }
   } else {
-    LogInfo("hooks: script-load trace disabled (DBH_TRACE_SCRIPTS=0).");
+    LogInfo("hooks: script-load trace disabled (trace_scripts=0).");
   }
 
 #if defined(__GNUC__)
@@ -1677,7 +1675,8 @@ void SetHookMask(unsigned mask) {
   // Enable/disable each bit; a requested bit with no installed hook (unresolved
   // anchor, or the MSVC thunk hooks) has nothing to switch, so warn and move on.
   const unsigned bits[] = {kHookFrameDispatcher, kHookFrameTask, kHookSendEvent,
-                           kHookRegistrar, kHookCppCall, kHookLuaLoad};
+                           kHookRegistrar,      kHookCppCall,     kHookLuaLoad,
+                           kHookBigfileTrace};
   for (const unsigned bit : bits) {
     const bool want = (mask & bit) != 0;
     if (!HookSetEnabled(bit, want) && want) {
@@ -1688,11 +1687,12 @@ void SetHookMask(unsigned mask) {
   // GuardSetEnabled left in place, and the hook bits come from the engine.
   const unsigned applied = HookMask();
   LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
-          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u)",
+          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u bigfile=%u)",
           mask, applied, (applied & kHookGuard) ? 1u : 0u,
           (applied & kHookFrameDispatcher) ? 1u : 0u, (applied & kHookFrameTask) ? 1u : 0u,
           (applied & kHookSendEvent) ? 1u : 0u, (applied & kHookRegistrar) ? 1u : 0u,
-          (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u);
+          (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u,
+          (applied & kHookBigfileTrace) ? 1u : 0u);
 }
 
 unsigned HookMask() {

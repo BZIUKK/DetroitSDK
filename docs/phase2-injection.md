@@ -96,7 +96,8 @@ integer argument (`mov %ecx,%edi`, later used as an adapter index in a
 
 `DllMain` only spawns a worker thread; all work happens off the loader lock:
 
-1. Open `DBHook.log` next to the DLL (append, flushed per line).
+1. Truncate and open `DBHook.log` next to the DLL (one file per run, flushed
+   per line).
 2. Resolve the host module base and path (`GetModuleHandleW(nullptr)`).
 3. Stream-hash the host executable (SHA-256) and look it up in the version DB.
    - Unknown hash → log a warning and stay idle (a safe no-op) — nothing is
