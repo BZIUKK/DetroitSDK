@@ -9,4 +9,4 @@
 //
 // Note this is distinct from DBHSDK_VERSION_STRING in dbhsdk/version.h, which
 // versions the public SDK surface.
-#define DBHOOK_VERSION_STRING "0.7.26"
+#define DBHOOK_VERSION_STRING "0.7.7"

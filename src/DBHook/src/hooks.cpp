@@ -1675,8 +1675,7 @@ void SetHookMask(unsigned mask) {
   // Enable/disable each bit; a requested bit with no installed hook (unresolved
   // anchor, or the MSVC thunk hooks) has nothing to switch, so warn and move on.
   const unsigned bits[] = {kHookFrameDispatcher, kHookFrameTask, kHookSendEvent,
-                           kHookRegistrar,      kHookCppCall,     kHookLuaLoad,
-                           kHookBigfileTrace};
+                           kHookRegistrar,      kHookCppCall,     kHookLuaLoad};
   for (const unsigned bit : bits) {
     const bool want = (mask & bit) != 0;
     if (!HookSetEnabled(bit, want) && want) {
@@ -1687,12 +1686,11 @@ void SetHookMask(unsigned mask) {
   // GuardSetEnabled left in place, and the hook bits come from the engine.
   const unsigned applied = HookMask();
   LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
-          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u bigfile=%u)",
+          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u)",
           mask, applied, (applied & kHookGuard) ? 1u : 0u,
           (applied & kHookFrameDispatcher) ? 1u : 0u, (applied & kHookFrameTask) ? 1u : 0u,
           (applied & kHookSendEvent) ? 1u : 0u, (applied & kHookRegistrar) ? 1u : 0u,
-          (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u,
-          (applied & kHookBigfileTrace) ? 1u : 0u);
+          (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u);
 }
 
 unsigned HookMask() {

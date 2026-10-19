@@ -39,10 +39,6 @@ enum HookBit : unsigned {
   // shipped-script loads, which is how a mod author finds a script to edit. A
   // normal run with it off is unchanged.
   kHookLuaLoad = 1u << 6,
-  // BigFile resource-load trace (bigfile_trace / DBH_BIGFILE_TRACE). Off unless
-  // explicitly configured, so it is deliberately NOT part of kHookAll: it is a
-  // one-shot reconnaissance aid for the DBH_BIGFILE_SUBST override hook.
-  kHookBigfileTrace = 1u << 7,
   kHookAll = kHookFrameDispatcher | kHookFrameTask | kHookSendEvent | kHookRegistrar | kHookGuard |
              kHookCppCall | kHookLuaLoad,
 };

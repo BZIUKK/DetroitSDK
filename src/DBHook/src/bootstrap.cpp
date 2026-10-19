@@ -7,7 +7,6 @@
 #include "dbhsdk/sha256.h"
 #include "dbhsdk/version.h"
 #include "dbhsdk/version_db.h"
-#include "bigfile_trace.h"
 #include "dbh_version.h"
 #include "event_bus.h"
 #include "frame_watch.h"
@@ -42,7 +41,6 @@ void ShutdownLocked() {
   if (g_shutdown_done) return;
   g_shutdown_done = true;
   StopFrameWatch();
-  LogBigfileTraceSummary();
   LogInfo("DBHook: shutting down (frames=%llu tasks=%llu scriptEvents=%llu cppCalls=%llu luaLoads=%llu faults=%llu).",
           static_cast<unsigned long long>(HookFrameCount()),
           static_cast<unsigned long long>(HookTaskCount()),
@@ -189,15 +187,6 @@ void Bootstrap(HMODULE self) {
 
   if (!InstallHooks(rt)) {
     LogWarn("bootstrap: one or more hooks failed to install; see messages above.");
-  }
-  if (stop_requested()) return;
-
-  // Read-only BigFile load-path trace: off unless bigfile_trace=1. It exists to
-  // pin the reader that carries a resource before DBH_BIGFILE_SUBST is written.
-  if (BigfileTraceConfigured()) {
-    if (!InstallBigfileTrace(rt)) {
-      LogWarn("bootstrap: the BigFile trace only partially installed; see messages above.");
-    }
   }
   if (stop_requested()) return;
 
