@@ -128,6 +128,22 @@ the code wins — and `tools/check_docs.py` will flag it.
    (MinHook is BSD-2), and confirm no game-derived data is tracked. The **first
    public artifact** is the standalone Unlock Frame Rate mod (DBHook bundled),
    distributed outside the repo; the repo/SDK itself is not public yet.
+9. **Native audio score filter** — the script-path filter is shipped, but the
+   native chapter score bypasses it. `docs/audio-hooks.md` records the verified
+   Frida proof (`Music_Play_Hostage`, hash `0x7F759221`, blocked at the inner
+   engine vtable `+0x50`) and the per-chapter discovery recipe. Integrate a
+   version-keyed native hook and a separate native-hash list; do not ship the
+   chapter-1 hash as a global mute.
+10. **Mod hot-reload timing** — replace the fixed 120-frame poll in
+    `src/DBHook/src/lua_bridge.cpp:754` with a wall-clock interval, and consider
+    moving directory enumeration off the game thread. At uncapped FPS the
+    current scan runs many times per second and causes mod-loader hitches
+    (`docs/audio-hooks.md` S10).
+11. **In-game scan-mode hitch** — unisolated and separate from the mod-loader
+    timing issue. Test with `DBH_NO_MODS=1` and a 60 fps cap, then compare
+    DBHook with no mods, enable mods one at a time, test uncapped vs capped FPS,
+    and test with the `CppCall` hook disabled. The planned read-only `DBH.Perf`
+    helpers are described in `docs/dbh-namespace.md`.
 
 See `docs/DetroitSDK-Plan.md` for decisions, the target fingerprint, risks, and
 the legal/ethical scope; `docs/archive/phase3-journal.md` for the full history.
@@ -149,6 +165,8 @@ MSVC build skips the two thunk hooks).
 |---|---|
 | `docs/status.md` (this file) | current build, phase state, open work |
 | `docs/hooks.md` | the hook framework: hook set, detours, guard, plugin ABI, mod loader, `DBH` surface |
+| `docs/audio-hooks.md` | audio paths: script music filter, native Wwise score, event hashing, chapter-1 proof, mod-loader timing |
+| `docs/dbh-namespace.md` | planned `DBH.Audio` / `DBH.Perf` / `DBH.Game` surfaces and implementation order |
 | `docs/DetroitSDK-Plan.md` | decisions, target fingerprint, architecture, risks, legal scope |
 | `docs/script-model.md` | recovered scripting/frame model + name->RVA signature tables |
 | `docs/lua-api-surface.md` | observed Lua-visible `CppCall`/engine API surface |

@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <cstddef>
+
 #include "runtime.h"
 
 namespace dbh {
@@ -38,6 +40,13 @@ void LuaBridgeOnFrame(std::uint64_t frame);
 // CppCall detour uses this to decide whether a fault inside the engine may be
 // recovered as a Lua error (a mod issued it) or must be left to the game.
 bool LuaBridgeInModCode();
+
+// Resolve the display name of a sound-event userdata. `tvalue` points at the
+// 16-byte TValue slot on the game's Lua stack; the helper loads a tiny chunk
+// that calls the userdata's GetEventName method, then restores the stack.
+// Available for CppCall-side diagnostics; the current music filter reads the
+// COM object directly. Returns false when the name cannot be resolved.
+bool LuaBridgeResolveEventName(void* L, const void* tvalue, char* out, std::size_t cap);
 
 // Called by the CppCall detour after the guard recovered a mod-issued engine
 // fault. Arms the fault flag the mod environment's `CppCall` wrapper raises on,

@@ -2,10 +2,12 @@
 
 Lua mods authored against the engine's own Lua API and the `DBH` helper namespace
 exposed by `DBHook.dll`. They are loaded from `<game>\mods\*.lua` at bootstrap and
-hot-reloaded while the game runs (polled every ~2 s; a changed file is reloaded in
-place, an added one loaded, a deleted one unloaded). See `docs/hooks.md` for the
-loader and the `DBH` surface; the 0.7.0 loader design (per-mod `setfenv`, hot
-reload) is in `docs/archive/phase3-journal.md` S26.
+hot-reloaded while the game runs (polled every 120 frames; a changed file is
+reloaded in place, an added one loaded, a deleted one unloaded). That is ~2 s at
+60 fps, but the interval is frame-based, so an uncapped frame rate makes the
+scan much more frequent. See `docs/hooks.md` for the loader and the `DBH`
+surface; the 0.7.0 loader design (per-mod `setfenv`, hot reload) is in
+`docs/archive/phase3-journal.md` S26.
 
 Each mod runs in its **own environment** (`setfenv`, reads falling through to the
 real globals), so a mod's globals cannot clobber another mod's or the engine's.
@@ -32,6 +34,10 @@ Active mods:
 - `vars.lua` — sweeps a fixed name list through `DBH.GetVariable` and logs
   changes; exercises the (still partial) DBH-owned read path.
 - `deepapi.lua` — read-only probe of owner-less `CppCall` methods.
+- `music_filter.lua` — mutes script-posted music while leaving stop/transition
+  events and non-music audio intact. It is the Lua-path companion to the native
+  score work in `docs/audio-hooks.md`; it does not catch native chapter score
+  posts.
 
 `archive/` holds superseded one-shot probes kept for reference
 (`introspect.lua`, `introspect2.lua`, `classmap.lua`, `deepapi-owner-matrix.lua`,
@@ -39,6 +45,13 @@ Active mods:
 
 Note: `DBHook.log` is **truncated at startup** — one file per run — so it only
 ever holds the current session's lines.
+
+Performance note: the hot-reload poll enumerates `mods\*.lua` and executes
+changed files synchronously on the game thread. With the frame cap lifted
+(`unlock_fps.lua`), the 120-frame poll can run many times per second and cause
+mod-loader hitches. This is separate from the game's in-game scan-mode hitch.
+See `docs/audio-hooks.md` S10 for the measurement and the proposed wall-clock
+fix.
 
 Kill switches:
 

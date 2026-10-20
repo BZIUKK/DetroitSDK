@@ -12,16 +12,18 @@ Three eventual products, built **hook-first**:
 | `QDLuaTool` | Author-side script toolchain: extract the game's Luna scripts from `BigFile`, decompile to named `.lua`, recompile, inject. **Scripts only** — a full asset pipeline is out of scope (prior art covers it). **Extraction + name index done** (see `docs/bigfile-scripts.md`); the tool itself is planned (see `docs/qdlua-tool.md`). |
 
 See `docs/status.md` for the current build and phase state, `docs/hooks.md` for
-the hook framework, `docs/DetroitSDK-Plan.md` for the plan (decisions, target
-fingerprint, risks), `docs/phase0-baseline.md` for the tooling baseline,
-`docs/script-model.md` for the scripting/frame model, `docs/phase2-injection.md`
-for injection + bootstrap, `docs/lua-api-surface.md` for the observed Lua-visible
-`CppCall`/engine API surface, `docs/bigfile-scripts.md` for the shipped-script
-extraction, `docs/qdlua-tool.md` for the script toolchain plan, and
-`docs/code-audit.md` for the full-repository cleanup/dead-code
-audit.
+the hook framework, `docs/audio-hooks.md` for the script and native audio paths
+(including the chapter-score proof), `docs/dbh-namespace.md` for the planned
+`DBH.Audio` / `DBH.Perf` / `DBH.Game` surfaces, `docs/DetroitSDK-Plan.md` for the plan
+(decisions, target fingerprint, risks), `docs/phase0-baseline.md` for the tooling
+baseline, `docs/script-model.md` for the scripting/frame model,
+`docs/phase2-injection.md` for injection + bootstrap,
+`docs/lua-api-surface.md` for the observed Lua-visible `CppCall`/engine API
+surface, `docs/bigfile-scripts.md` for the shipped-script extraction,
+`docs/qdlua-tool.md` for the script toolchain plan, and `docs/code-audit.md` for
+the full-repository cleanup/dead-code audit.
 
-**Status (2026-10-18):** build **DBH 0.7.5**. Phases 0-3 are complete and verified
+**Status (2026-10-20):** build **DBH 0.7.8**. Phases 0-3 are complete and verified
 live; the Lua bridge *infrastructure* (injection, the `DBH` namespace, the
 per-frame callback, the `mods/*.lua` loader and the boot-crash quarantine) runs in
 the shipped Steam build, and the `lua_load` script-load trace logs the name of

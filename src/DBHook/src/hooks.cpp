@@ -15,6 +15,7 @@
 #include "log.h"
 #include "lua_abi.h"
 #include "lua_bridge.h"
+#include "music_events.h"
 #include "process_util.h"
 
 // The detours. Two shapes are used:
@@ -1243,6 +1244,134 @@ extern "C" int DetourSendEvent(void* L) {
   return fn(L);
 }
 
+// Native music filter. The game's sound controller posts every event through
+// CppCall(soundEmitter, "PostComSoundEvent", eventUserdata, routing). Resolve
+// the event's name through its Lua metatable and drop music/credits/menu-loop
+// events before the engine sees them.
+std::uint64_t g_music_drop_count = 0;
+std::uint32_t g_music_drop_log = 0;
+std::uint32_t g_post_name_log = 0;
+
+bool NameHasCi(const char* name, const char* needle) {
+  if (name == nullptr || needle == nullptr || *needle == '\0') return false;
+  for (const char* p = name; *p != '\0'; ++p) {
+    const char* a = p;
+    const char* b = needle;
+    while (*a != '\0' && *b != '\0') {
+      char ca = *a;
+      char cb = *b;
+      if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+      if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+      if (ca != cb) break;
+      ++a;
+      ++b;
+    }
+    if (*b == '\0') return true;
+  }
+  return false;
+}
+
+bool IsMusicEventName(const char* name) {
+  return NameHasCi(name, "music") || NameHasCi(name, "song") ||
+         NameHasCi(name, "soundtrack") || NameHasCi(name, "menu_pgw_background");
+}
+
+// Stop/mute/silence transitions must still reach the engine: if a track was
+// already playing before the filter was ready (or the game changes state), the
+// corresponding stop event is what actually ends it. Only play/start events are
+// dropped.
+bool IsMusicStopName(const char* name) {
+  return NameHasCi(name, "stop") || NameHasCi(name, "mute") ||
+         NameHasCi(name, "silence") || NameHasCi(name, "none") ||
+         NameHasCi(name, "fadeout") || NameHasCi(name, "fade_out") ||
+         NameHasCi(name, "pause");
+}
+
+bool ShouldDropSoundEvent(const char* name) {
+  return IsMusicEventName(name) && !IsMusicStopName(name);
+}
+
+bool IsMusicEventId(std::uint32_t id) {
+  std::size_t lo = 0;
+  std::size_t hi = kMusicEventIdCount;
+  while (lo < hi) {
+    const std::size_t mid = lo + (hi - lo) / 2;
+    if (kMusicEventIds[mid] < id) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo < kMusicEventIdCount && kMusicEventIds[lo] == id;
+}
+
+std::uint32_t g_post_obj_log = 0;
+
+void DumpBytes(std::uintptr_t p, int len, const char* tag, std::uint32_t idx) {
+  for (int off = 0; off < len; off += 16) {
+    std::uint32_t w[4] = {0, 0, 0, 0};
+    bool ok = true;
+    for (int i = 0; i < 4; ++i) {
+      if (!SafeReadU32(p + static_cast<std::uintptr_t>(off + i * 4), w[i])) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) {
+      LogInfo("%s[%u]: +%02x <unreadable>", tag, idx, off);
+      break;
+    }
+    LogInfo("%s[%u]: +%02x %08x %08x %08x %08x", tag, idx, off, w[0], w[1], w[2], w[3]);
+  }
+}
+
+// Returns true when the call should be dropped.
+bool FilterPostComSoundEvent(void* L, int nargs) {
+  // The engine's Lua state is still initializing during the first few frames;
+  // do not re-enter it there. The menu music play event happens later.
+  if (g_frame_count.load(std::memory_order_relaxed) < 120) return false;
+  if (L == nullptr || nargs < 3) return false;
+  const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t base = 0;
+  if (!SafeReadPtr(state + lua::kBaseOffset, base) || base == 0) return false;
+  char method[48];
+  if (!ReadStringValue(base + lua::kTValueSize, method, sizeof(method) - 1)) return false;
+  if (std::strcmp(method, "PostComSoundEvent") != 0) return false;
+
+  const std::uintptr_t a3_slot = base + 2 * lua::kTValueSize;
+  std::uint32_t tt3 = 0;
+  ReadTag(a3_slot, tt3);
+  if (tt3 != lua::kTUserData) return false;
+
+  // Do not call back into the game's Lua VM here: re-entering lua_load/pcall
+  // from the CppCall hook faults inside the engine. The event userdata points
+  // at a ComSoundEvent; its id is a plain u32 at +0x08, and +0x04 carries the
+  // COM_SOUND_EVENT type tag (0x3FF). Read that directly.
+  std::uintptr_t ud = 0;
+  if (!SafeReadPtr(a3_slot, ud) || ud == 0) return false;
+  std::uintptr_t ev = 0;
+  if (!SafeReadPtr(ud + 0x30, ev) || ev == 0) return false;
+  std::uint32_t type = 0, id = 0, hash = 0;
+  if (!SafeReadU32(ev + 0x04, type) || type != 0x03FFu) return false;
+  if (!SafeReadU32(ev + 0x08, id) || id == 0) return false;
+  SafeReadU32(ev + 0x00, hash);
+
+  if (!IsMusicEventId(id)) {
+    if (g_post_obj_log < 8) {
+      ++g_post_obj_log;
+      LogInfo("music filter: kept id=%u hash=%08x", id, hash);
+    }
+    return false;
+  }
+  ++g_music_drop_count;
+  if (g_music_drop_log < 64 || (g_music_drop_count % 100) == 0) {
+    ++g_music_drop_log;
+    LogInfo("music filter: dropped id=%u hash=%08x (%llu total)", id, hash,
+            static_cast<unsigned long long>(g_music_drop_count));
+  }
+  return true;
+}
+
 // Luna `CppCall(service, method, ...)` ??? the Lua->C++ service bridge. This runs
 // for every script-initiated engine call, so it is the primary "is script
 // traffic flowing, and where" probe. We count every invocation and sample the
@@ -1272,6 +1401,11 @@ extern "C" int DetourCppCall(void* L) {
   // guard's handler logs this name next to the dump's RIP, which is the only
   // way to identify the call (its arguments are in the Lua heap, not the dump).
   NoteCrashCall(L, nargs);
+  if (FilterPostComSoundEvent(L, nargs)) {
+    // Drop the event before the engine's sound controller sees it. Returning 0
+    // leaves no result on the stack; PostComSoundEvent's callers ignore it.
+    return 0;
+  }
   // Same sample window as ProbeVarName, so the two ground-truth lines line up.
   // The arguments go with it: the handler may overwrite or drop their slots.
   CppCallSnapshot snap{};

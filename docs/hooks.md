@@ -73,6 +73,14 @@ resolve, 93/93 signature-bearing anchors `sig-unique`, 0 failures** (the four
 | 4 | Luna `CppCall` `0x140549e90` | `0x549E90` | function entry | counted only (`HookCppCallCount`) |
 | 5 | `lua_load` chunk loader | `0x6B4750` | function entry | script-load trace — logs each named shipped script (`docs/qdlua-tool.md` S11) |
 
+The `CppCall` detour also carries the **script-path music filter**
+(`FilterPostComSoundEvent`, `src/DBHook/src/hooks.cpp:1329`): it drops
+`PostComSoundEvent` calls whose `ComSoundEvent` ID is in `kMusicEventIds[]`
+(`src/DBHook/src/music_events.h:12`) unless the name is a stop/mute/fade-out
+transition. This is a Lua-path filter only; native Wwise posts (including the
+chapter score) bypass it. The native path, event hashing, and the verified
+chapter-1 block are documented in `docs/audio-hooks.md`.
+
 Facts that shaped the design:
 
 - The dispatcher is entered with the runtime **scheduler** pointer in `RCX`
@@ -270,9 +278,12 @@ throttled summary, e.g. `sample: frames=600 tasks=86400 scriptEvents=12 ...`.
 ## 8. Mod loader and the `DBH` Lua surface
 
 Mods are loaded from `<game>\mods\*.lua` at bootstrap and hot-reloaded while the
-game runs (polled every ~2 s, keyed on each file's mtime+size): added -> load,
-changed -> drop + reload, removed -> drop. `DBH.OnFrame` files callbacks under the
-name of the loading mod (`DBH._mods[name]`), so a reload drops exactly one mod.
+game runs (polled every 120 frames, keyed on each file's mtime+size): added ->
+load, changed -> drop + reload, removed -> drop. That is ~2 s at 60 fps, but it
+is a frame counter, so an uncapped frame rate makes the scan much more frequent
+and can cause mod-loader hitches; see `docs/audio-hooks.md` S10. This is separate
+from the in-game scan-mode hitch. `DBH.OnFrame` files callbacks under the name of
+the loading mod (`DBH._mods[name]`), so a reload drops exactly one mod.
 
 Each mod runs in its **own environment** (`setfenv`, reads falling through to the
 real globals via `__index = _G`), so a mod's globals cannot clobber another mod's
@@ -285,7 +296,9 @@ Public surface (implemented): `DBH.Log`, `DBH.OnFrame`, `DBH.version`,
 `DBH._cpp_clear`, `DBH._cpp_faulted`, `DBH._enter_mod`, `DBH._leave_mod`.
 
 `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings` are **not implemented
-yet** (planned — see `docs/status.md`). Kill switches: `mods\disabled` file or
+yet** (planned — see `docs/status.md`). The planned `DBH.Audio` / `DBH.Perf` /
+`DBH.Game` surfaces and implementation order are in `docs/dbh-namespace.md`.
+Kill switches: `mods\disabled` file or
 the `DBH_NO_MODS` env var (all mods); `mods\<name>.lua.off` (one mod);
 `mods\.dbh_state` (boot-crash quarantine stamp).
 
@@ -351,3 +364,13 @@ type DBHook.log                 # look for "DBHook: online." and "plugin: sample
   `data` argument as `LoadS{const char* s; size_t size}` (true for the engine and
   for DBHook's own bridge), guarded so a bad pointer is trapped; a future loader
   that passes a different reader would need the trace to detect it.
+- **Native Wwise posts are not filtered.** `FilterPostComSoundEvent` only sees
+  the Lua `CppCall` path. Native chapter score events (for example
+  `Music_Play_Hostage`) bypass it; the working Frida proof and the per-chapter
+  limitation are in `docs/audio-hooks.md`.
+- **Hot reload is frame-timed, not wall-clock.** `kModPollIntervalFrames` is
+  120 frames (`src/DBHook/src/lua_bridge.cpp:754`). At high FPS the loader
+  enumerates `mods\*.lua` and runs changed mods synchronously on the game thread
+  many times per second, causing mod-loader hitches. This is not the in-game
+  scan-mode hitch. See `docs/audio-hooks.md` S10 for the measurement and
+  proposed fix.

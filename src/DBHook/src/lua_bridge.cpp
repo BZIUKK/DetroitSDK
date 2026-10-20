@@ -30,6 +30,11 @@ LuaPushCClosureFn g_pushcclosure = nullptr;
 LuaLoadFn g_load = nullptr;
 LuaPCallFn g_pcall = nullptr;
 
+// Set while the native filter resolves an event name. If the game's
+// GetEventName implementation itself issues a CppCall, the nested detour sees
+// this and simply lets the call through instead of recursing.
+bool g_resolving_event_name = false;
+
 // The engine exposes Lua 5.1's `lua_load` (RVA 0x6B4750) — the game inlines
 // `luaL_loadbuffer` at its call sites, building a `LoadS` and passing lauxlib's
 // `getS` reader. We mirror that: pull the source through our own `lua_Reader`
@@ -1080,6 +1085,67 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
 }
 
 bool LuaBridgeInModCode() { return g_mod_depth > 0; }
+
+bool LuaBridgeResolveEventName(void* L, const void* tvalue, char* out, std::size_t cap) {
+  if (L == nullptr || tvalue == nullptr || out == nullptr || cap == 0) return false;
+  out[0] = '\0';
+  if (!g_bound || g_pcall == nullptr || g_tolstring == nullptr) return false;
+
+  const int top0 = LuaGetTop(L);
+  if (top0 < 0) return false;
+  if (g_resolving_event_name) return false;
+  g_resolving_event_name = true;
+  struct ResetResolving {
+    bool& flag;
+    ~ResetResolving() { flag = false; }
+  } reset_resolving{g_resolving_event_name};
+
+  // Copy the TValue before loading the chunk: lua_load/lua_pcall may grow the
+  // Lua stack, which reallocates it and invalidates pointers into the old one.
+  unsigned char tvalue_copy[lua::kTValueSize];
+  std::memcpy(tvalue_copy, tvalue, lua::kTValueSize);
+
+  // The chunk receives the userdata as its single argument. Calling the method
+  // through pcall keeps a broken/missing method from turning into a crash.
+  // GetID is used for the first test: it returns a plain number and does not
+  // allocate a name string inside the engine.
+  static const char kSrc[] =
+      "local obj = ...\n"
+      "if obj == nil then return nil end\n"
+      "local f = obj.GetID\n"
+      "if f == nil then return nil end\n"
+      "local ok, id = pcall(f, obj)\n"
+      "if not ok or id == nil then return nil end\n"
+      "return tostring(id)\n";
+  if (LoadChunk(L, kSrc, sizeof(kSrc) - 1, "=dbh_event_name") != 0) {
+    LuaSetTop(L, top0);
+    return false;
+  }
+
+  // LoadChunk pushed the chunk function. Copy the caller's TValue directly
+  // above it; the value is already reachable from the game's stack, and we
+  // remove our copy again below.
+  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  if (!SafeReadPtr(s + lua::kTopOffset, top) || top == 0) {
+    LuaSetTop(L, top0);
+    return false;
+  }
+  const std::uintptr_t arg = top + lua::kTValueSize;
+  std::memcpy(reinterpret_cast<void*>(arg), tvalue_copy, lua::kTValueSize);
+  *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = arg + lua::kTValueSize;
+
+  bool ok = false;
+  if (g_pcall(L, 1, 1, 0) == 0) {
+    const char* name = g_tolstring(L, -1, nullptr);
+    if (name != nullptr) {
+      std::snprintf(out, cap, "%s", name);
+      ok = true;
+    }
+  }
+  LuaSetTop(L, top0);
+  return ok;
+}
 
 int LuaBridgeRecoveredCppCall(void* L) {
   LuaBridgeNoteCppFault();
