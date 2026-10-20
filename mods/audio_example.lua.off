@@ -1,0 +1,58 @@
+-- audio_example.lua.off - native audio-filter example.
+--
+-- Rename this file to audio_example.lua to load it. The .off suffix keeps it out
+-- of the mod loader: blocking a score-start event changes the game's audio, so
+-- this is an explicit opt-in, not a default.
+--
+-- The custom list is empty by default. This example blocks only the chapter-1
+-- score start (Music_Play_Hostage, native FNV-1 hash 0x7F759221), leaves every
+-- stop/state/volume/mix event alone, and enables the native filter. It cannot
+-- stop an already-playing track, so reload the chapter/checkpoint after loading.
+--
+-- For a broad, non-chapter-scoped mute, use DBH.Audio.SetMusicMuted(true)
+-- instead; its music-play policy also catches the menu loop, credits song and
+-- diegetic music.
+local say = DBH.Log
+
+if not DBH.Audio or not DBH.Audio.IsAvailable() then
+  say("audio_example: native audio hook unavailable (see DBHook.log)")
+  return
+end
+
+local ok, hash = DBH.Audio.AddBlockedEvent("Music_Play_Hostage")
+if not ok then
+  say("audio_example: could not block Music_Play_Hostage: " .. tostring(hash))
+  return
+end
+say("audio_example: blocked chapter-1 score start " .. tostring(hash))
+
+local enabled, err = DBH.Audio.SetNativeFilter(true)
+if not enabled then
+  say("audio_example: SetNativeFilter failed: " .. tostring(err))
+  return
+end
+
+-- Optional broad mute for later testing: enables both filters and the generated
+-- music-play policy, which also catches the menu loop, credits song, and
+-- diegetic cues. Uncomment only if you want that; it replaces the custom policy.
+-- DBH.Audio.SetMusicMuted(true)
+
+-- Optional: report the first blocked post, then a one-shot stats line.
+local reported = false
+DBH.Audio.OnPost(function(post)
+  if post.blocked and not reported then
+    reported = true
+    say(string.format("audio_example: dropped %s (%s, frame %d)",
+      post.hash, tostring(post.name), post.frame))
+  end
+end)
+
+local frames = 0
+DBH.OnFrame(function()
+  frames = frames + 1
+  if frames == 600 then
+    local s = DBH.Audio.GetStats()
+    say(string.format("audio_example: posts=%d native_drops=%d script_drops=%d custom=%d",
+      s.posts, s.native_drops, s.script_drops, s.custom_count))
+  end
+end)

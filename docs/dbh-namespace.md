@@ -1,17 +1,19 @@
-# DBH namespace plan: Audio, Perf, Game
+# DBH namespace: Audio, Perf, Game
 
-**Status: design note, not implemented.** The verified native audio proof is in
-`docs/audio-hooks.md`. This note records the API shape and implementation order
-agreed for a later session. Nothing here changes the shipped DBH 0.7.8 surface.
+**Status: `DBH.Audio` is implemented in DBH 0.8.0; `DBH.Perf` and `DBH.Game`
+remain design notes.** The native audio proof and the shipped filter are in
+`docs/audio-hooks.md`. This note records what was built and the API shape agreed
+for the remaining namespaces. The current shipped surface is tracked in
+`docs/status.md`.
 
 ---
 
 ## 1. Why this shape
 
-The audio work found a real engine path that the current Lua filter cannot see:
-the native chapter score reaches the engine's PostEvent wrapper without a Lua
-`CppCall`. Exposing that capability needs native code in `DBHook.dll`, but the
-Lua side should not become a thin wrapper around raw engine pointers.
+The audio work found a real engine path that the pre-0.8.0 Lua filter could not
+see: the native chapter score reaches the engine's PostEvent wrapper without a
+Lua `CppCall`. Exposing that capability needed native code in `DBHook.dll`, but
+the Lua side should not become a thin wrapper around raw engine pointers.
 
 The same namespace will eventually need game-state and game-manipulation APIs.
 Those are much larger and riskier than audio, so the namespace is split by
@@ -31,19 +33,22 @@ Address convention: image base `0x140000000`; runtime address is
 - Detour `FUN_1406aeca0` at its entry (`RVA 0x6AECA0`) with MinHook and the
   version DB. This is the engine's PostEvent wrapper (engine vtable `+0xA8`),
   not the inner vtable patch used by the Frida proof.
-- The event hash arrives in `param_2`.
-- For a blocked event, return `0` without calling the trampoline. Otherwise call
-  the trampoline with all six arguments unchanged.
+- The event hash arrives in `param_2` (EDX).
+- For a blocked event, return `0` without calling the trampoline. Otherwise jump
+  through the trampoline with every original argument and the stack unchanged.
 - This catches native score posts and script posts that reach the engine.
 - If the anchor does not resolve on an unknown build, do not install the hook;
-  `DBH.Audio.IsAvailable()` returns false.
+  `DBH.Audio.IsAvailable()` returns false. The script filter still works.
+- Implementation: `dbh_audio_thunk` in `src/DBHook/src/thunks.S`,
+  `dbh_audio_on_post` and the policy in `src/DBHook/src/audio.cpp`, anchor
+  `audio_post` RVA `0x6AECA0`.
 
 The block set is native. Lua supplies names or hashes; DBHook computes the
-FNV-1 lowercase hash and updates an immutable snapshot. The audio thread
-binary-searches the snapshot. No Lua calls, allocations, or locks on the audio
-thread.
+FNV-1 lowercase hash and publishes a seqlock-protected sorted list (max 1024).
+The audio thread binary-searches it. No Lua calls, allocations, or locks on the
+audio thread.
 
-### 2.2 Planned Lua surface
+### 2.2 Lua surface (implemented)
 
 ```lua
 DBH.Audio.IsAvailable()
@@ -59,35 +64,51 @@ DBH.Audio.SetNativePolicy("music-play") -- "music-play" | "custom" | "all-music"
 DBH.Audio.SetMusicMuted(true)
 DBH.Audio.IsMusicMuted()
 
--- custom per-chapter / per-event control
+-- custom per-chapter / per-event control (the default policy)
 DBH.Audio.AddBlockedEvent("Music_Play_Hostage")
 DBH.Audio.RemoveBlockedEvent("Music_Play_Hostage")
 DBH.Audio.ClearBlockedEvents()
 
 -- discovery
-DBH.Audio.HashName("Music_Play_Hostage") --> 0x7F759221
-DBH.Audio.GetStats() --> { posts, native_drops, script_drops, last_hash, last_name }
-DBH.Audio.GetRecentPosts(32)
+DBH.Audio.HashName("Music_Play_Hostage") --> "0x7F759221"
+DBH.Audio.GetStats() --> { available, enabled, native_filter, script_filter,
+                       --   muted, policy, custom_count, posts, native_drops,
+                       --   script_drops, lookup_misses, drain_lost,
+                       --   last_hash, last_name }
+DBH.Audio.GetRecentPosts(32) --> { {hash="0x...", id=..., frame=..., blocked=..., name=...}, ... }
 DBH.Audio.OnPost(function(post) ... end)
 ```
 
-`SetMusicMuted(true)` enables both filters and the generated `music-play`
-policy. `SetNativePolicy("custom")` uses only `AddBlockedEvent` entries;
-`"all-music"` is the broad policy and should be opt-in because it can interfere
-with state and mix transitions.
+The **default policy is `"custom"` with an empty list**: installing the hook is
+inert until a mod adds a hash and calls `SetNativeFilter(true)`. No chapter-1
+hash ships as a global mute.
 
-The generated `music-play` policy drops names containing music/song/soundtrack
-and play/start/trigger, excluding `stop`, `mute`, `silence`, `none`, `fadeout`,
-`fade_out`, and `pause`. It must not blindly drop `Music_Set_State_*`, volume, or
-mix-bus events.
+`SetMusicMuted(true)` is the broad opt-in: it enables both filters and the
+generated `music-play` policy. That policy includes the menu loop
+(`Play_DT_MENU_PGW_BACKGROUND_LP`, `0x9AB9D121`), the credits song and diegetic
+cues, so it is not chapter-scoped and cannot stop an already-playing instance.
+False restores native off, policy custom, script on. `"all-music"` is broader
+still and should stay opt-in.
+
+The generated `music-play` policy drops names containing music/song/soundtrack/
+`menu_pgw_background` and play/start/trigger, excluding `stop`, `mute`,
+`silence`, `none`, `fadeout`, `fade_out`, and `pause`. It does not blindly drop
+`Music_Set_State_*`, volume, or mix-bus events. `audio_events.h` holds 656
+music-ish names and 66 music-play hashes, generated by
+`tools/gen_audio_events.py`.
+
+Hashes are returned as strings because the engine's `lua_Number` is a 4-byte
+float; frame values above 2^24 also lose precision in Lua.
 
 ### 2.3 Event delivery
 
-The native PostEvent detour must not call Lua. It records posts into a fixed-size
-lock-free ring buffer: hash, frame, blocked flag. `LuaBridgeOnFrame` drains the
-buffer on the Lua thread and dispatches `OnPost` callbacks there, capped per
-frame (for example 32 records). `GetRecentPosts(n)` is the pull-based alternative
-for discovery.
+The native PostEvent detour never calls Lua. It records posts into a fixed-size
+lock-free ring (256 slots): hash, frame, blocked flag, with the ComSoundEvent id
+and name resolved when text is formatted. `DBH._tick` drains up to 32 records on
+the Lua thread and dispatches `OnPost` callbacks before `OnFrame`, only when an
+`OnPost` subscriber exists. `GetRecentPosts(n)` is the pull-based alternative for
+discovery. `AudioDrainText` advances a cursor and tracks records lost to ring
+overwrite as `drain_lost`; there is no separate overflow counter.
 
 ### 2.4 Chapter scope
 
@@ -98,19 +119,27 @@ The verified event is chapter 1 only: `Music_Play_Hostage` (`12165`,
 - `A02_Music_Play_Trigger_Kara_Outro_Stress` (`21144`, `0xD34FAE77`)
 
 Other chapters may use different names, state-driven music, or mix-bus events.
-The default is the generated policy, not a hardcoded chapter-1 hash. Use
-`GetRecentPosts` plus `HashName` to discover per-chapter exceptions, then add
-them with `AddBlockedEvent`.
+The default is custom-only with an empty list, not a hardcoded chapter-1 hash.
+Use `GetRecentPosts` plus `HashName` to discover per-chapter exceptions, then add
+them with `AddBlockedEvent` and enable the native filter. A live chapter-1 run
+verified the mechanism by blocking one frequent hash (25 native drops); the
+shipped mod should still add only a verified score-start hash.
 
 ### 2.5 Threading and diagnostics
 
-- Copy-on-write blocklist snapshot with an atomic pointer swap.
-- Fixed-size lock-free ring buffer; overflow increments a dropped-record counter
-  instead of blocking.
-- Add a hook-mask bit for the audio hook.
-- Add a diagnostic export for native drop counts.
+- Seqlock blocklist (sorted hashes, max 1024, 64-byte names) with a vector
+  authoritative on the Lua side. Readers retry four times and fail open.
+- Fixed-size (256-slot) lock-free ring; readers validate a per-slot sequence and
+  skip overwritten records. `drain_lost` reports gaps; `lookup_misses` reports
+  blocklist read retries.
+- Hook bit `128` (`kHookAudio`), installed by default when the anchor resolves
+  and `audio_hook` / `DBH_AUDIO_HOOK` is not disabled. It is inert until the
+  native filter is enabled.
+- Diagnostic exports: `DBHook_AudioAvailable`, `DBHook_AudioPostCount`,
+  `DBHook_AudioNativeDropCount`, `DBHook_AudioScriptDropCount`.
 - If the native hook is unavailable, the existing `FilterPostComSoundEvent`
-  script filter continues to work independently.
+  script filter continues to work independently; its drops are counted
+  separately (`script_drops`).
 
 ---
 
@@ -197,8 +226,9 @@ Two different problems were found:
   scans `mods\*.lua` and runs changed mods synchronously many times per second.
   This is a real mod-loader hitch, documented in `docs/audio-hooks.md` S10.
 - **In-game scan mode:** entering the game's scan/investigation mode can be
-  delayed and choppy. It has not been isolated. It is not explained by the
-  native audio proof, which is not integrated into `DBHook.dll` yet.
+  delayed and choppy. It has not been isolated. Native audio is now integrated
+  in 0.8.0, so the audio proof is no longer an external variable; the cause of
+  the hitch remains unknown and separate.
 
 Isolation order:
 
@@ -217,33 +247,43 @@ assumed to fix scan mode.
 
 ## 6. Implementation order
 
-1. FNV-1 hash utility, generated native music-play hash table, unit vectors.
-2. Native `FUN_1406aeca0` detour, version anchor, blocklist snapshot, ring
-   buffer, diagnostics.
-3. `DBH.Audio` Lua bindings and stats.
-4. Test chapter 1 with the script filter on and off; check SFX, dialogue, UI,
-   pause menu, and scan mode.
-5. Test chapters 2+ and add per-chapter hashes only where needed.
-6. Scan-mode isolation and the wall-clock mod-poll fix.
-7. Update `docs/audio-hooks.md` and `docs/hooks.md` after integration.
+1. **Done (0.8.0):** FNV-1 hash utility, generated native event/policy table,
+   unit vectors.
+2. **Done (0.8.0):** native `FUN_1406aeca0` detour, version anchor, seqlock
+   blocklist, 256-slot ring, diagnostics.
+3. **Done (0.8.0):** `DBH.Audio` Lua bindings and stats.
+4. **Partially done:** chapter 1 verified for the drop path (25 native drops);
+   still run the full SFX, dialogue, UI, pause-menu and scan-mode regression
+   with a list enabled.
+5. **Open:** test chapters 2+ and add per-chapter hashes only where needed.
+6. **Open/deferred:** scan-mode isolation and the wall-clock mod-poll fix.
+7. **Done:** `docs/audio-hooks.md`, `docs/hooks.md` and this note updated for
+   0.8.0.
 
 ---
 
-## 7. Decisions still open
+## 7. Decisions
 
-- **Default policy:** generated `music-play` set with custom overrides
-  (recommended) or custom-only requiring per-chapter configuration.
-- **API scope:** `DBH.Audio` + `DBH.Perf` first, with `DBH.Game` later
-  (recommended), or start `DBH.Game` read-only in the same pass.
-- **Write gating:** whether mutating `DBH.Game` calls need an explicit opt-in
-  flag, or whether clear submodule names and documentation are enough.
+- **Default policy:** resolved to **custom-only with an empty list**. The
+  generated `music-play` set is explicit opt-in (or part of
+  `SetMusicMuted(true)`).
+- **API scope:** `DBH.Audio` is done. `DBH.Perf` and `DBH.Game` remain planned;
+  do not start `DBH.Game` write operations in the audio pass.
+- **Write gating (open):** whether mutating `DBH.Game` calls need an explicit
+  opt-in flag, or whether clear submodule names and documentation are enough.
 
 ---
 
 ## 8. Provenance
 
-- Native path and verified block: `docs/audio-hooks.md`.
-- Script filter: `src/DBHook/src/hooks.cpp:1329`, `src/DBHook/src/music_events.h:12`.
+- Native path, verified block and shipped filter: `docs/audio-hooks.md`.
+- Implementation: `src/DBHook/src/audio.{h,cpp}`,
+  `src/DBHook/src/audio_events.h`, `src/DBHook/src/thunks.S`,
+  `src/DBHook/src/hooks.cpp` (`InstallHooks`, `FilterPostComSoundEvent`).
+- Generator: `tools/gen_audio_events.py` (BigFile `COM_SOUND_EVENT` metadata).
+- Lua surface: `src/DBHook/src/lua_bridge.cpp` (`kBootSrc`, audio closures).
+- Script filter: `src/DBHook/src/hooks.cpp:1329`,
+  `src/DBHook/src/music_events.h:12`.
 - Mod loader timing: `src/DBHook/src/lua_bridge.cpp:754`,
   `src/DBHook/src/lua_bridge.cpp:1081`.
 - Working read path for future `DBH.Game`: `mods/gamestate.lua`.

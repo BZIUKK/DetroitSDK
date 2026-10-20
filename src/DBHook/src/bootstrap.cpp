@@ -147,6 +147,8 @@ void Bootstrap(HMODULE self) {
   LogAnchor("lua_pushcclosure", rt.lua_pushcclosure, false);
   LogAnchor("lua_load", rt.lua_load, false);
   LogAnchor("lua_pcall", rt.lua_pcall, false);
+  LogAnchor("lua_pushlstring", rt.lua_pushlstring, false);
+  LogAnchor("audio post", rt.audio_post, rt.audio_post_by_sig);
 
   // Lua VM probe (read-only). Injected at process start the manager usually does
   // not exist yet; the frame watch reports the first live state(s) instead.

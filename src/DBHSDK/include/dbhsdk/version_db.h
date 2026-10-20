@@ -84,6 +84,17 @@ struct TargetVersion {
   Anchor lua_pushcclosure;  // void lua_pushcclosure(L, fn, n)
   Anchor lua_load;          // int lua_load(L, reader, data, chunkname)
   Anchor lua_pcall;         // int lua_pcall(L, nargs, nresults, errfunc)
+  // void lua_pushlstring(L, const char* s, size_t len). Used by DBH.Audio to
+  // return hashes/names/stats without a createtable/setfield surface.
+  Anchor lua_pushlstring;
+
+  // --- Native audio -------------------------------------------------------
+  // FUN_1406aeca0, the engine object's post wrapper (engine vtable +0xA8). Its
+  // second argument (EDX) is the 32-bit ComSoundEvent FNV-1 hash; returning 0
+  // before the original runs is the verified drop path. Resolved optionally:
+  // when absent, DBH.Audio.IsAvailable() is false and the script filter still
+  // works. See docs/audio-hooks.md and docs/dbh-namespace.md.
+  Anchor audio_post;
 
   // --- Phase 4 recon: named anchors for the live Lua surface --------------
   // The 83 named anchors (40 engine Lua C functions + 43

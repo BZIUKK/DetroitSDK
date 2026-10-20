@@ -2,14 +2,16 @@
 
 This note documents the audio side of DBHook: the shipped script-path music
 filter, the native Wwise path that bypasses it, the event-hash scheme used by
-the engine, the chapter-1 score event, and the experimental native block that
-was proven live. It also records the mod-scan performance problem found while
-testing the native path.
+the engine, the chapter-1 score event, the Frida proof, and the version-keyed
+native filter shipped in 0.8.0. It also records the mod-scan performance problem
+found while testing the native path.
 
-- **Status:** the script-path filter ships in the current DBHook build. The
-  native score block is **not in DBHook yet**; it was proven with a
-  process-local Frida vtable patch. Treat every native address here as
-  target-keyed, not a stable API.
+- **Status:** both filters ship in DBHook 0.8.0. The native filter is an entry
+  thunk on `FUN_1406aeca0` plus a separate native-hash list
+  (`src/DBHook/src/audio.{h,cpp}`, generated `audio_events.h`). Its custom list
+  is **empty by default**, so no chapter-1 hash ships as a global mute; a mod
+  opts in through `DBH.Audio`. Treat every native address here as target-keyed,
+  not a stable API.
 - **Target SHA-256:**
   `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
   (`game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix` retail).
@@ -28,7 +30,7 @@ different routes, and the existing DBHook filter only sees one of them.
 | Path | Entry point | What DBHook sees | Filtered today? |
 |---|---|---|---|
 | Lua script path | `CppCall(soundEmitter, "PostComSoundEvent", eventUserdata, routing)` | `DetourCppCall` -> `FilterPostComSoundEvent` | **Yes** |
-| Native path | engine code -> engine vtable `+0xA8` (`FUN_1406aeca0`) -> inner engine object vtable `+0x50` | nothing in Lua; only a native hook can see it | **No** |
+| Native path | engine code -> engine vtable `+0xA8` (`FUN_1406aeca0`) -> inner engine object vtable `+0x50` | `dbh_audio_thunk` -> `dbh_audio_on_post` (no event-bus event) | **Yes, when the 0.8.0 hook is installed and the native filter is enabled** |
 
 The distinction explains the two very different results seen during the
 investigation:
@@ -314,19 +316,60 @@ music audible but oddly quiet rather than silent.
 
 ### Discovery recipe for another chapter
 
-1. Attach a **read-only** native logger to the engine vtable `+0xA8`
-   (`FUN_1406aeca0`); log the unique 32-bit `param_2` values.
-2. Reload the target checkpoint/chapter with the logger active.
-3. Map new hashes to names with FNV-1 lowercase (`event_hashes.tsv`).
-4. Identify the score start by context: a `Music_Play_*`, a music-named
+1. With DBHook 0.8.0 installed, call `DBH.Audio.GetRecentPosts(64)` from a mod
+   (or attach a read-only logger to `FUN_1406aeca0` and log `param_2`). Reload
+   the target checkpoint/chapter so the score posts again.
+2. Map a new hash to its name with `DBH.Audio.HashName(name)` / FNV-1 lowercase
+   (`event_hashes.tsv`), or read the generated table.
+3. Identify the score start by context: a `Music_Play_*`, a music-named
    `Evt_Sd_*`, or an event posted exactly at scene load that is not a known SFX.
-5. Block only the play/start hash at the inner `+0x50` slot. Leave stop, mute,
-   fade-out, and state events alone.
-6. Test the whole chapter, including cutscenes and menu transitions.
+4. Add only the play/start hash with `DBH.Audio.AddBlockedEvent(hash)` and turn
+   on `DBH.Audio.SetNativeFilter(true)`. Leave stop, mute, fade-out, and state
+   events alone; the entry hook cannot stop an already-playing instance, so
+   block before the score starts (reload the checkpoint).
+5. Test the whole chapter, including cutscenes and menu transitions, then add
+   the verified hash to the mod's own list. Do not reuse `kMusicEventIds[]`:
+   the Lua ComSoundEvent ID space and the native FNV-1 hash space are different.
 
-A future DBHook implementation should store native hashes in a separate array
-(e.g. `kNativeMusicHashes[]`) rather than reusing `kMusicEventIds[]`, because
-the two ID spaces are different.
+The implementation stores native hashes separately from `kMusicEventIds[]` in
+`audio_events.h` and the custom blocklist in `audio.cpp`.
+
+### Implemented native filter (0.8.0)
+
+- Version anchors: `audio_post` RVA `0x6AECA0` (27-byte unique signature) and
+  `lua_pushlstring` RVA `0x6B3440`; both resolve in `verify_anchors`.
+- `dbh_audio_thunk` (`src/DBHook/src/thunks.S`) saves `rcx/rdx/r8/r9`, calls
+  `dbh_audio_on_post(EDX)`, restores the registers and stack arguments, and
+  either returns 0 or jumps through `g_audio_trampoline`. It tests `AL` (the
+  `bool` return), not all of `EAX`.
+- The audio-thread path is lock-free: a seqlock-published, sorted custom list
+  (max 1024) searched by binary search; optional generated policies
+  (`music-play` = 66 hashes, `all-music` = 656); one of 256 ring slots. It never
+  calls Lua, allocates, or takes a lock.
+- `audio_events.h` is generated from `BigFile_PC.idx` by
+  `tools/gen_audio_events.py` (11,564 parseable COM_SOUND_EVENTs, 23 skipped;
+  656 music-ish, 66 music-play). The policy excludes
+  stop/mute/silence/none/fadeout/fade_out/pause.
+- Lua API: `DBH.Audio.IsAvailable`, `HashName`, `AddBlockedEvent`,
+  `RemoveBlockedEvent`, `ClearBlockedEvents`, `SetScriptFilter`,
+  `SetNativeFilter`, `SetNativePolicy`, `SetMusicMuted`, `IsMusicMuted`,
+  `GetStats`, `GetRecentPosts`, `OnPost`. The boot chunk parses tab/newline
+  text returned through `lua_pushlstring`; no create-table ABI is needed.
+- `DBH._tick` drains up to 32 posts before `OnFrame`, only when an `OnPost`
+  subscriber exists. Callbacks run on the Lua thread.
+- Hook bit `128` (`kHookAudio`), kill switch `audio_hook` /
+  `DBH_AUDIO_HOOK`, and exports `DBHook_AudioAvailable`,
+  `DBHook_AudioPostCount`, `DBHook_AudioNativeDropCount`,
+  `DBHook_AudioScriptDropCount`.
+- Live chapter-1 result (2026-10-20, same target): 490 posts observed,
+  **25 native drops** after blocking one frequent hash, with the blocklist and
+  filter cleared afterwards. This verified the drop path end to end; a full
+  SFX/dialogue/UI/pause regression with a shipped list is still open.
+- `SetMusicMuted(true)` is the broad opt-in: it enables both filters and the
+  `music-play` policy. That policy includes the menu loop
+  (`Play_DT_MENU_PGW_BACKGROUND_LP`, `0x9AB9D121`), the credits song and
+  diegetic cues, so it is not chapter-scoped. For a chapter block, use the
+  custom list.
 
 ---
 

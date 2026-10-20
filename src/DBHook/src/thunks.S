@@ -55,6 +55,37 @@ dbh_task_thunk:
     pop     rax
     jmp     qword ptr [rip + g_task_trampoline]
 
+/* Function-entry hook on the native audio post wrapper (FUN_1406aeca0,
+ * RVA 0x6AECA0). The signature has seven arguments:
+ *
+ *   rcx = engine object, edx = 32-bit ComSoundEvent hash, r8, r9,
+ *   [rsp+0x28], [rsp+0x30], [rsp+0x38] (float)
+ *
+ * The C helper only needs the hash. The four register arguments are saved and
+ * restored; the stack arguments are untouched because the original RSP is
+ * restored before the jump. Returning 0 before the original is exactly the
+ * verified inner +0x50 drop. */
+    .globl dbh_audio_thunk
+dbh_audio_thunk:
+    push    rcx
+    push    rdx
+    push    r8
+    push    r9
+    sub     rsp, 0x28              /* shadow space + alignment */
+    mov     ecx, edx               /* arg1: event hash */
+    call    dbh_audio_on_post
+    add     rsp, 0x28
+    pop     r9
+    pop     r8
+    pop     rdx
+    pop     rcx
+    test    al, al                 /* bool return is AL; upper EAX may be garbage */
+    jne     .Laudio_drop
+    jmp     qword ptr [rip + g_audio_trampoline]
+.Laudio_drop:
+    xor     eax, eax
+    ret
+
 /* Function-entry hook on the GCP_SCRIPT_EVENT registrar (RVA 0x45E8A0). */
     .globl dbh_registrar_thunk
 dbh_registrar_thunk:

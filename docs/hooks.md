@@ -25,6 +25,7 @@ surfaces look like. This is the **current** reference; the chronological history
 | Runtime resolver | `src/DBHook/src/runtime.{h,cpp}` | resolves every anchor once; reads the live scheduler |
 | Hook engine | `src/DBHook/src/hook_engine.{h,cpp}` | MinHook wrapper; CFG-aware; tracks installed hooks |
 | Detours | `src/DBHook/src/hooks.{h,cpp}` | the hook set (section 3) |
+| Audio filter | `src/DBHook/src/audio.{h,cpp}`, `src/DBHook/src/audio_events.h` | native post blocklist, `DBH.Audio` state, lock-free post ring |
 | Assembly thunks | `src/DBHook/src/thunks.S` | mid-function / arity-agnostic detours |
 | Event bus | `src/DBHook/src/event_bus.{h,cpp}` | allocation-free typed pub/sub |
 | Crash guard | `src/DBHook/src/guard.{h,cpp}` | first-chance VEH scoped to `DBHook.dll` |
@@ -54,11 +55,12 @@ accessor `0x4341B0`, `CppCall` `0x549E90`, `SendEvent` `0x549C30`, runtime conte
 `0x2A171E8`, Luna VM manager `0x2A14978`, GS VM service `0x2A14110`,
 `GCP_SCRIPT_EVENT` `0x2A14358`.
 
-The database now holds **97 anchors** (the Phase-4 recon added the four Lua 5.1 C
-API anchors and 83 table-driven `NamedAnchor` rows — the literal signature bytes
-live in `tools/recon_named_anchors.cpp`). `verify_anchors` reports **97/97
-resolve, 93/93 signature-bearing anchors `sig-unique`, 0 failures** (the four
-`.data` globals are RVA-only by nature).
+The database now holds **99 anchors** (the Phase-4 recon added the Lua 5.1 C API
+anchors and 83 table-driven `NamedAnchor` rows — the literal signature bytes live
+in `tools/recon_named_anchors.cpp`; 0.8.0 added `lua_pushlstring` at `0x6B3440`
+and the native audio wrapper `audio_post` at `0x6AECA0`). `verify_anchors` reports
+**99/99 resolve, 95/95 signature-bearing anchors `sig-unique`, 0 failures** (the
+four `.data` globals are RVA-only by nature).
 
 ---
 
@@ -72,14 +74,18 @@ resolve, 93/93 signature-bearing anchors `sig-unique`, 0 failures** (the four
 | 3 | `GCP_SCRIPT_EVENT` registrar `FUN_14045e8a0` | `0x45E8A0` | function entry | `kEventScriptSystemReady` |
 | 4 | Luna `CppCall` `0x140549e90` | `0x549E90` | function entry | counted only (`HookCppCallCount`) |
 | 5 | `lua_load` chunk loader | `0x6B4750` | function entry | script-load trace — logs each named shipped script (`docs/qdlua-tool.md` S11) |
+| 6 | native audio post `FUN_1406aeca0` | `0x6AECA0` | function entry (GNU thunk) | `DBH.Audio` post ring + native-drop counter; no event-bus event |
 
 The `CppCall` detour also carries the **script-path music filter**
 (`FilterPostComSoundEvent`, `src/DBHook/src/hooks.cpp:1329`): it drops
 `PostComSoundEvent` calls whose `ComSoundEvent` ID is in `kMusicEventIds[]`
 (`src/DBHook/src/music_events.h:12`) unless the name is a stop/mute/fade-out
-transition. This is a Lua-path filter only; native Wwise posts (including the
-chapter score) bypass it. The native path, event hashing, and the verified
-chapter-1 block are documented in `docs/audio-hooks.md`.
+transition. The script filter is independently gated by
+`AudioScriptFilterEnabled()` and its drops are counted separately. Native Wwise
+posts (including the chapter score) now reach the optional entry hook, which
+drops them only after a mod enables the native filter. The native path, event
+hashing, and the verified chapter-1 block are documented in
+`docs/audio-hooks.md`.
 
 Facts that shaped the design:
 
@@ -96,7 +102,9 @@ Facts that shaped the design:
 
 Hook bits (used by `DBHook_SetHookMask` / `--hookmask`):
 `1` dispatcher, `2` task, `4` send, `8` registrar, `16` guard, `32` cpp-call,
-`64` script-load trace. Bit `64` is **on by default** and part of `kHookAll`: the
+`64` script-load trace, `128` native audio post. Bit `128` is installed by
+default when the anchor resolves but stays **inert** until a mod enables the
+native audio filter. Bit `64` is **on by default** and part of `kHookAll`: the
 script-load trace is the primary way a mod author discovers the name of a shipped
 script to edit, so it ships enabled and can be turned off with
 `DBH_TRACE_SCRIPTS=0` (or `--hookmask` without bit 64)
@@ -130,6 +138,7 @@ both are set, so a one-off run can override the file without editing it.
 | `trace_script_filter` | `DBH_TRACE_SCRIPT_FILTER` | *(empty)* | trace only names containing this substring |
 | `script_subst` | `DBH_SCRIPT_SUBST` | *(empty)* | substitution rules, `;`-separated `match=path` |
 | `no_mods` | `DBH_NO_MODS` | `0` | disable every mod (same as the `mods\disabled` file) |
+| `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off; the script filter is independent |
 
 The file is `key = value`, one per line; `;` or `#` start a **whole-line**
 comment (an inline `;` is data — the substitution rules use it as a separator),
@@ -295,9 +304,33 @@ Public surface (implemented): `DBH.Log`, `DBH.OnFrame`, `DBH.version`,
 `DBH.Handle`, `DBH.OwnerFor`, `DBH.OwnerOf`. Internal plumbing:
 `DBH._cpp_clear`, `DBH._cpp_faulted`, `DBH._enter_mod`, `DBH._leave_mod`.
 
+`DBH.Audio` (implemented in 0.8.0) exposes the native post filter and a
+read-only post feed:
+
+- `IsAvailable()` — true only when the version anchor resolved and the entry
+  thunk installed. `GetStats()` returns a table with `available`, `enabled`,
+  `native_filter`, `script_filter`, `muted`, `policy`, `custom_count`, `posts`,
+  `native_drops`, `script_drops`, `lookup_misses`, `drain_lost`, `last_hash` and
+  `last_name`.
+- `HashName(name)` — FNV-1 lowercase hash as a string (`nil, error` on failure;
+  Lua numbers are 4-byte floats, so hashes stay strings).
+- `AddBlockedEvent(nameOrHash)`, `RemoveBlockedEvent`, `ClearBlockedEvents` —
+  the custom list (max 1024). The list is empty by default.
+- `SetScriptFilter(on)`, `SetNativeFilter(on)`,
+  `SetNativePolicy("custom" | "music-play" | "all-music")`.
+- `SetMusicMuted(on)` / `IsMusicMuted()` — explicit opt-in; true enables both
+  filters and the `music-play` policy. That policy includes the menu loop
+  (`Play_DT_MENU_PGW_BACKGROUND_LP`), the credits song and diegetic cues, so it
+  is not chapter-scoped. False restores native off, policy custom, script on.
+- `GetRecentPosts(n)` — newest-first records
+  `{hash, id, frame, blocked, name}`; `OnPost(fn)` subscribes to the live feed,
+  which `DBH._tick` drains (cap 32) before `OnFrame`, only when a subscriber
+  exists. Callbacks run on the Lua thread.
+
 `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings` are **not implemented
-yet** (planned — see `docs/status.md`). The planned `DBH.Audio` / `DBH.Perf` /
-`DBH.Game` surfaces and implementation order are in `docs/dbh-namespace.md`.
+yet** (planned — see `docs/status.md`). `DBH.Audio` is implemented; the planned
+`DBH.Perf` / `DBH.Game` surfaces and implementation order are in
+`docs/dbh-namespace.md`.
 Kill switches: `mods\disabled` file or
 the `DBH_NO_MODS` env var (all mods); `mods\<name>.lua.off` (one mod);
 `mods\.dbh_state` (boot-crash quarantine stamp).
@@ -311,7 +344,8 @@ the `DBH_NO_MODS` env var (all mods); `mods\<name>.lua.off` (one mod);
 `DBHook_EventCount(type)`, `DBHook_SubscriberCount`, `DBHook_GuardFaultCount`,
 `DBHook_PluginCount`, `DBHook_GetFrameCounter`, `DBHook_TargetLabel`,
 `DBHook_SdkVersion`, `DBHook_RequestShutdown`, `DBHook_SetHookMask(mask)`,
-`DBHook_HookMask`.
+`DBHook_HookMask`, `DBHook_AudioAvailable`, `DBHook_AudioPostCount`,
+`DBHook_AudioNativeDropCount`, `DBHook_AudioScriptDropCount`.
 
 The shutdown log line reports `luaLoads=` (`HookLuaLoadCount()`), the number of
 chunks the script-load trace saw (see `docs/qdlua-tool.md` S11); it is `0` only
@@ -356,18 +390,20 @@ type DBHook.log                 # look for "DBHook: online." and "plugin: sample
   (8 entries per thread) until evicted, so a region the engine frees and reuses
   could in principle be mis-read. The scheduler lives for the process lifetime, so
   this is safe today; revisit before caching transient pointers.
-- **`thunks.S` is GNU-as only.** On MSVC the task and registrar hooks are skipped
-  (with a warning); only the MinGW-w64 path is verified.
+- **`thunks.S` is GNU-as only.** On MSVC the task, registrar and native audio
+  hooks are skipped (with a warning); only the MinGW-w64 path is verified.
 - **The frame counter read is cached** by the dispatcher detour; the per-task
   detour consumes that cached value rather than re-reading the scheduler.
 - **The script-load trace assumes the `getS` reader.** It reads the loader's
   `data` argument as `LoadS{const char* s; size_t size}` (true for the engine and
   for DBHook's own bridge), guarded so a bad pointer is trapped; a future loader
   that passes a different reader would need the trace to detect it.
-- **Native Wwise posts are not filtered.** `FilterPostComSoundEvent` only sees
-  the Lua `CppCall` path. Native chapter score events (for example
-  `Music_Play_Hostage`) bypass it; the working Frida proof and the per-chapter
-  limitation are in `docs/audio-hooks.md`.
+- **Native Wwise posts are filtered only opt-in.** The 0.8.0 entry hook catches
+  native posts (including `Music_Play_Hostage`), but its custom list is empty by
+  default, so nothing is dropped until a mod calls `AddBlockedEvent` and
+  `SetNativeFilter(true)` (or `SetMusicMuted(true)`). It cannot stop an
+  already-playing instance, and chapters 2+ still need per-chapter discovery and
+  regression testing. See `docs/audio-hooks.md`.
 - **Hot reload is frame-timed, not wall-clock.** `kModPollIntervalFrames` is
   120 frames (`src/DBHook/src/lua_bridge.cpp:754`). At high FPS the loader
   enumerates `mods\*.lua` and runs changed mods synchronously on the game thread

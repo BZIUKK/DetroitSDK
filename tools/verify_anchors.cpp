@@ -95,6 +95,8 @@ int main(int argc, char** argv) {
       {"lua_pushcclosure", &tv->lua_pushcclosure},
       {"lua_load", &tv->lua_load},
       {"lua_pcall", &tv->lua_pcall},
+      {"lua_pushlstring", &tv->lua_pushlstring},
+      {"audio_post", &tv->audio_post},
       {"runtime_context", &tv->runtime_context},
       {"luna_vm_manager", &tv->luna_vm_manager},
       {"gs_vm_service", &tv->gs_vm_service},

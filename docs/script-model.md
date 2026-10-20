@@ -372,9 +372,10 @@ table stores `module_base + RVA`.
 **Verification.** `tools/verify_anchors` resolves every named field anchor and
 every table row through the real DBHSDK path (`ModuleImageSize` +
 `ParseBytePattern` + `VerifyAnchor`/`ScanModule`), then re-locates each
-signature with its RVA forced to 0. Result: **97/97 anchors resolve (83 recon +
-14 hook anchors), all 93 signature-bearing anchors are image-unique, failures
-0.**
+signature with its RVA forced to 0. Result: **99/99 anchors resolve (83 recon +
+16 hook anchors), all 95 signature-bearing anchors are image-unique, failures
+0.** The two 0.8.0 additions are `lua_pushlstring` (`0x6B3440`) and the native
+audio wrapper `FUN_1406aeca0` (`0x6AECA0`, `audio_post`).
 
 **Three hook-driving signatures hardened** (plan S7.7). The `GCP_SCRIPT_EVENT`
 registrar (`FUN_14045e8a0`) and accessor (`FUN_1404341b0`) and `SendEvent`

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "audio.h"
 #include "config.h"
 #include "guard.h"
 #include "hooks.h"
@@ -24,11 +25,15 @@ using LuaTolStringFn = const char* (*)(void* L, int idx, std::size_t* len);
 using LuaPushCClosureFn = void (*)(void* L, void* fn, int n);
 using LuaLoadFn = int (*)(void* L, void* reader, void* data, const char* chunkname);
 using LuaPCallFn = int (*)(void* L, int nargs, int nresults, int errfunc);
+using LuaPushLStringFn = void (*)(void* L, const char* s, std::size_t len);
 
 LuaTolStringFn g_tolstring = nullptr;
 LuaPushCClosureFn g_pushcclosure = nullptr;
 LuaLoadFn g_load = nullptr;
 LuaPCallFn g_pcall = nullptr;
+// Optional: the DBH.Audio text API. Without it the audio wrappers return empty
+// strings (IsAvailable() is false) but the rest of the namespace still works.
+LuaPushLStringFn g_pushlstring = nullptr;
 
 // Set while the native filter resolves an event name. If the game's
 // GetEventName implementation itself issues a CppCall, the nested detour sees
@@ -168,6 +173,15 @@ bool LuaPushBool(void* L, bool v) {
   return true;
 }
 
+// lua_pushlstring, when the version entry resolved. Pushing nil on an
+// unresolved anchor keeps the audio wrappers callable (they treat a non-string
+// result as empty) rather than raising inside a mod callback.
+bool LuaPushString(void* L, const std::string& s) {
+  if (g_pushlstring == nullptr) return LuaPushNil(L);
+  g_pushlstring(L, s.data(), s.size());
+  return true;
+}
+
 std::uintptr_t ParseHex(const char* s) {
   if (s == nullptr) return 0;
   while (*s == ' ' || *s == '\t') ++s;
@@ -302,12 +316,45 @@ int LuaDbhCppFaulted(void* L) {
   return LuaPushBool(L, f != 0) ? 1 : 0;
 }
 
+// --- DBH.Audio C closures ---------------------------------------------------
+// All results are strings (newline/tab separated) or nil; the boot chunk parses
+// them into Lua tables. No createtable/setfield API is required, and every
+// closure runs on the Lua thread, never on the audio thread.
+
+int LuaAudioStats(void* L) { return LuaPushString(L, AudioStatsText()) ? 1 : 0; }
+
+int LuaAudioRecent(void* L) {
+  const char* arg = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
+  const unsigned n = (arg != nullptr) ? static_cast<unsigned>(std::strtoul(arg, nullptr, 10)) : 16;
+  return LuaPushString(L, AudioRecentText(n)) ? 1 : 0;
+}
+
+int LuaAudioDrain(void* L) {
+  const char* arg = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
+  const unsigned n = (arg != nullptr) ? static_cast<unsigned>(std::strtoul(arg, nullptr, 10)) : 32;
+  return LuaPushString(L, AudioDrainText(n)) ? 1 : 0;
+}
+
+int LuaAudioConfig(void* L) {
+  const char* cmd = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
+  const char* arg = (g_tolstring != nullptr && LuaGetTop(L) >= 2)
+                        ? g_tolstring(L, 2, nullptr)
+                        : nullptr;
+  return LuaPushString(L, AudioConfigure(cmd, arg)) ? 1 : 0;
+}
+
+int LuaAudioHash(void* L) {
+  const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
+  return LuaPushString(L, AudioHashNameText(name)) ? 1 : 0;
+}
+
 // --- Bootstrap / tick -------------------------------------------------------
 
 // Defines the DBH namespace in Lua. The pushed C functions arrive as `...`
 // (Log, Handle, OwnerFor).
 const char* const kBootSrc =
-    "local log, handle, ownerfor, enter, leave, cppclear, cppfaulted = ...\n"
+    "local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,\n"
+    "  astats, arecent, adrain, aconfig, ahash = ...\n"
     "DBH = DBH or {}\n"
     "DBH.Log = log\n"
     "DBH.Handle = handle\n"
@@ -320,6 +367,115 @@ const char* const kBootSrc =
     "DBH._mods = DBH._mods or {}\n"
     "DBH._owners = DBH._owners or {}\n"
     "DBH._loading = nil\n"
+    // --- DBH.Audio -----------------------------------------------------------
+    // C returns newline/tab separated text because the version DB carries no
+    // lua_createtable/setfield; parsing here keeps the ABI to pushlstring only.
+    // OnPost subscribers are grouped per mod (DBH._loading), so a reload drops
+    // just that mod's callbacks.
+    "DBH.Audio = DBH.Audio or {}\n"
+    "local A = DBH.Audio\n"
+    "A._subs = A._subs or {}\n"
+    "local function text(f, ...)\n"
+    "  local s = f(...)\n"
+    "  if type(s) ~= 'string' then return '' end\n"
+    "  return s\n"
+    "end\n"
+    "local function parse_kv(s)\n"
+    "  local t = {}\n"
+    "  for line in s:gmatch('[^\\n]+') do\n"
+    "    local k, v = line:match('^([^=]+)=(.*)$')\n"
+    "    if k then t[k] = v end\n"
+    "  end\n"
+    "  return t\n"
+    "end\n"
+    "local function parse_posts(s)\n"
+    "  local out = {}\n"
+    "  for line in s:gmatch('[^\\n]+') do\n"
+    "    local h, id, fr, b, name = line:match('^([^\\t]+)\\t([^\\t]*)\\t([^\\t]*)\\t([^\\t]*)\\t(.*)$')\n"
+    "    if h then\n"
+    "      out[#out + 1] = { hash = '0x' .. h, id = tonumber(id) or 0,\n"
+    "        frame = tonumber(fr) or 0, blocked = (b == '1'),\n"
+    "        name = (name ~= '' and name or nil) }\n"
+    "    end\n"
+    "  end\n"
+    "  return out\n"
+    "end\n"
+    "function A.GetStats()\n"
+    "  local t = parse_kv(text(astats))\n"
+    "  local keys = { 'available', 'enabled', 'native_filter', 'script_filter', 'muted',\n"
+    "    'custom_count', 'posts', 'native_drops', 'script_drops',\n"
+    "    'lookup_misses', 'drain_lost' }\n"
+    "  for i = 1, #keys do t[keys[i]] = tonumber(t[keys[i]]) or 0 end\n"
+    "  t.policy = t.policy or 'custom'\n"
+    "  return t\n"
+    "end\n"
+    "function A.IsAvailable() return A.GetStats().available == 1 end\n"
+    "function A.IsMusicMuted() return A.GetStats().muted == 1 end\n"
+    "function A.HashName(name)\n"
+    "  if type(name) ~= 'string' or name == '' then return nil, 'name required' end\n"
+    "  local h = text(ahash, name)\n"
+    "  if h == '' then return nil, 'hash unavailable' end\n"
+    "  return h\n"
+    "end\n"
+    "local function cfg(cmd, value)\n"
+    "  local r = text(aconfig, cmd, value)\n"
+    "  if r == 'ok' then return true end\n"
+    "  if r:sub(1, 3) == 'ok ' then return r:sub(4) end\n"
+    "  if r:sub(1, 6) == 'error ' then return false, r:sub(7) end\n"
+    "  return false, r\n"
+    "end\n"
+    "function A.SetScriptFilter(v)\n"
+    "  local ok, e = cfg('set_script', v and '1' or '0')\n"
+    "  return ok == true, e\n"
+    "end\n"
+    "function A.SetNativeFilter(v)\n"
+    "  local ok, e = cfg('set_native', v and '1' or '0')\n"
+    "  return ok == true, e\n"
+    "end\n"
+    "function A.SetNativePolicy(p)\n"
+    "  if type(p) ~= 'string' then return false, 'policy must be a string' end\n"
+    "  local ok, e = cfg('set_policy', p)\n"
+    "  return ok == true, e\n"
+    "end\n"
+    "function A.SetMusicMuted(v)\n"
+    "  local ok, e = cfg('set_muted', v and '1' or '0')\n"
+    "  return ok == true, e\n"
+    "end\n"
+    "function A.AddBlockedEvent(v)\n"
+    "  if type(v) ~= 'string' or v == '' then return nil, 'event name or hash string required' end\n"
+    "  local r = text(aconfig, 'add', v)\n"
+    "  if r:sub(1, 3) == 'ok ' then return r:sub(4) end\n"
+    "  if r:sub(1, 6) == 'error ' then return nil, r:sub(7) end\n"
+    "  return nil, r\n"
+    "end\n"
+    "function A.RemoveBlockedEvent(v)\n"
+    "  if type(v) ~= 'string' or v == '' then return false, 'event name or hash string required' end\n"
+    "  local r = text(aconfig, 'remove', v)\n"
+    "  if r:sub(1, 3) == 'ok ' then return true end\n"
+    "  if r:sub(1, 6) == 'error ' then return false, r:sub(7) end\n"
+    "  return false, r\n"
+    "end\n"
+    "function A.ClearBlockedEvents()\n"
+    "  local r = text(aconfig, 'clear', '')\n"
+    "  if r == 'ok' then return true end\n"
+    "  if r:sub(1, 6) == 'error ' then return false, r:sub(7) end\n"
+    "  return false, r\n"
+    "end\n"
+    "function A.GetRecentPosts(n)\n"
+    "  return parse_posts(text(arecent, tostring(tonumber(n) or 16)))\n"
+    "end\n"
+    "function A._drain(cap)\n"
+    "  return parse_posts(text(adrain, tostring(cap or 32)))\n"
+    "end\n"
+    "function A.OnPost(fn)\n"
+    "  if type(fn) ~= 'function' then return nil end\n"
+    "  local name = DBH._loading\n"
+    "  if type(name) ~= 'string' then name = '<anonymous>' end\n"
+    "  local m = A._subs[name]\n"
+    "  if not m then m = {} A._subs[name] = m end\n"
+    "  m[#m + 1] = fn\n"
+    "  return #m\n"
+    "end\n"
     // Callbacks are grouped per mod name. DBH._loading is the mod whose chunk
     // is running right now, so a reload can drop just that mod's callbacks
     // (DBH._mods[name] = nil) and re-register them without touching the rest.
@@ -428,6 +584,30 @@ const char* const kBootSrc =
     "function DBH._tick(f)\n"
     "  if not DBH._mods then return end\n"
     "  DBH._errs = DBH._errs or {}\n"
+    // Drain native audio posts before OnFrame, but only when someone subscribed:
+    // the ring cursor is advanced by the drain, so an idle session pays nothing.
+    "  if DBH.Audio and next(DBH.Audio._subs) ~= nil then\n"
+    "    local posts = DBH.Audio._drain(32)\n"
+    "    if #posts > 0 then\n"
+    "      for name, list in pairs(DBH.Audio._subs) do\n"
+    "        for i = 1, #list do\n"
+    "          DBH._enter_mod()\n"
+    "          for j = 1, #posts do\n"
+    "            local ok, e = pcall(list[i], posts[j])\n"
+    "            if not ok then\n"
+    "              local k = name .. '#post#' .. i\n"
+    "              if not DBH._errs[k] then\n"
+    "                DBH._errs[k] = true\n"
+    "                DBH.Log('DBH.Audio.OnPost[' .. name .. '] callback ' .. i ..\n"
+    "                  ' error (reported once): ' .. tostring(e))\n"
+    "              end\n"
+    "            end\n"
+    "          end\n"
+    "          DBH._leave_mod()\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "  end\n"
     "  for name, list in pairs(DBH._mods) do\n"
     "    for i = 1, #list do\n"
     "      DBH._enter_mod()\n"
@@ -461,7 +641,12 @@ bool Bootstrap(void* L) {
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhLeaveMod), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhCppClear), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhCppFaulted), 0);
-  if (g_pcall(L, 7, 0, 0) != 0) {
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioStats), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioRecent), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioDrain), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioConfig), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioHash), 0);
+  if (g_pcall(L, 12, 0, 0) != 0) {
     LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;
@@ -672,6 +857,9 @@ bool ClearModCallbacks(void* L, const std::string& name) {
   const std::string key = name + "#";
   std::string src = "if DBH then\n";
   src += "if DBH._mods then DBH._mods['";
+  AppendLuaSingleQuoted(src, name.c_str());
+  src += "'] = nil end\n";
+  src += "if DBH.Audio and DBH.Audio._subs then DBH.Audio._subs['";
   AppendLuaSingleQuoted(src, name.c_str());
   src += "'] = nil end\n";
   src += "if DBH._errs then local p = '";
@@ -987,8 +1175,12 @@ void LuaBridgeInit(const Runtime& rt, HMODULE self) {
   g_pushcclosure = reinterpret_cast<LuaPushCClosureFn>(rt.lua_pushcclosure);
   g_load = reinterpret_cast<LuaLoadFn>(rt.lua_load);
   g_pcall = reinterpret_cast<LuaPCallFn>(rt.lua_pcall);
+  g_pushlstring = reinterpret_cast<LuaPushLStringFn>(rt.lua_pushlstring);
   g_bound = (g_tolstring != nullptr) && (g_pushcclosure != nullptr) &&
             (g_load != nullptr) && (g_pcall != nullptr);
+  if (g_pushlstring == nullptr) {
+    LogWarn("lua_bridge: lua_pushlstring unresolved; DBH.Audio text results will be nil.");
+  }
   if (!g_bound) {
     LogWarn("lua_bridge: Lua C API incomplete; the DBH namespace will not be injected.");
   }

@@ -55,6 +55,8 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   rt.lua_pushcclosure = Resolve(rt, tv.lua_pushcclosure, nullptr, "lua_pushcclosure");
   rt.lua_load = Resolve(rt, tv.lua_load, nullptr, "lua_load");
   rt.lua_pcall = Resolve(rt, tv.lua_pcall, nullptr, "lua_pcall");
+  rt.lua_pushlstring = Resolve(rt, tv.lua_pushlstring, nullptr, "lua_pushlstring");
+  rt.audio_post = Resolve(rt, tv.audio_post, &rt.audio_post_by_sig, "audio_post");
 
   // The hook layer needs the frame loop and the script-event primitive.
   return rt.frame_dispatcher != 0 && rt.send_event != 0;

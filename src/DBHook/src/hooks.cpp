@@ -8,6 +8,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "audio.h"
 #include "config.h"
 #include "event_bus.h"
 #include "guard.h"
@@ -1201,6 +1202,7 @@ void* g_registrar_trampoline = nullptr;
 #if defined(__GNUC__)
 void dbh_task_thunk(void);
 void dbh_registrar_thunk(void);
+void dbh_audio_thunk(void);
 #endif
 
 // Called from dbh_task_thunk (mid-function hook at RVA 0x5C41AF) with the
@@ -1401,9 +1403,10 @@ extern "C" int DetourCppCall(void* L) {
   // guard's handler logs this name next to the dump's RIP, which is the only
   // way to identify the call (its arguments are in the Lua heap, not the dump).
   NoteCrashCall(L, nargs);
-  if (FilterPostComSoundEvent(L, nargs)) {
+  if (AudioScriptFilterEnabled() && FilterPostComSoundEvent(L, nargs)) {
     // Drop the event before the engine's sound controller sees it. Returning 0
     // leaves no result on the stack; PostComSoundEvent's callers ignore it.
+    AudioNoteScriptDrop();
     return 0;
   }
   // Same sample window as ProbeVarName, so the two ground-truth lines line up.
@@ -1558,12 +1561,34 @@ bool InstallHooks(const Runtime& rt) {
   } else {
     LogWarn("hooks: no registrar anchor; script-system-ready event disabled.");
   }
+
+  // Native audio: the entry thunk preserves all seven arguments (the last is a
+  // stack float) and returns 0 before the original for a blocked event. Optional
+  // and inert until a mod enables the native filter.
+  if (AudioHookRequested()) {
+    if (rt.audio_post != 0) {
+      if (!HookInstall("audio_post", kHookAudio, reinterpret_cast<void*>(rt.audio_post),
+                       reinterpret_cast<void*>(&dbh_audio_thunk), &g_audio_trampoline)) {
+        LogWarn("hooks: optional native audio detour failed: %s", LastHookError());
+        AudioSetInstalled(false);
+      } else {
+        AudioSetInstalled(true);
+      }
+    } else {
+      LogWarn("hooks: no native audio anchor; DBH.Audio.IsAvailable() will be false.");
+      AudioSetInstalled(false);
+    }
+  } else {
+    LogInfo("hooks: native audio hook disabled (audio_hook=0).");
+    AudioSetInstalled(false);
+  }
 #else
-  // The per-task and registrar detours are assembly thunks (thunks.S) built
-  // only by the GNU assembler. On MSVC they are not compiled in, so those two
+  // The per-task, registrar and audio detours are assembly thunks (thunks.S)
+  // built only by the GNU assembler. On MSVC they are not compiled in, so those
   // events are unavailable even though the anchors resolve.
-  LogWarn("hooks: per-task and registrar detours require the GNU-assembler thunks "
-          "(MinGW/Clang); not installed on this toolchain.");
+  LogWarn("hooks: per-task, registrar and audio detours require the GNU-assembler "
+          "thunks (MinGW/Clang); not installed on this toolchain.");
+  AudioSetInstalled(false);
 #endif
 
   // A fault inside the engine is left to propagate (the game writes its own
@@ -1809,7 +1834,8 @@ void SetHookMask(unsigned mask) {
   // Enable/disable each bit; a requested bit with no installed hook (unresolved
   // anchor, or the MSVC thunk hooks) has nothing to switch, so warn and move on.
   const unsigned bits[] = {kHookFrameDispatcher, kHookFrameTask, kHookSendEvent,
-                           kHookRegistrar,      kHookCppCall,     kHookLuaLoad};
+                           kHookRegistrar,      kHookCppCall,     kHookLuaLoad,
+                           kHookAudio};
   for (const unsigned bit : bits) {
     const bool want = (mask & bit) != 0;
     if (!HookSetEnabled(bit, want) && want) {
@@ -1820,11 +1846,12 @@ void SetHookMask(unsigned mask) {
   // GuardSetEnabled left in place, and the hook bits come from the engine.
   const unsigned applied = HookMask();
   LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
-          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u)",
+          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u audio=%u)",
           mask, applied, (applied & kHookGuard) ? 1u : 0u,
           (applied & kHookFrameDispatcher) ? 1u : 0u, (applied & kHookFrameTask) ? 1u : 0u,
           (applied & kHookSendEvent) ? 1u : 0u, (applied & kHookRegistrar) ? 1u : 0u,
-          (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u);
+          (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u,
+          (applied & kHookAudio) ? 1u : 0u);
 }
 
 unsigned HookMask() {

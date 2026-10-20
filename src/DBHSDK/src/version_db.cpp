@@ -103,6 +103,20 @@ constexpr TargetVersion kTargets[] = {
          "44 8B F2 48 8B F9 48 8B D1 41 8B F1",
          0},
 
+        // lua_pushlstring(L, s, len). Unique 40-byte prefix; DBH.Audio uses it
+        // for hashes, names and stats.
+        {0x6B3440,
+         "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B EA 48 8B F9 "
+         "48 8B D1 49 8B F0 48 8B 0D 11 15 36 02",
+         0},
+
+        // Native audio post wrapper FUN_1406aeca0 (engine vtable +0xA8). Unique
+        // 27-byte prefix; EDX is the ComSoundEvent hash. Optional anchor.
+        {0x6AECA0,
+         "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40 F3 0F 10 44 24 78 "
+         "48",
+         0},
+
         // --- Phase 4 recon named anchors moved to tools/recon_named_anchors.cpp
         // (tool-only; not part of DBHook.dll). ---
     },

@@ -36,8 +36,13 @@ Active mods:
 - `deepapi.lua` — read-only probe of owner-less `CppCall` methods.
 - `music_filter.lua` — mutes script-posted music while leaving stop/transition
   events and non-music audio intact. It is the Lua-path companion to the native
-  score work in `docs/audio-hooks.md`; it does not catch native chapter score
-  posts.
+  score work in `docs/audio-hooks.md`; 0.8.0 also has an opt-in native filter
+  through `DBH.Audio`.
+- `audio_example.lua.off` — **not loaded**. A native-filter example that blocks
+  only the chapter-1 score start (`Music_Play_Hostage`, `0x7F759221`) via
+  `DBH.Audio.AddBlockedEvent` + `SetNativeFilter(true)`, with optional `OnPost`
+  and stats logging. Rename to `.lua` to enable; reload the checkpoint so the
+  score start is seen. See `docs/audio-hooks.md`.
 
 `archive/` holds superseded one-shot probes kept for reference
 (`introspect.lua`, `introspect2.lua`, `classmap.lua`, `deepapi-owner-matrix.lua`,

@@ -39,8 +39,12 @@ enum HookBit : unsigned {
   // shipped-script loads, which is how a mod author finds a script to edit. A
   // normal run with it off is unchanged.
   kHookLuaLoad = 1u << 6,
+  // Native audio post wrapper (FUN_1406aeca0). Installed by default when the
+  // anchor resolves and audio_hook is not disabled; it only drops events after
+  // a mod turns on the native filter (DBH.Audio.SetNativeFilter/SetMusicMuted).
+  kHookAudio = 1u << 7,
   kHookAll = kHookFrameDispatcher | kHookFrameTask | kHookSendEvent | kHookRegistrar | kHookGuard |
-             kHookCppCall | kHookLuaLoad,
+             kHookCppCall | kHookLuaLoad | kHookAudio,
 };
 
 // Enable exactly the detours (and crash guard) named by `mask` and disable the

@@ -11,6 +11,7 @@
 
 #include <windows.h>
 
+#include "audio.h"
 #include "bootstrap.h"
 #include "dbhsdk/version.h"
 #include "event_bus.h"
@@ -77,6 +78,25 @@ extern "C" __declspec(dllexport) unsigned long long DBHook_CppCallCount(void) {
 // 1 once the DBH Lua namespace has been injected, else 0.
 extern "C" __declspec(dllexport) unsigned int DBHook_LuaBridgeReady(void) {
   return dbh::LuaBridgeReady() ? 1u : 0u;
+}
+
+// Native audio hook diagnostics (DBH.Audio). Available is 1 only when the
+// version anchor resolved and the entry thunk installed; drops stay 0 until a
+// mod enables the native filter.
+extern "C" __declspec(dllexport) unsigned int DBHook_AudioAvailable(void) {
+  return dbh::AudioAvailable() ? 1u : 0u;
+}
+
+extern "C" __declspec(dllexport) unsigned long long DBHook_AudioPostCount(void) {
+  return dbh::AudioPostCount();
+}
+
+extern "C" __declspec(dllexport) unsigned long long DBHook_AudioNativeDropCount(void) {
+  return dbh::AudioNativeDropCount();
+}
+
+extern "C" __declspec(dllexport) unsigned long long DBHook_AudioScriptDropCount(void) {
+  return dbh::AudioScriptDropCount();
 }
 
 extern "C" __declspec(dllexport) unsigned long long DBHook_EventCount(unsigned int type) {

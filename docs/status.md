@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.7.8`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.8.0`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -30,7 +30,8 @@ the code wins — and `tools/check_docs.py` will flag it.
 
 - **Phase 3** is complete and verified live: version-keyed detours on the frame
   loop and the script-event primitive, a typed event bus, a crash guard, and a
-  native plugin ABI. `verify_anchors` resolves 97/97 anchors, 0 failures.
+  native plugin ABI. `verify_anchors` resolves 99/99 anchors, 95/95
+  signature-bearing anchors `sig-unique`, 0 failures.
 - **Phase 4**'s *infrastructure* runs in the shipped build (the `DBH` namespace,
   the per-frame callback, the `mods/*.lua` loader, boot-crash quarantine). Its
   *goal* — a mapped, validated call/API surface — is **not complete**: the
@@ -66,6 +67,20 @@ the code wins — and `tools/check_docs.py` will flag it.
 - **0.7.8** — **`DBHook.log` is truncated at startup** (one file per run) instead
   of being appended to forever (`src/DBHook/src/log.cpp`, `LogInit`); the
   append-only file made successive sessions pile up in one log.
+- **0.8.0** — **native audio filter and `DBH.Audio`**. A GNU entry thunk detours
+  the engine's shared post wrapper `FUN_1406aeca0` (RVA `0x6AECA0`, engine vtable
+  `+0xA8`), reads the ComSoundEvent hash in `EDX`, and returns 0 for a blocked
+  post before the original runs. The default custom list is **empty and inert**;
+  a mod opts in with `AddBlockedEvent` + `SetNativeFilter(true)`, or uses
+  `SetMusicMuted(true)` (both filters + the generated `music-play` policy).
+  `src/DBHook/src/audio_events.h` is generated from `BigFile` metadata (656
+  music-ish events, 66 music-play). The audio-thread path uses only atomics, a
+  seqlock blocklist and a 256-slot ring; Lua drains it in `DBH._tick`. Script
+  posts remain covered by the existing filter, now independently gated and
+  counted. New hook bit `128`, kill switch `audio_hook`/`DBH_AUDIO_HOOK`, four
+  `DBHook_Audio*` exports, and a live chapter-1 test that blocked 25 native
+  posts. The MSVC path still lacks the GNU-assembler thunks, so native audio is
+  unavailable there. See `docs/audio-hooks.md` and `docs/dbh-namespace.md`.
 
 ## Open work
 
@@ -128,12 +143,14 @@ the code wins — and `tools/check_docs.py` will flag it.
    (MinHook is BSD-2), and confirm no game-derived data is tracked. The **first
    public artifact** is the standalone Unlock Frame Rate mod (DBHook bundled),
    distributed outside the repo; the repo/SDK itself is not public yet.
-9. **Native audio score filter** — the script-path filter is shipped, but the
-   native chapter score bypasses it. `docs/audio-hooks.md` records the verified
-   Frida proof (`Music_Play_Hostage`, hash `0x7F759221`, blocked at the inner
-   engine vtable `+0x50`) and the per-chapter discovery recipe. Integrate a
-   version-keyed native hook and a separate native-hash list; do not ship the
-   chapter-1 hash as a global mute.
+9. **Native audio score filter** — **integrated in 0.8.0** as a version-keyed
+   hook plus a separate native-hash list (`src/DBHook/src/audio.cpp`,
+   `audio_events.h`). The custom list is empty by default, so no chapter-1 hash
+   ships as a global mute. A live chapter-1 run blocked 25 native posts end to
+   end. Remaining: per-chapter discovery and testing (chapters 2+), and a full
+   regression pass for SFX/dialogue/UI/pause/scan mode with a list enabled.
+   `docs/audio-hooks.md` records the original Frida proof and the discovery
+   recipe.
 10. **Mod hot-reload timing** — replace the fixed 120-frame poll in
     `src/DBHook/src/lua_bridge.cpp:754` with a wall-clock interval, and consider
     moving directory enumeration off the game thread. At uncapped FPS the
@@ -155,7 +172,8 @@ the legal/ethical scope; `docs/archive/phase3-journal.md` for the full history.
 The authoritative list is `docs/hooks.md` section 10. In brief: `SendEvent` never
 fires in normal play; the guard does not catch faults inside plugin modules; the
 per-thread read cache assumes long-lived regions; `thunks.S` is GNU-as only (the
-MSVC build skips the two thunk hooks).
+MSVC build skips the task, registrar and audio thunk hooks); the native audio
+filter is inert until a mod enables it.
 
 ---
 
@@ -165,8 +183,8 @@ MSVC build skips the two thunk hooks).
 |---|---|
 | `docs/status.md` (this file) | current build, phase state, open work |
 | `docs/hooks.md` | the hook framework: hook set, detours, guard, plugin ABI, mod loader, `DBH` surface |
-| `docs/audio-hooks.md` | audio paths: script music filter, native Wwise score, event hashing, chapter-1 proof, mod-loader timing |
-| `docs/dbh-namespace.md` | planned `DBH.Audio` / `DBH.Perf` / `DBH.Game` surfaces and implementation order |
+| `docs/audio-hooks.md` | audio paths: script filter, native post hook, event hashing, chapter-1 proof, mod-loader timing |
+| `docs/dbh-namespace.md` | `DBH.Audio` (implemented in 0.8.0); planned `DBH.Perf` / `DBH.Game` surfaces |
 | `docs/DetroitSDK-Plan.md` | decisions, target fingerprint, architecture, risks, legal scope |
 | `docs/script-model.md` | recovered scripting/frame model + name->RVA signature tables |
 | `docs/lua-api-surface.md` | observed Lua-visible `CppCall`/engine API surface |

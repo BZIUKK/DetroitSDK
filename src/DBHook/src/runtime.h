@@ -36,6 +36,11 @@ struct Runtime {
   std::uintptr_t lua_pushcclosure = 0;
   std::uintptr_t lua_load = 0;
   std::uintptr_t lua_pcall = 0;
+  // String-returning APIs (DBH.Audio hashes/names/stats) and the native audio
+  // post wrapper. Audio is optional: when the anchor is unresolved the hook is
+  // skipped and IsAvailable() is false.
+  std::uintptr_t lua_pushlstring = 0;
+  std::uintptr_t audio_post = 0;
 
   // Provenance: true when the address came from a signature scan (the RVA
   // failed to validate), i.e. the build drifted from the keyed one.
@@ -44,6 +49,7 @@ struct Runtime {
   bool send_event_by_sig = false;
   bool registrar_by_sig = false;
   bool cpp_call_by_sig = false;
+  bool audio_post_by_sig = false;
 };
 
 // Resolve every anchor for `tv` at `base`. Returns true when the two anchors
