@@ -15,15 +15,13 @@ namespace {
 const DBH_Api* g_api = nullptr;
 
 std::uint64_t g_frames = 0;
-std::uint64_t g_tasks = 0;
 std::uint64_t g_script_events = 0;
 
 void LogSummary() {
   char buf[192];
   std::snprintf(buf, sizeof(buf),
-                "sample: frames=%llu tasks=%llu scriptEvents=%llu frameEvents=%llu",
+                "sample: frames=%llu scriptEvents=%llu frameEvents=%llu",
                 static_cast<unsigned long long>(g_frames),
-                static_cast<unsigned long long>(g_tasks),
                 static_cast<unsigned long long>(g_script_events),
                 static_cast<unsigned long long>(g_api->published_count(DBH_EVENT_FRAME_BEGIN)));
   g_api->log(DBH_LOG_INFO, buf);
@@ -40,8 +38,6 @@ void OnFrameBegin(const DBH_Event* ev, void*) {
     LogSummary();
   }
 }
-
-void OnFrameTask(const DBH_Event*, void*) { ++g_tasks; }
 
 void OnScriptEvent(const DBH_Event* ev, void*) {
   ++g_script_events;
@@ -73,7 +69,9 @@ extern "C" __declspec(dllexport) int DBH_PluginInit(const DBH_Api* api) {
   api->log(DBH_LOG_INFO, buf);
 
   api->subscribe(DBH_EVENT_FRAME_BEGIN, &OnFrameBegin, nullptr);
-  api->subscribe(DBH_EVENT_FRAME_TASK, &OnFrameTask, nullptr);
+  // Deliberately not subscribing to DBH_EVENT_FRAME_TASK: it publishes 144
+  // times per frame, and every subscriber call is wrapped in a guard frame.
+  // The sample only needs one heartbeat per frame.
   api->subscribe(DBH_EVENT_SCRIPT_EVENT, &OnScriptEvent, nullptr);
   api->subscribe(DBH_EVENT_SCRIPT_SYSTEM_READY, &OnScriptSystemReady, nullptr);
   return 1;

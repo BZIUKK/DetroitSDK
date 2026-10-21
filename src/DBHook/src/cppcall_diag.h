@@ -51,8 +51,13 @@ void PublishMainAction(std::uint32_t kind, std::uintptr_t svc, const char* metho
 // Per-call diagnostics. The census/return probes are no-ops unless
 // CppDiagEnabled() is true; NoteCrashCall, ReadStringValue and ProbeVarName run
 // on their own schedules (crash breadcrumb, owner table, audio filter).
-int CppCallArgCount(void* L);
-void NoteCrashCall(void* L, int nargs);
+//
+// `CppCallArgCount` also returns the service handle from argument 1 so the
+// breadcrumb does not have to validate and read the same Lua stack slots a
+// second time. `NoteCrashCall` takes that value directly; `include_method`
+// controls the comparatively expensive string read/copy.
+int CppCallArgCount(void* L, std::uintptr_t* svc);
+void NoteCrashCall(void* L, int nargs, std::uintptr_t svc, bool include_method);
 void ProbeCppCall(void* L);
 void CaptureCppArgs(void* L, int nargs, CppCallSnapshot& out);
 void ProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap);

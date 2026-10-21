@@ -1,5 +1,7 @@
 #include "hooks.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -55,6 +57,131 @@ std::atomic<std::uint64_t> g_cpp_call_count{0};
 // this instead of touching the scheduler, so the task path does no memory
 // validation (no VirtualQuery) on the hot 144-per-frame path.
 std::atomic<std::uint32_t> g_cached_frame{0};
+
+// --- Lightweight frame-time evidence ---------------------------------------
+// One QPC pair per frame and a 600-frame ring (about 10 s at 60 fps), enabled
+// only by `perf_log=1`. It is deliberately small: the point is to diagnose
+// multi-frame stutters, not to run a profiler during normal play. The summary
+// is emitted once per ring, so an enabled session costs one log line every
+// ~10 s and no per-frame allocation.
+struct FramePerf {
+  LONGLONG freq = 0;
+  LONGLONG last = 0;
+  LONGLONG lua_begin = 0;
+  std::uint32_t samples[600]{};
+  std::uint32_t count = 0;
+  std::uint64_t slow17 = 0;
+  std::uint64_t slow33 = 0;
+  std::uint64_t slow50 = 0;
+  std::uint64_t lua_us = 0;
+  std::uint64_t lua_max_us = 0;
+  std::uint64_t lua_last_us = 0;
+  std::uint64_t owner_last_us = 0;
+  std::uint64_t poll_last_us = 0;
+  std::uint64_t prev_cpp = 0;
+  std::uint64_t prev_cpp_frame = 0;
+  std::uint64_t prev_tasks = 0;
+  std::uint64_t prev_audio = 0;
+};
+FramePerf g_frame_perf;
+
+bool PerfEnabled() {
+  static const bool enabled = ConfigGetBool("perf_log", "DBH_PERF_LOG", false);
+  return enabled;
+}
+
+LONGLONG QpcNow() {
+  LARGE_INTEGER c;
+  QueryPerformanceCounter(&c);
+  return c.QuadPart;
+}
+
+std::uint64_t QpcDeltaUs(LONGLONG a, LONGLONG b) {
+  if (b <= a) return 0;
+  const LONGLONG f = g_frame_perf.freq;
+  if (f <= 0) return 0;
+  return static_cast<std::uint64_t>(((b - a) * 1000000) / f);
+}
+
+void FramePerfLog() {
+  if (g_frame_perf.count == 0) return;
+  std::uint32_t sorted[600];
+  const std::uint32_t n = g_frame_perf.count;
+  std::memcpy(sorted, g_frame_perf.samples, sizeof(std::uint32_t) * n);
+  std::sort(sorted, sorted + n);
+  const std::uint32_t p50 = sorted[(n - 1) * 50 / 100];
+  const std::uint32_t p95 = sorted[(n - 1) * 95 / 100];
+  const std::uint32_t p99 = sorted[(n - 1) * 99 / 100];
+  const std::uint32_t pmax = sorted[n - 1];
+  const std::uint64_t cpp = g_cpp_call_count.load(std::memory_order_relaxed);
+  const std::uint64_t tasks = g_task_count.load(std::memory_order_relaxed);
+  const std::uint64_t audio = AudioPostCount();
+  LogInfo("perf: frames=%u p50=%u p95=%u p99=%u max=%u us; >16.7ms=%llu >33ms=%llu "
+          ">50ms=%llu; cpp=+%llu tasks=+%llu audio=+%llu; lua avg=%llu us max=%llu us",
+          n, p50, p95, p99, pmax,
+          static_cast<unsigned long long>(g_frame_perf.slow17),
+          static_cast<unsigned long long>(g_frame_perf.slow33),
+          static_cast<unsigned long long>(g_frame_perf.slow50),
+          static_cast<unsigned long long>(cpp - g_frame_perf.prev_cpp),
+          static_cast<unsigned long long>(tasks - g_frame_perf.prev_tasks),
+          static_cast<unsigned long long>(audio - g_frame_perf.prev_audio),
+          static_cast<unsigned long long>(g_frame_perf.lua_us / n),
+          static_cast<unsigned long long>(g_frame_perf.lua_max_us));
+  g_frame_perf.prev_cpp = cpp;
+  g_frame_perf.prev_tasks = tasks;
+  g_frame_perf.prev_audio = audio;
+  g_frame_perf.count = 0;
+  g_frame_perf.slow17 = 0;
+  g_frame_perf.slow33 = 0;
+  g_frame_perf.slow50 = 0;
+  g_frame_perf.lua_us = 0;
+  g_frame_perf.lua_max_us = 0;
+}
+
+void FramePerfBegin(std::uint32_t frame) {
+  if (!PerfEnabled()) return;
+  if (g_frame_perf.freq == 0) {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    g_frame_perf.freq = f.QuadPart;
+    g_frame_perf.prev_cpp = g_cpp_call_count.load(std::memory_order_relaxed);
+    g_frame_perf.prev_cpp_frame = g_frame_perf.prev_cpp;
+    g_frame_perf.prev_tasks = g_task_count.load(std::memory_order_relaxed);
+    g_frame_perf.prev_audio = AudioPostCount();
+  }
+  const LONGLONG now = QpcNow();
+  if (g_frame_perf.last != 0) {
+    std::uint64_t us = QpcDeltaUs(g_frame_perf.last, now);
+    if (us > 1000000) us = 1000000;  // clamped: loading screens are not stutter
+    const std::uint64_t cpp_now = g_cpp_call_count.load(std::memory_order_relaxed);
+    if (us >= 33000) {
+      LogWarn("perf: slow frame %u: %llu us; lua=%llu us owner=%llu us poll=%llu us cpp=+%llu",
+              frame, static_cast<unsigned long long>(us),
+              static_cast<unsigned long long>(g_frame_perf.lua_last_us),
+              static_cast<unsigned long long>(g_frame_perf.owner_last_us),
+              static_cast<unsigned long long>(g_frame_perf.poll_last_us),
+              static_cast<unsigned long long>(cpp_now - g_frame_perf.prev_cpp_frame));
+    }
+    g_frame_perf.prev_cpp_frame = cpp_now;
+    g_frame_perf.samples[g_frame_perf.count++] = static_cast<std::uint32_t>(us);
+    if (us >= 16667) ++g_frame_perf.slow17;
+    if (us >= 33000) ++g_frame_perf.slow33;
+    if (us >= 50000) ++g_frame_perf.slow50;
+    if (g_frame_perf.count == 600) FramePerfLog();
+  }
+  g_frame_perf.last = now;
+  g_frame_perf.lua_begin = now;
+  g_frame_perf.owner_last_us = 0;
+  g_frame_perf.poll_last_us = 0;
+}
+
+void FramePerfLuaEnd() {
+  if (!PerfEnabled()) return;
+  const std::uint64_t us = QpcDeltaUs(g_frame_perf.lua_begin, QpcNow());
+  g_frame_perf.lua_us += us;
+  g_frame_perf.lua_last_us = us;
+  if (us > g_frame_perf.lua_max_us) g_frame_perf.lua_max_us = us;
+}
 
 Event MakeEvent(std::uint32_t type, std::uint64_t frame, std::uint32_t task, void* data) {
   Event ev{};
@@ -120,12 +247,14 @@ extern "C" void* DetourFrameDispatcher(void* scheduler) {
   const Runtime& rt = GetRuntime();
   const auto sched = reinterpret_cast<std::uintptr_t>(scheduler);
   const std::uint32_t frame = FrameOf(rt, sched);
+  FramePerfBegin(frame);
   g_cached_frame.store(frame, std::memory_order_relaxed);
   PublishMainAction(kActionFrameDispatch, 0, nullptr);
 
   // DBH bridge frame source: drives DBH.OnFrame once per frame, independent of
   // script activity (the VM is idle here, before the dispatcher runs tasks).
   LuaBridgeOnFrame(frame);
+  FramePerfLuaEnd();
 
   // The task slot cannot advance until the dispatcher runs, so one read serves
   // both edges.
@@ -163,13 +292,15 @@ extern "C" int DetourCppCall(void* L) {
   const bool crash_diag = CrashDiagEnabled();
   const bool script_filter = AudioScriptFilterEnabled();
   const bool sample_window = diag && (n & kVarSampleMask) == 0;
-  // Owner tracking is not a diagnostic: DBH.OwnerOf and DBH.GetVariable read the
-  // table it fills, so it keeps running with log_cppcalls=0 at a lower rate.
+  // Owner tracking is not a diagnostic, but it is only needed once a mod asks
+  // for an owner: DBH.OwnerOf/GetVariable set the request flag, then this probe
+  // runs at a lower rate. A session that never reads owners skips it entirely.
   const bool owner_window = (n & kOwnerSampleMask) == 0;
+  const bool in_mod = LuaBridgeInModCode();
   if (diag && (n & kCppSampleMask) == 0) {
     ProbeCppCall(L);
   }
-  if (owner_window) {
+  if (owner_window && LuaBridgeOwnerTrackingRequested()) {
     ProbeVarName(L);
   }
   // DBH bridge: inject the namespace on the first call, then dispatch the
@@ -178,14 +309,20 @@ extern "C" int DetourCppCall(void* L) {
   LuaBridgeOnCppCall(L);
   // The argument count has to be taken *before* the call. Afterwards the engine
   // has collapsed the stack. Only take it when something below actually reads
-  // it: it costs two validated reads on the hottest path in the DLL.
+  // it; the same validated read also yields the service handle for the
+  // breadcrumb.
   const bool need_nargs = diag || crash_diag || script_filter;
-  const int nargs = need_nargs ? CppCallArgCount(L) : 0;
+  std::uintptr_t svc = 0;
+  const int nargs = need_nargs ? CppCallArgCount(L, &svc) : 0;
   // Record what we are about to call: if it faults inside the engine, the
   // guard's handler logs this name next to the dump's RIP, which is the only
   // way to identify the call (its arguments are in the Lua heap, not the dump).
+  // The method string costs two validated pointer reads plus a copy, so keep it
+  // for mod-issued calls, diagnostics, and a 1-in-16 sample of engine traffic;
+  // the service/frame/arity fields are always cheap.
   if (crash_diag) {
-    NoteCrashCall(L, nargs);
+    NoteCrashCall(L, nargs, svc,
+                  diag || in_mod || ((n & kCppSampleMask) == 0));
   }
   if (script_filter && AudioFilterScriptCall(L, nargs)) {
     // Drop the event before the engine's sound controller sees it. Returning 0
@@ -200,13 +337,24 @@ extern "C" int DetourCppCall(void* L) {
     CaptureCppArgs(L, nargs, snap);
   }
   auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
+
+  // Fast path: the engine's own script traffic is not our code. There is
+  // nothing to recover inside DBHook and a fault in the engine must propagate
+  // exactly as it would without the hook, so do not pay for a TLS frame and the
+  // 17-register capture on every call. Mod-issued calls keep the full foreign
+  // recovery; diagnostics/filters keep the guard so their extra reads stay
+  // contained.
+  if (!in_mod && !diag && !script_filter) {
+    return fn(L);
+  }
+
   // A mod-issued engine call runs under a guard frame that opts into recovering
   // a fault raised *outside* DBHook (inside the engine); the engine's own script
   // traffic is left to fault and propagate exactly as before. On recovery we
   // present the C function's result as a single nil and raise in the mod
   // environment, so the fault becomes a Lua error rather than a crash.
   CppCallBody body{fn, L, 0};
-  const bool ok = GuardRunRecoveringForeign(&RunCppCall, &body, LuaBridgeInModCode());
+  const bool ok = GuardRunRecoveringForeign(&RunCppCall, &body, in_mod);
   int ret;
   if (ok) {
     ret = body.ret;
@@ -419,6 +567,13 @@ unsigned HookMask() {
   unsigned mask = HookEnabledBits();
   if (GuardEnabled()) mask |= kHookGuard;
   return mask;
+}
+
+void HookPerfNoteOwner(std::uint64_t us) {
+  if (PerfEnabled()) g_frame_perf.owner_last_us = us;
+}
+void HookPerfNotePoll(std::uint64_t us) {
+  if (PerfEnabled()) g_frame_perf.poll_last_us = us;
 }
 
 }  // namespace dbh

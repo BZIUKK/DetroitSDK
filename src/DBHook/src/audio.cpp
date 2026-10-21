@@ -102,8 +102,10 @@ std::vector<BlockedEntry> g_custom;  // authoritative, sorted by hash
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_native_filter{false};
 // Script-path music filtering is opt-in: by default DBHook leaves the engine's
-// own CppCall("PostComSoundEvent") traffic alone. A mod enables it through
-// DBH.Audio.SetScriptFilter(true), SetMusicMuted(true), or `audio_script_filter=1`.
+// own CppCall("PostComSoundEvent") traffic alone. A mod enables it explicitly
+// through DBH.Audio.SetScriptFilter(true) or `audio_script_filter=1`.
+// SetMusicMuted(true) prefers the native post hook and only falls back to this
+// filter when the native hook is unavailable (see set_muted below).
 std::atomic<bool> g_script_filter{false};
 std::atomic<bool> g_muted{false};
 std::atomic<int> g_policy{0};  // 0 custom, 1 music-play, 2 all-music
@@ -416,13 +418,19 @@ std::string AudioConfigure(const char* cmd, const char* arg) {
                          value[0] == 'n' || value[0] == 'N' || value[0] == '\0');
     g_muted.store(muted, std::memory_order_relaxed);
     if (muted) {
+      // The native post hook sees both native score posts and the script
+      // PostComSoundEvent path, so it is the complete mute on its own. Only fall
+      // back to the script-path filter when the native hook is unavailable: that
+      // filter runs on *every* CppCall (method string read + guard frame), which
+      // is far too expensive for a default-on mod.
+      const bool native = g_installed.load(std::memory_order_acquire);
       g_native_filter.store(true, std::memory_order_relaxed);
-      g_script_filter.store(true, std::memory_order_relaxed);
+      g_script_filter.store(!native, std::memory_order_relaxed);
       g_policy.store(1, std::memory_order_relaxed);
     } else {
       g_native_filter.store(false, std::memory_order_relaxed);
       g_policy.store(0, std::memory_order_relaxed);
-      g_script_filter.store(true, std::memory_order_relaxed);
+      g_script_filter.store(false, std::memory_order_relaxed);
     }
     LogInfo("audio: music muted=%s (native=%s script=%s policy=%s)", muted ? "1" : "0",
             g_native_filter.load() ? "on" : "off", g_script_filter.load() ? "on" : "off",

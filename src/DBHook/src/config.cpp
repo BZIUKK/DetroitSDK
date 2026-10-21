@@ -126,7 +126,10 @@ int ConfigGetInt(const char* key, const char* env_name, int def, int min_value, 
   char v[32];
   if (!ConfigGet(key, env_name, v, sizeof(v))) return def;
   char* end = nullptr;
-  const long parsed = std::strtol(v, &end, 10);
+  // Accept 0x... for masks while keeping ordinary values decimal (base 0 would
+  // reinterpret a leading zero, e.g. mod_poll_ms=0100, as octal).
+  const int base = (v[0] == '0' && (v[1] == 'x' || v[1] == 'X')) ? 16 : 10;
+  const long parsed = std::strtol(v, &end, base);
   if (end == v) return def;
   if (parsed < min_value) return min_value;
   if (parsed > max_value) return max_value;

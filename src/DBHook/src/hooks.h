@@ -73,6 +73,11 @@ void LogCppCallCensus(int top_n);
 // ours is stuck" from "the engine is stuck outside our code".
 void ReportMainThreadStall(int seconds);
 
+// Per-frame perf notes used by the lightweight stutter log (hooks.cpp). They
+// only record the last duration; no allocation or locking.
+void HookPerfNoteOwner(std::uint64_t us);
+void HookPerfNotePoll(std::uint64_t us);
+
 // --- Variable owners --------------------------------------------------------
 // `Get/Set*Variable*` calls on the script-context container take the variable
 // name *and* an owner object. The owner is a real game object, and guessing a
@@ -106,6 +111,15 @@ struct HookVarOwnerView {
   char name[80];
   char method[48];
 };
+
+// Snapshot the owner table under the owner lock, applying only the cheap TTL
+// filter. Liveness (guard/VirtualQuery) is deliberately deferred to
+// HookVarOwnerLookup, which is the point where a mod actually receives a
+// pointer. This keeps the periodic publish cheap and off the address-space
+// lock. Returns the number of views written to `out` (at most `cap`) and stores
+// the table version in `version` when non-null.
+std::uint32_t HookVarOwnerCollect(HookVarOwnerView* out, std::uint32_t cap,
+                                  std::uint32_t* version);
 bool HookVarOwnerAt(std::uint32_t index, HookVarOwnerView* out);
 // Resolve the single owner binding for (service, name). The out-parameter is the
 // owner pointer only; the recording must not hand back a pointer into the live

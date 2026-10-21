@@ -357,33 +357,32 @@ bool DiagReadStringValue(std::uintptr_t tv, char* out, std::size_t max) {
 // Hand the guard the call we are about to make. The census samples one call in
 // sixteen, so it cannot name a faulting call, and the arguments of a faulting
 // call live in the Lua heap - which the game's own minidumps do not capture.
-// This runs on every call: a few reads and one short copy.
-void DiagNoteCrashCall(void* L, int nargs) {
-  std::uintptr_t svc = 0;
+//
+// Reading the method name is not free (two validated pointer reads plus the
+// string bytes), so the engine's own traffic only includes it on a sampled call
+// or when the census is enabled; a mod-issued call always gets the full
+// breadcrumb. The service handle is passed in from CppCallArgCount(), which has
+// already validated `base`.
+void DiagNoteCrashCall(void* L, int nargs, std::uintptr_t svc, bool include_method) {
   char method[48];
   method[0] = '\0';
-  if (L != nullptr) {
+  if (include_method && L != nullptr) {
     const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
     std::uintptr_t base = 0;
     if (SafeReadPtr(state + lua::kBaseOffset, base) && base != 0) {
-      std::uint32_t tt = 0;
-      std::uintptr_t v = 0;
-      if (DiagReadTag(base, tt) && tt == lua::kTLightUserData && SafeReadPtr(base, v)) {
-        svc = v;
-      }
       DiagReadStringValue(base + lua::kTValueSize, method, sizeof(method) - 1);
     }
   }
-  GuardNoteCall(svc, nargs,
-                HookCurrentFrame(),
-                method);
+  GuardNoteCall(svc, nargs, HookCurrentFrame(), method);
 }
 
 // How many arguments the running Lua C function was given. Lua sets `top` to
 // `base + nargs` when it calls a C function, so this is exact at entry and is
 // what the census uses. It has to be read before the call: afterwards the
-// results sit above the arguments.
-int DiagArgCount(void* L) {
+// results sit above the arguments. The same validated read yields the service
+// handle for the crash breadcrumb.
+int DiagArgCount(void* L, std::uintptr_t* svc_out) {
+  if (svc_out != nullptr) *svc_out = 0;
   if (L == nullptr) return 0;
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t top = 0;
@@ -391,6 +390,13 @@ int DiagArgCount(void* L) {
   if (!SafeReadPtr(state + lua::kTopOffset, top)) return 0;
   if (!SafeReadPtr(state + lua::kBaseOffset, base)) return 0;
   if (top <= base) return 0;
+  if (svc_out != nullptr) {
+    std::uint32_t tt = 0;
+    std::uintptr_t v = 0;
+    if (DiagReadTag(base, tt) && tt == lua::kTLightUserData && SafeReadPtr(base, v)) {
+      *svc_out = v;
+    }
+  }
   const std::intptr_t n = static_cast<std::intptr_t>((top - base) / lua::kTValueSize);
   return (n > kMaxCppArgs) ? kMaxCppArgs : static_cast<int>(n);
 }
@@ -607,6 +613,18 @@ void DiagProbeVarName(void* L) {
     break;
   }
 
+  // Owner recording is the only part of this probe that must run for players:
+  // DBH.OwnerOf / GetVariable read that table. The census key, the 768-entry
+  // linear scan and the discovery log are development-only, so keep them behind
+  // the same gate as the rest of the census. This is the difference between a
+  // few field updates and formatting a 192-byte key plus a full table scan on
+  // every sampled variable call.
+  if (!CppDiagEnabled()) {
+    std::lock_guard<std::mutex> lock(CppSigMutex());
+    RecordVarOwner(svc, name, owner, method);
+    return;
+  }
+
   char own[32] = {0};
   if (owner != 0) {
     std::snprintf(own, sizeof(own), " owner=0x%llx",
@@ -645,9 +663,7 @@ void DiagProbeVarName(void* L) {
       ++g_cpp_name_overflow;
     }
   }
-  // The key is recorded either way (DBH.OwnerOf needs it); the discovery line
-  // belongs to the census, so it only appears with log_cppcalls=1.
-  if (is_new && CppDiagEnabled()) {
+  if (is_new) {
     LogInfo("cppvar[%d]: %s", index + 1, key);
   }
 }
@@ -873,8 +889,10 @@ void PublishMainAction(std::uint32_t kind, std::uintptr_t svc, const char* metho
   PublishMainActionImpl(kind, svc, method);
 }
 
-int CppCallArgCount(void* L) { return DiagArgCount(L); }
-void NoteCrashCall(void* L, int nargs) { DiagNoteCrashCall(L, nargs); }
+int CppCallArgCount(void* L, std::uintptr_t* svc) { return DiagArgCount(L, svc); }
+void NoteCrashCall(void* L, int nargs, std::uintptr_t svc, bool include_method) {
+  DiagNoteCrashCall(L, nargs, svc, include_method);
+}
 void ProbeCppCall(void* L) { DiagProbeCppCall(L); }
 void ProbeVarName(void* L) { DiagProbeVarName(L); }
 void CaptureCppArgs(void* L, int nargs, CppCallSnapshot& out) {
@@ -946,6 +964,46 @@ std::uint32_t HookVarOwnerLiveCount() {
     if (OwnerUsable(g_var_owners[i])) ++n;
   }
   return n;
+}
+
+std::uint32_t HookVarOwnerCollect(HookVarOwnerView* out, std::uint32_t cap,
+                                  std::uint32_t* version) {
+  if (out == nullptr || cap == 0) return 0;
+
+  // Snapshot under the lock. RecordVarOwner only rewrites this table on the Lua
+  // thread, but the lookups can run from another thread, and the strings must
+  // not be read while they can change.
+  VarOwner snap[kMaxVarOwners];
+  int count = 0;
+  std::uint32_t table_version = 0;
+  {
+    std::lock_guard<std::mutex> lock(CppSigMutex());
+    count = g_var_owner_count;
+    table_version = g_var_owner_version;
+    for (int i = 0; i < count; ++i) snap[i] = g_var_owners[i];
+  }
+  if (version != nullptr) *version = table_version;
+
+  // Do not probe liveness here. In this host a single VirtualQuery can take
+  // hundreds of microseconds, and the periodic publish used to spend 2.5-5 ms
+  // on the game thread every 10 s even with only one or two bindings. The
+  // published table is only a discovery aid: HookVarOwnerLookup still runs the
+  // full stale + live classification before it hands an owner to a mod, so a
+  // dead pointer cannot escape. Publish only the cheap TTL filter.
+  const std::uint64_t now = HookFrameCount();
+  std::uint32_t emitted = 0;
+  for (int i = 0; i < count && emitted < cap; ++i) {
+    const VarOwner& e = snap[i];
+    if (e.service == 0 || e.name[0] == '\0' || e.owner == 0) continue;
+    if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) continue;
+    HookVarOwnerView& v = out[emitted++];
+    v.service = e.service;
+    v.owner = e.owner;
+    v.hits = e.hits;
+    std::memcpy(v.name, e.name, sizeof(v.name));
+    std::memcpy(v.method, e.method, sizeof(v.method));
+  }
+  return emitted;
 }
 
 // Enumerate the recorded (service, variable) -> owner bindings. The strings are

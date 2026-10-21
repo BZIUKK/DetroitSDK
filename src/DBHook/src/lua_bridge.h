@@ -41,6 +41,11 @@ void LuaBridgeOnFrame(std::uint64_t frame);
 // recovered as a Lua error (a mod issued it) or must be left to the game.
 bool LuaBridgeInModCode();
 
+// True once a mod has asked for an owner-aware helper (DBH.OwnerOf,
+// GetVariable, HasVariable, SetVariable, or OwnerFor). The CppCall detour uses
+// this to skip the 1-in-8 owner probe for sessions that never read owners.
+bool LuaBridgeOwnerTrackingRequested();
+
 // Resolve the display name of a sound-event userdata. `tvalue` points at the
 // 16-byte TValue slot on the game's Lua stack; the helper loads a tiny chunk
 // Called by the CppCall detour after the guard recovered a mod-issued engine

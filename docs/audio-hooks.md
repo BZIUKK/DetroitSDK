@@ -365,8 +365,11 @@ The implementation stores native hashes separately from `kMusicEventIds[]` in
   **25 native drops** after blocking one frequent hash, with the blocklist and
   filter cleared afterwards. This verified the drop path end to end; a full
   SFX/dialogue/UI/pause regression with a shipped list is still open.
-- `SetMusicMuted(true)` is the broad opt-in: it enables both filters and the
-  `music-play` policy. That policy includes the menu loop
+- `SetMusicMuted(true)` is the broad opt-in: it enables the native filter and
+  the `music-play` policy, and only falls back to the script-path filter when
+  the native hook is unavailable (the script filter runs on every CppCall, so it
+  is too expensive to enable alongside a working native hook). That policy
+  includes the menu loop
   (`Play_DT_MENU_PGW_BACKGROUND_LP`, `0x9AB9D121`), the credits song and
   diegetic cues, so it is not chapter-scoped. For a chapter block, use the
   custom list.

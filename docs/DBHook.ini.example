@@ -22,8 +22,8 @@ log_level=info
 log_flush_ms=250
 
 # CppCall API census: sampled signatures, return values and the periodic
-# top-N report. This is a development tool. Leave it off for play. (Variable
-# owners used by DBH.OwnerOf are tracked either way.)
+# top-N report. This is a development tool. Leave it off for play. (Owner
+# tracking for DBH.OwnerOf/GetVariable starts only when a mod asks for it.)
 log_cppcalls=0
 
 # --- Diagnostics ------------------------------------------------------------
@@ -36,6 +36,16 @@ frame_watch=0
 # a stall can name what the main thread was doing. A few plain stores per call,
 # no I/O. Leave on unless you are chasing overhead.
 crash_diag=1
+
+# Per-frame perf evidence: once per ~600 frames log p50/p95/p99/max frame time,
+# slow-frame counts and CppCall/task/audio deltas, plus a warning for frames
+# over 33 ms. Diagnostic only; leave off for play.
+perf_log=0
+
+# Optional hook bitmask for bisecting overhead at runtime. Unset keeps the
+# normal installed set. Bits: 1=frame dispatcher, 2=task, 4=send-event,
+# 8=registrar, 16=guard, 32=CppCall, 64=lua_load, 128=audio.
+# hook_mask=0xBF
 
 # --- Scripts ----------------------------------------------------------------
 # Log every named script the engine loads through lua_load. Off by default;

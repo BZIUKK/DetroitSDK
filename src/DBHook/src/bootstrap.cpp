@@ -196,6 +196,14 @@ void Bootstrap(HMODULE self) {
   }
   if (stop_requested()) return;
 
+  // Optional runtime bisection mask. -1 keeps the hooks exactly as installed;
+  // 0 disables every detour, and e.g. `hook_mask=0x1` leaves only the frame
+  // dispatcher (and therefore the perf histogram) active.
+  const int hook_mask = ConfigGetInt("hook_mask", "DBH_HOOK_MASK", -1, -1, 255);
+  if (hook_mask >= 0) {
+    SetHookMask(static_cast<unsigned>(hook_mask));
+  }
+
   // Bind the Lua C API for the DBH bridge. The namespace is injected lazily
   // from the first CppCall (see LuaBridgeOnCppCall).
   LuaBridgeInit(rt, self);

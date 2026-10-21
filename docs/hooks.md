@@ -137,9 +137,11 @@ both are set, so a one-off run can override the file without editing it.
 |---|---|---|---|
 | `log_level` | `DBH_LOG_LEVEL` | `info` | `error`/`warn`/`info`/`debug`/`trace` (or `0`-`4`); `off` disables the log |
 | `log_flush_ms` | `DBH_LOG_FLUSH_MS` | `250` | writer idle-flush interval; warnings and errors flush immediately |
-| `log_cppcalls` | `DBH_LOG_CPPCALLS` | `0` | CppCall signature/return census and the periodic top-N report (development only); variable-owner tracking for `DBH.OwnerOf` runs regardless |
+| `log_cppcalls` | `DBH_LOG_CPPCALLS` | `0` | CppCall signature/return census and the periodic top-N report (development only); owner tracking for `DBH.OwnerOf`/`GetVariable` starts only when a mod requests an owner |
 | `frame_watch` | `DBH_FRAME_WATCH` | `0` | 1 Hz scheduler heartbeat, stall reports and the periodic census |
 | `crash_diag` | `DBH_CRASH_DIAG` | `1` | last-action breadcrumb used by crash and stall reports |
+| `perf_log` | `DBH_PERF_LOG` | `0` | per-frame p50/p95/p99/max summary and slow-frame warnings (diagnostic only) |
+| `hook_mask` | `DBH_HOOK_MASK` | *(unset)* | optional detour bitmask for bisection; unset keeps the installed set |
 | `trace_scripts` | `DBH_TRACE_SCRIPTS` | `0` | script-load trace on/off |
 | `trace_script_filter` | `DBH_TRACE_SCRIPT_FILTER` | *(empty)* | trace only names containing this substring |
 | `script_subst` | `DBH_SCRIPT_SUBST` | *(empty)* | substitution rules, `;`-separated `match=path` |
@@ -163,6 +165,8 @@ ship next to the game executable.
 log_level           = info
 log_cppcalls        = 0
 frame_watch         = 0
+perf_log            = 0
+crash_diag          = 1
 trace_scripts       = 0
 trace_script_filter =
 script_subst        = 996ef6cbd0b1d38d=mods\opts\GM_fGestionOptions.mod.luac

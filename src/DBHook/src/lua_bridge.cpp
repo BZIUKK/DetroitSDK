@@ -1,5 +1,7 @@
 #include "lua_bridge.h"
 
+#include <windows.h>
+
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +21,27 @@
 
 namespace dbh {
 namespace {
+
+LONGLONG PerfFreq() {
+  static LONGLONG freq = [] {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart;
+  }();
+  return freq;
+}
+
+LONGLONG PerfNow() {
+  LARGE_INTEGER c;
+  QueryPerformanceCounter(&c);
+  return c.QuadPart;
+}
+
+std::uint64_t PerfUs(LONGLONG a, LONGLONG b) {
+  const LONGLONG f = PerfFreq();
+  if (b <= a || f <= 0) return 0;
+  return static_cast<std::uint64_t>(((b - a) * 1000000) / f);
+}
 
 // Lua 5.1 C API, resolved from the version DB (see version_db.h).
 using LuaTolStringFn = const char* (*)(void* L, int idx, std::size_t* len);
@@ -68,6 +91,12 @@ bool g_bootstrapped = false;
 // it reports "attempted", not "injected": callers that care about the namespace
 // (DBHook_LuaBridgeReady) must use this instead.
 std::atomic<bool> g_namespace_ok{false};
+// Owner tracking is only needed by DBH.OwnerOf/GetVariable/HasVariable/
+// SetVariable. Without one of those calls the periodic owner snapshot would
+// spend milliseconds in VirtualQuery for a table nobody reads.
+std::atomic<bool> g_owner_requested{false};
+std::atomic<bool> g_owner_active{false};
+bool g_owner_due = false;
 std::uint64_t g_last_tick_frame = 0;
 int g_in_tick = 0;
 
@@ -274,6 +303,7 @@ void LogOwnerHandout(std::uintptr_t service, const char* name, std::uintptr_t ow
 }
 
 int LuaDbhOwnerFor(void* L) {
+  g_owner_requested.store(true, std::memory_order_relaxed);
   const char* svc_s = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
   const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 2, nullptr) : nullptr;
   const std::uintptr_t svc = ParseHex(svc_s);
@@ -358,17 +388,26 @@ int LuaDbhInterest(void* /*L*/) {
   return 0;
 }
 
+// Called by the owner-aware Lua helpers before they read DBH._owners. It only
+// raises a flag; the next frame publishes the table. This keeps a session that
+// never asks for an owner completely free of the owner liveness pass.
+int LuaDbhOwnerNeed(void* /*L*/) {
+  g_owner_requested.store(true, std::memory_order_relaxed);
+  return 0;
+}
+
 // --- Bootstrap / tick -------------------------------------------------------
 
 // Defines the DBH namespace in Lua. The pushed C functions arrive as `...`
 // (Log, Handle, OwnerFor, ...).
 const char* const kBootSrc =
     "local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,\n"
-    "  astats, arecent, adrain, aconfig, ahash, interest = ...\n"
+    "  astats, arecent, adrain, aconfig, ahash, interest, ownerneed = ...\n"
     "DBH = DBH or {}\n"
     "DBH.Log = log\n"
     "DBH.Handle = handle\n"
     "DBH.OwnerFor = ownerfor\n"
+    "DBH._owner_need = ownerneed\n"
     "DBH._enter_mod = enter\n"
     "DBH._leave_mod = leave\n"
     "DBH._cpp_clear = cppclear\n"
@@ -518,6 +557,7 @@ const char* const kBootSrc =
     "  return nil\n"
     "end\n"
     "function DBH.OwnerOf(name)\n"
+    "  ownerneed()\n"
     "  if type(name) ~= 'string' then return nil end\n"
     "  for svcHex, vars in pairs(DBH._owners or {}) do\n"
     "    local e = vars[name]\n"
@@ -526,6 +566,7 @@ const char* const kBootSrc =
     "  return nil\n"
     "end\n"
     "function DBH.GetVariable(name)\n"
+    "  ownerneed()\n"
     "  if type(name) ~= 'string' then return nil, 'name must be a string' end\n"
     "  for svcHex, vars in pairs(DBH._owners or {}) do\n"
     "    local e = vars[name]\n"
@@ -547,6 +588,7 @@ const char* const kBootSrc =
     "  return nil, 'unknown variable (no live observed owner)'\n"
     "end\n"
     "function DBH.HasVariable(name)\n"
+    "  ownerneed()\n"
     "  local svcHex = DBH.OwnerOf(name)\n"
     "  if not svcHex then return false end\n"
     "  local svc, owner = DBH.Handle(svcHex), DBH.OwnerFor(svcHex, name)\n"
@@ -558,6 +600,7 @@ const char* const kBootSrc =
     // ((str,num,lud) / (str,bool,lud) / (str,str,lud)); the setter is chosen
     // from the Lua value's type.
     "function DBH.SetVariable(name, value)\n"
+    "  ownerneed()\n"
     "  local svcHex = DBH.OwnerOf(name)\n"
     "  if not svcHex then return false, 'unknown variable (no live observed owner)' end\n"
     "  local svc, owner = DBH.Handle(svcHex), DBH.OwnerFor(svcHex, name)\n"
@@ -659,7 +702,8 @@ bool Bootstrap(void* L) {
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioConfig), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioHash), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhInterest), 0);
-  if (g_pcall(L, 13, 0, 0) != 0) {
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhOwnerNeed), 0);
+  if (g_pcall(L, 14, 0, 0) != 0) {
     LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;
@@ -713,18 +757,16 @@ void AppendLuaSingleQuoted(std::string& out, const char* s) {
   }
 }
 
-bool PublishOwnerTable(void* L) {
+bool PublishOwnerTable(void* L, const HookVarOwnerView* views, std::uint32_t live,
+                       std::uint32_t version) {
   if (!g_bound || L == nullptr) return false;
 
-  const std::uint32_t count = HookVarOwnerCount();
   std::string src;
-  src.reserve(256 + static_cast<std::size_t>(count) * 96);
+  src.reserve(256 + static_cast<std::size_t>(live) * 96);
   src += "if DBH then DBH._owners = {\n";
-  std::uint32_t emitted = 0;
   char buf[64];
-  for (std::uint32_t i = 0; i < count; ++i) {
-    HookVarOwnerView v{};
-    if (!HookVarOwnerAt(i, &v)) continue;
+  for (std::uint32_t i = 0; i < live; ++i) {
+    const HookVarOwnerView& v = views[i];
     if (v.service == 0 || v.name[0] == '\0') continue;
     std::snprintf(buf, sizeof(buf), "['0x%llx']={['",
                   static_cast<unsigned long long>(v.service));
@@ -739,10 +781,8 @@ bool PublishOwnerTable(void* L) {
     std::snprintf(buf, sizeof(buf), "%u", v.hits);
     src += buf;
     src += "}},\n";
-    ++emitted;
   }
-  std::snprintf(buf, sizeof(buf), "} DBH._owners_version = %u end\n",
-                HookVarOwnerVersion());
+  std::snprintf(buf, sizeof(buf), "} DBH._owners_version = %u end\n", version);
   src += buf;
 
   const int top0 = LuaGetTop(L);
@@ -759,7 +799,7 @@ bool PublishOwnerTable(void* L) {
   LuaSetTop(L, top0);
   LogInfo("lua_bridge: variable-owner table published: %u binding(s) of %u recorded, "
           "version %u, ttl %llu frames, overflow %llu, refused %llu old / %llu dead",
-          emitted, HookVarOwnerCount(), HookVarOwnerVersion(),
+          live, HookVarOwnerCount(), version,
           static_cast<unsigned long long>(HookVarOwnerTtlFrames()),
           static_cast<unsigned long long>(HookVarOwnerOverflow()),
           static_cast<unsigned long long>(HookVarOwnerStaleCount()),
@@ -1287,14 +1327,34 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
   // published copy has to lose it too, or a mod would still be holding a handle
   // the engine-side lookup now refuses. Cheap enough to check every frame and
   // rebuild at most every ~10 s.
-  if (frame >= g_last_owner_publish_frame + kOwnerPublishIntervalFrames) {
+  if (g_owner_requested.exchange(false, std::memory_order_relaxed)) {
+    g_owner_active.store(true, std::memory_order_relaxed);
+    g_owner_due = true;
+  }
+  if (g_owner_active.load(std::memory_order_relaxed) &&
+      (g_owner_due || frame >= g_last_owner_publish_frame + kOwnerPublishIntervalFrames)) {
+    g_owner_due = false;
     g_last_owner_publish_frame = frame;
-    const std::uint32_t v = HookVarOwnerVersion();
-    const std::uint32_t live = HookVarOwnerLiveCount();
-    if ((v != g_published_owner_version || live != g_published_owner_live) &&
-        PublishOwnerTable(g_main_state)) {
-      g_published_owner_version = v;
+    // One snapshot; liveness is deferred to HookVarOwnerLookup, where a mod
+    // actually receives a pointer. HookVarOwnerAt used to lock and classify
+    // every binding a second time while building the table, and the live-count
+    // check classified everything before that: with a full table that was
+    // hundreds of guard frames and VirtualQuery calls on the game thread every
+    // 10 s.
+    HookVarOwnerView views[96];
+    std::uint32_t version = 0;
+    const LONGLONG owner_t0 = PerfNow();
+    const std::uint32_t live = HookVarOwnerCollect(views, 96, &version);
+    if ((version != g_published_owner_version || live != g_published_owner_live) &&
+        PublishOwnerTable(g_main_state, views, live, version)) {
+      g_published_owner_version = version;
       g_published_owner_live = live;
+    }
+    const std::uint64_t owner_us = PerfUs(owner_t0, PerfNow());
+    HookPerfNoteOwner(owner_us);
+    if (owner_us > 2000) {
+      LogWarn("perf: owner publish took %llu us (%u live)",
+              static_cast<unsigned long long>(owner_us), live);
     }
   }
 
@@ -1304,12 +1364,23 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
     const std::uint64_t now = GetTickCount64();
     if (now >= g_last_mod_poll_ms + poll_ms) {
       g_last_mod_poll_ms = now;
+      const LONGLONG poll_t0 = PerfNow();
       PollMods(g_main_state);
+      const std::uint64_t poll_us = PerfUs(poll_t0, PerfNow());
+      HookPerfNotePoll(poll_us);
+      if (poll_us > 2000) {
+        LogWarn("perf: mod poll took %llu us", static_cast<unsigned long long>(poll_us));
+      }
     }
   }
 }
 
 bool LuaBridgeInModCode() { return g_mod_depth > 0; }
+
+bool LuaBridgeOwnerTrackingRequested() {
+  return g_owner_active.load(std::memory_order_relaxed) ||
+         g_owner_requested.load(std::memory_order_relaxed);
+}
 
 int LuaBridgeRecoveredCppCall(void* L) {
   LuaBridgeNoteCppFault();
