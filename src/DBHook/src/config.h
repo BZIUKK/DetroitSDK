@@ -27,4 +27,13 @@ bool ConfigGet(const char* key, const char* env_name, char* out, std::size_t out
 // behaviour (unset means "on").
 bool ConfigGetBool(const char* key, const char* env_name, bool def);
 
+// Integer form, clamped to [min_value, max_value]. Unset or non-numeric ->
+// `def`. Used for the timing knobs (`log_flush_ms`, `mod_poll_ms`).
+int ConfigGetInt(const char* key, const char* env_name, int def, int min_value, int max_value);
+
+// Logs one INFO line describing the ini that was loaded (count + path), or that
+// no DBHook.ini was found. Called by bootstrap after the log level is applied,
+// so a quiet log_level also quiets this line.
+void ConfigLogSummary();
+
 }  // namespace dbh

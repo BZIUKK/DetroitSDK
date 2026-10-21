@@ -8,6 +8,7 @@
 #include "dbhsdk/version.h"
 #include "dbhsdk/version_db.h"
 #include "dbh_version.h"
+#include "config.h"
 #include "event_bus.h"
 #include "frame_watch.h"
 #include "guard.h"
@@ -100,6 +101,7 @@ void Bootstrap(HMODULE self) {
           dbhsdk::version_string(), dbhsdk::kTargetExeName);
   LogInfo("DBHook: pid=%lu base=0x%llx", GetCurrentProcessId(),
           static_cast<unsigned long long>(MainModuleBase()));
+  ConfigLogSummary();
 
   const std::wstring exe_path = MainModulePath();
   if (exe_path.empty()) {
@@ -167,7 +169,9 @@ void Bootstrap(HMODULE self) {
 
   // Confirm whether memory validation is pathologically expensive here: it is
   // the single biggest contributor to hook overhead in this title.
-  LogInfo("bootstrap: read probe: VirtualQuery ~%.2f us/call", MeasureReadCostUs(16));
+  if (LogEnabled(LogLevel::Debug)) {
+    LogDebug("bootstrap: read probe: VirtualQuery ~%.2f us/call", MeasureReadCostUs(16));
+  }
 
   if (!core_ok) {
     LogError("bootstrap: core anchors (frame dispatcher / send-event) unresolved; "
@@ -200,13 +204,20 @@ void Bootstrap(HMODULE self) {
   PluginHostInit(self);
   if (stop_requested()) return;
 
-  // Redundant liveness signal (1 Hz) in case a hook was rejected.
-  if (!StartFrameWatch()) {
-    LogWarn("bootstrap: frame watch failed to start.");
+  // Optional 1 Hz liveness signal. Off by default: it costs a thread plus a
+  // 30 s census burst, and the frame dispatcher already covers liveness.
+  if (ConfigGetBool("frame_watch", "DBH_FRAME_WATCH", false)) {
+    if (!StartFrameWatch()) {
+      LogWarn("bootstrap: frame watch failed to start.");
+    }
+  } else {
+    LogDebug("bootstrap: frame watch disabled (frame_watch=0).");
   }
 
   LogInfo("DBHook: online. %zu hook(s), %zu plugin(s), CFG=%s.", HookCount(), PluginCount(),
           CfgEnforced() ? "enforced" : "off");
+  LogInfo("DBHook: log_level=%s log_cppcalls=%d.", LogLevelName(LogGetLevel()),
+          ConfigGetBool("log_cppcalls", "DBH_LOG_CPPCALLS", false) ? 1 : 0);
 }
 
 void RequestShutdown() {

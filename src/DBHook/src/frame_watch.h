@@ -15,12 +15,4 @@ namespace dbh {
 bool StartFrameWatch();
 void StopFrameWatch();
 
-// Most recent observation (0 / invalid until the first successful sample).
-struct FrameSnapshot {
-  std::uint32_t frame_counter;
-  std::uint32_t current_task;
-  bool valid;
-};
-FrameSnapshot LastFrameSnapshot();
-
 }  // namespace dbh

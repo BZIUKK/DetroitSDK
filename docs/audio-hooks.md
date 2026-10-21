@@ -454,30 +454,32 @@ The mod loader is polled from `LuaBridgeOnFrame`
 (`src/DBHook/src/lua_bridge.cpp:1039`):
 
 ```cpp
-// Hot reload: every ~2 s, pick up mods added, changed, or removed on disk.
-if (frame >= g_last_mod_poll_frame + kModPollIntervalFrames) {
-  g_last_mod_poll_frame = frame;
+// Hot reload: every mod_poll_ms of wall-clock time, pick up mods added,
+// changed, or removed on disk.
+if (poll_ms != 0 && GetTickCount64() >= g_last_mod_poll_ms + poll_ms) {
+  g_last_mod_poll_ms = GetTickCount64();
   PollMods(g_main_state);
 }
 ```
 
-`kModPollIntervalFrames` is `120` (`src/DBHook/src/lua_bridge.cpp:754`). That is
-~2 s at 60 fps, but it is a **frame counter**, not wall-clock. The shipped
-`mods/unlock_fps.lua` raises the cap to Unlimited, and the live run measured
-133-1286 fps. At 1000 fps, 120 frames is about **120 ms**, so the scanner runs
-roughly eight times per second instead of once every two seconds.
+`mod_poll_ms` defaults to `1500` (`src/DBHook/src/lua_bridge.cpp`,
+`ModPollMs`), so a change on disk is picked up within roughly 1.5 s regardless of
+frame rate, and `mod_poll_ms=0` disables polling. Before 0.9.0 the interval was
+`120` frames, which at the 133-1286 fps of a live run meant a scan every
+100-900 ms. That measurement is why the timer is now wall-clock.
 
-Each `ScanMods` (`src/DBHook/src/lua_bridge.cpp:811`) enumerates the
-`mods\*.lua` directory with `FindFirstFileW`/`FindNextFileW` and compares
-mtime+size. For a changed or new mod it also:
+Each `ScanMods` enumerates the `mods\*.lua` directory with
+`FindFirstFileW`/`FindNextFileW` and compares mtime+size. For a changed or new
+mod it also:
 
-- calls `ClearModCallbacks` and `WriteStateFile` (`lua_bridge.cpp:605`);
-- runs `RunOneMod` (`lua_bridge.cpp:688`) synchronously on the game thread,
-  which loads and executes the Lua chunk inline.
+- calls `ClearModCallbacks` and `WriteStateFile`;
+- runs `RunOneMod` synchronously on the game thread, which loads and executes
+  the Lua chunk inline.
 
-At high FPS, that directory I/O and any inline reload happen many times per
-second and can produce visible mod-loader hitches. It is worse with many mods,
-antivirus scanning the folder, or a mod that does file I/O in `DBH.OnFrame`.
+A scan is still directory I/O and an inline reload still runs on the game
+thread, so it can produce a visible hitch with many mods, antivirus scanning the
+folder, or a mod that does file I/O in `DBH.OnFrame` - but it no longer scales
+with frame rate.
 
 This finding does **not** explain the separate in-game scan-mode delay. That
 hitch has not been isolated. Start with `DBH_NO_MODS=1` and a 60 fps cap; then
@@ -486,13 +488,11 @@ FPS, and finally test with the `CppCall` hook disabled through the hook mask.
 The planned `DBH.Perf` read-only helpers are intended to make that comparison
 easier (`docs/dbh-namespace.md`).
 
-**Recommended fix:** make the poll wall-clock based, e.g. a configurable
-`std::chrono::steady_clock` / `GetTickCount64` interval with a 1-2 s default,
-instead of a fixed frame count. Longer term, move directory enumeration to a
-worker and marshal only the actual Lua load/execute to the Lua thread. A quick
-workaround is to keep the frame cap at 60/144 or reduce the number of active
-mods, but that only reduces the frequency; it does not fix the frame-timing
-bug.
+**Fixed in 0.9.0:** the poll is wall-clock based - `mod_poll_ms`
+(`GetTickCount64`, default 1500 ms, `0` disables) replaces the fixed frame
+count, so the scan frequency no longer scales with frame rate. Longer term,
+directory enumeration could move to a worker that marshals only the actual Lua
+load/execute to the Lua thread; that part is still open.
 
 See `docs/hooks.md` S8 and S10 for the loader description and limitations.
 
@@ -511,8 +511,9 @@ See `docs/hooks.md` S8 and S10 for the loader description and limitations.
 3. **Keep stop/state transitions alive.** The native filter should follow the
    same policy as `ShouldDropSoundEvent`: drop play/start music only, allow
    stop/mute/silence/none/fade-out/pause.
-4. **Fix the mod poll timing.** Replace the 120-frame interval with wall-clock
-   (S10) and add a regression test or a logged scan interval.
+4. **Mod poll timing - done in 0.9.0.** The fixed 120-frame interval is now the
+   wall-clock `mod_poll_ms` (S10). Directory enumeration still runs on the game
+   thread; moving it to a worker is open.
 5. **Resolve `CustomizeBusMixing` later if useful.** The bus-name lookup at
    engine vtable `+0x98` and inner `+0xD0` is documented here, but the valid
    music bus name is still unknown.

@@ -21,12 +21,17 @@ std::size_t g_sub_count = 0;
 
 std::atomic<std::uint64_t> g_counts[kEventTypeCount];
 std::atomic<std::uint64_t> g_total{0};
+// Per-type subscriber count, so a publish with no listeners skips both the
+// registry lock and the (much more expensive) guard frame around it. The task
+// event fires ~144 times per frame, so this is the hot case.
+std::atomic<std::size_t> g_type_subs[kEventTypeCount];
 
 }  // namespace
 
 void EventsShutdown() {
   std::lock_guard<std::mutex> lock(g_lock);
   g_sub_count = 0;
+  for (auto& n : g_type_subs) n.store(0, std::memory_order_release);
 }
 
 bool EventsSubscribe(std::uint32_t type, EventFn fn, void* user) {
@@ -42,6 +47,7 @@ bool EventsSubscribe(std::uint32_t type, EventFn fn, void* user) {
     return false;
   }
   g_subs[g_sub_count++] = Subscriber{type, fn, user};
+  g_type_subs[type].fetch_add(1, std::memory_order_release);
   return true;
 }
 
@@ -53,6 +59,7 @@ bool EventsUnsubscribe(std::uint32_t type, EventFn fn, void* user) {
     if (g_subs[i].type == type && g_subs[i].fn == fn && g_subs[i].user == user) {
       g_subs[i] = g_subs[g_sub_count - 1];
       --g_sub_count;
+      g_type_subs[type].fetch_sub(1, std::memory_order_release);
       removed = true;
       break;
     }
@@ -64,6 +71,9 @@ void EventsPublish(const Event& ev) {
   if (ev.type == kEventNone || ev.type >= kEventTypeCount) return;
   g_counts[ev.type].fetch_add(1, std::memory_order_relaxed);
   g_total.fetch_add(1, std::memory_order_relaxed);
+
+  // Fast path: nobody is listening. No lock, no snapshot, no allocation.
+  if (g_type_subs[ev.type].load(std::memory_order_acquire) == 0) return;
 
   // Snapshot the matching subscribers under the lock, then invoke outside it.
   // Consequence: a handler that unsubscribes during a publish still receives
@@ -85,6 +95,11 @@ void EventsPublish(const Event& ev) {
 std::uint64_t EventsPublishCount(std::uint32_t type) {
   if (type >= kEventTypeCount) return 0;
   return g_counts[type].load(std::memory_order_relaxed);
+}
+
+bool EventsHasSubscribers(std::uint32_t type) {
+  if (type >= kEventTypeCount) return false;
+  return g_type_subs[type].load(std::memory_order_acquire) != 0;
 }
 
 std::uint64_t EventsTotalPublished() {

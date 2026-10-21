@@ -22,6 +22,8 @@ add_library(DBHook SHARED
   src/guard.cpp
   src/hook_engine.cpp
   src/hooks.cpp
+  src/cppcall_diag.cpp
+  src/script_trace.cpp
   src/audio.cpp
   src/lua_bridge.cpp
   src/plugin_host.cpp

@@ -224,19 +224,20 @@ BigFile script is loaded the `luaL_loadbuffer` way (`reader = getS`, `data =
 LoadS{const char* s; size_t size}`), so the trace reads the loader's `data`
 argument directly; the detour is a **function-entry** hook and runs the trace
 under the crash guard, so a fault while reading engine memory is trapped, not
-fatal. **The trace is on by default** — it is the primary way a mod author finds
-the name of a shipped script to edit — so it is part of `kHookAll`; turn it off
-with `DBH_TRACE_SCRIPTS=0` (`src/DBHook/src/hooks.cpp`, `InstallHooks` ->
-`TraceScriptsEnabled`).
+fatal. **The trace is opt-in since 0.9.0** (`trace_scripts=1` in `DBHook.ini`, or
+`DBH_TRACE_SCRIPTS=1`): it detours a very hot loader and is not needed to play.
+When enabled it is part of the hook mask (bit 64)
+(`src/DBHook/src/script_trace.cpp`, `TraceScriptsEnabled`).
 
-**Read it.** The trace is already on; launch the game and read `DBHook.log` (it
-lives in the game directory):
+**Read it.** Enable the trace, launch the game and read `DBHook.log` (it lives in
+the game directory):
 
 ```
 type "C:\Program Files (x86)\Steam\steamapps\common\Detroit Become Human\DBHook.log"
 ```
 
-Turn it off with `set DBH_TRACE_SCRIPTS=0`, or with `--hookmask` without bit 64.
+Enable it with `set DBH_TRACE_SCRIPTS=1` (or `trace_scripts=1` in `DBHook.ini`),
+or with `--hookmask` including bit 64.
 
 By default only **named** chunks are logged — the engine's own per-boot
 `SCRIPT_EXPRESSION_0x...` text loads (dynamic expressions, not `BigFile` content)

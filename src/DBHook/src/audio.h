@@ -28,7 +28,10 @@ bool AudioHookRequested();
 void AudioSetInstalled(bool installed);
 bool AudioAvailable();
 
-// The script-path filter (hooks.cpp FilterPostComSoundEvent) reads this.
+// The script-path filter, called from the CppCall detour only while
+// AudioScriptFilterEnabled(). Reads the Lua arguments, so it must run on the
+// Lua thread before the engine's handler sees them.
+bool AudioFilterScriptCall(void* L, int nargs);
 bool AudioScriptFilterEnabled();
 void AudioNoteScriptDrop();
 std::uint64_t AudioScriptDropCount();

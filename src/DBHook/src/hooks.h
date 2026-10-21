@@ -59,6 +59,9 @@ std::uint64_t HookScriptEventCount();
 std::uint64_t HookCppCallCount();
 // Chunk loads seen by the lua_load trace (0 when DBH_TRACE_SCRIPTS=0).
 std::uint64_t HookLuaLoadCount();
+// Engine frame counter last seen by the dispatcher (0 before the first frame).
+// Independent of the optional frame watcher.
+std::uint32_t HookCurrentFrame();
 
 // Log the `top_n` most frequent distinct `CppCall` argument signatures seen so
 // far (plus the distinct total). Called periodically from the frame watch.

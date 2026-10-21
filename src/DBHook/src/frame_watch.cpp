@@ -15,9 +15,6 @@ namespace {
 
 HANDLE g_stop_event = nullptr;
 HANDLE g_thread = nullptr;
-std::atomic<std::uint32_t> g_last_frame{0};
-std::atomic<std::uint32_t> g_last_task{0};
-std::atomic<bool> g_have_snapshot{false};
 
 DWORD WINAPI WatchProc(LPVOID) {
   std::uint32_t prev_frame = 0;
@@ -53,10 +50,6 @@ DWORD WINAPI WatchProc(LPVOID) {
     const std::uint64_t script = HookScriptEventCount();
     const std::uint64_t cpp = HookCppCallCount();
     const std::uint64_t faults = GuardFaultCount();
-
-    g_last_frame.store(frame);
-    g_last_task.store(task);
-    g_have_snapshot.store(true);
 
     // Report the very first script event immediately: it is the signal we are
     // hunting for during live validation.
@@ -171,14 +164,6 @@ void StopFrameWatch() {
     CloseHandle(g_stop_event);
     g_stop_event = nullptr;
   }
-}
-
-FrameSnapshot LastFrameSnapshot() {
-  FrameSnapshot s{};
-  s.frame_counter = g_last_frame.load();
-  s.current_task = g_last_task.load();
-  s.valid = g_have_snapshot.load();
-  return s;
 }
 
 }  // namespace dbh

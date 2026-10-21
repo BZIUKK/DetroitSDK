@@ -12,8 +12,12 @@
 
 #include "audio_events.h"
 #include "config.h"
+#include "cppcall_diag.h"
 #include "hooks.h"
 #include "log.h"
+#include "lua_abi.h"
+#include "music_events.h"
+#include "process_util.h"
 
 namespace dbh {
 namespace {
@@ -97,7 +101,10 @@ std::vector<BlockedEntry> g_custom;  // authoritative, sorted by hash
 
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_native_filter{false};
-std::atomic<bool> g_script_filter{true};
+// Script-path music filtering is opt-in: by default DBHook leaves the engine's
+// own CppCall("PostComSoundEvent") traffic alone. A mod enables it through
+// DBH.Audio.SetScriptFilter(true), SetMusicMuted(true), or `audio_script_filter=1`.
+std::atomic<bool> g_script_filter{false};
 std::atomic<bool> g_muted{false};
 std::atomic<int> g_policy{0};  // 0 custom, 1 music-play, 2 all-music
 
@@ -336,6 +343,9 @@ bool AudioHookRequested() {
 }
 
 void AudioSetInstalled(bool installed) {
+  // Startup value for the script-path filter; mods can still change it at runtime.
+  g_script_filter.store(ConfigGetBool("audio_script_filter", "DBH_AUDIO_SCRIPT_FILTER", false),
+                        std::memory_order_relaxed);
   const bool was = g_installed.exchange(installed, std::memory_order_release);
   if (was != installed) {
     if (installed) {
@@ -346,6 +356,8 @@ void AudioSetInstalled(bool installed) {
       LogWarn("audio: native post hook not installed; DBH.Audio.IsAvailable() is false.");
     }
   }
+  LogInfo("audio: script music filter %s.",
+          AudioScriptFilterEnabled() ? "enabled" : "disabled (audio_script_filter=0)");
 }
 
 bool AudioAvailable() { return g_installed.load(std::memory_order_acquire); }
@@ -560,6 +572,91 @@ std::string AudioDrainText(unsigned cap) {
   }
   g_drain_ticket.store(end, std::memory_order_release);
   return out;
+}
+
+namespace {
+
+std::uint64_t g_music_drop_count = 0;
+std::uint32_t g_music_drop_log = 0;
+
+
+
+bool IsMusicEventId(std::uint32_t id) {
+  std::size_t lo = 0;
+  std::size_t hi = kMusicEventIdCount;
+  while (lo < hi) {
+    const std::size_t mid = lo + (hi - lo) / 2;
+    if (kMusicEventIds[mid] < id) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo < kMusicEventIdCount && kMusicEventIds[lo] == id;
+}
+
+std::uint32_t g_post_obj_log = 0;
+
+// Returns true when the call should be dropped.
+bool FilterPostComSoundEvent(void* L, int nargs) {
+  // The engine's Lua state is still initializing during the first few frames;
+  // do not re-enter it there. The menu music play event happens later.
+  if (HookFrameCount() < 120) return false;
+  if (L == nullptr || nargs < 3) return false;
+  const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t base = 0;
+  if (!SafeReadPtr(state + lua::kBaseOffset, base) || base == 0) return false;
+  char method[48];
+  if (!ReadStringValue(base + lua::kTValueSize, method, sizeof(method) - 1)) return false;
+  if (std::strcmp(method, "PostComSoundEvent") != 0) return false;
+
+  const std::uintptr_t a3_slot = base + 2 * lua::kTValueSize;
+  std::uint32_t tt3 = 0;
+  ReadTag(a3_slot, tt3);
+  if (tt3 != lua::kTUserData) return false;
+
+  // Do not call back into the game's Lua VM here: re-entering lua_load/pcall
+  // from the CppCall hook faults inside the engine. The event userdata points
+  // at a ComSoundEvent; its id is a plain u32 at +0x08, and +0x04 carries the
+  // COM_SOUND_EVENT type tag (0x3FF). Read that directly.
+  std::uintptr_t ud = 0;
+  if (!SafeReadPtr(a3_slot, ud) || ud == 0) return false;
+  std::uintptr_t ev = 0;
+  if (!SafeReadPtr(ud + 0x30, ev) || ev == 0) return false;
+  std::uint32_t type = 0, id = 0, hash = 0;
+  if (!SafeReadU32(ev + 0x04, type) || type != 0x03FFu) return false;
+  if (!SafeReadU32(ev + 0x08, id) || id == 0) return false;
+  SafeReadU32(ev + 0x00, hash);
+
+  if (!IsMusicEventId(id)) {
+    if (g_post_obj_log < 8) {
+      ++g_post_obj_log;
+      LogInfo("music filter: kept id=%u hash=%08x", id, hash);
+    }
+    return false;
+  }
+  ++g_music_drop_count;
+  if (g_music_drop_log < 64 || (g_music_drop_count % 100) == 0) {
+    ++g_music_drop_log;
+    LogInfo("music filter: dropped id=%u hash=%08x (%llu total)", id, hash,
+            static_cast<unsigned long long>(g_music_drop_count));
+  }
+  return true;
+}
+
+// Luna `CppCall(service, method, ...)`, the Lua->C++ service bridge. This runs
+// for every script-initiated engine call, so it is the primary "is script
+// traffic flowing, and where" probe. We count every invocation and sample the
+// stack arguments (1 in 16) to build a census of what the scripts ask of the
+// engine. Counted *before* the trampoline so an entry is always observed even
+// if the call-through faults.
+
+}  // namespace
+
+// Detour-facing entry point. The CppCall detour only calls this while the
+// script filter is enabled, so the string read it needs happens in one place.
+bool AudioFilterScriptCall(void* L, int nargs) {
+  return FilterPostComSoundEvent(L, nargs);
 }
 
 }  // namespace dbh

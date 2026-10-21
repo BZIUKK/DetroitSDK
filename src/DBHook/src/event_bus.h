@@ -45,6 +45,10 @@ bool EventsUnsubscribe(std::uint32_t type, EventFn fn, void* user);
 // Publish to every subscriber of ev.type. Safe from any thread.
 void EventsPublish(const Event& ev);
 
+// True when at least one subscriber is registered for `type`. Lets a hot
+// producer skip building the event and arming the guard when nobody listens.
+bool EventsHasSubscribers(std::uint32_t type);
+
 // Diagnostics.
 std::uint64_t EventsPublishCount(std::uint32_t type);
 std::uint64_t EventsTotalPublished();

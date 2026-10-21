@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
@@ -14,6 +15,9 @@ namespace {
 
 std::map<std::string, std::string> g_cfg;
 std::once_flag g_cfg_once;
+int g_cfg_count = 0;
+std::wstring g_cfg_path;
+bool g_cfg_found = false;
 
 constexpr std::size_t kMaxIniBytes = 64 * 1024;
 
@@ -58,9 +62,11 @@ bool IniPath(std::wstring& out) {
 void LoadConfig() {
   std::wstring file;
   if (!IniPath(file)) return;
+  g_cfg_path = file;
   HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) return;  // no file: environment + defaults only
+  g_cfg_found = true;
 
   std::string data;
   char buf[4096];
@@ -87,9 +93,7 @@ void LoadConfig() {
     g_cfg[key] = val;
     ++count;
   }
-  if (count > 0) {
-    LogInfo("cfg: loaded %d setting(s) from %s", count, Narrow(file).c_str());
-  }
+  g_cfg_count = count;
 }
 
 }  // namespace
@@ -116,6 +120,26 @@ bool ConfigGetBool(const char* key, const char* env_name, bool def) {
   if (!ConfigGet(key, env_name, v, sizeof(v))) return def;
   const char c = v[0];
   return !(c == '0' || c == 'f' || c == 'F' || c == 'n' || c == 'N');
+}
+
+int ConfigGetInt(const char* key, const char* env_name, int def, int min_value, int max_value) {
+  char v[32];
+  if (!ConfigGet(key, env_name, v, sizeof(v))) return def;
+  char* end = nullptr;
+  const long parsed = std::strtol(v, &end, 10);
+  if (end == v) return def;
+  if (parsed < min_value) return min_value;
+  if (parsed > max_value) return max_value;
+  return static_cast<int>(parsed);
+}
+
+void ConfigLogSummary() {
+  std::call_once(g_cfg_once, LoadConfig);
+  if (g_cfg_found) {
+    LogInfo("cfg: loaded %d setting(s) from %s", g_cfg_count, Narrow(g_cfg_path).c_str());
+  } else {
+    LogInfo("cfg: no DBHook.ini next to the game executable; defaults in effect");
+  }
 }
 
 }  // namespace dbh

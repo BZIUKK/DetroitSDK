@@ -48,9 +48,9 @@ extern "C" __declspec(dllexport) const char* DBHook_TargetLabel(void) {
   return (tv != nullptr) ? tv->label : "";
 }
 
-// Frame counter straight from the live scheduler sample (0 before the first).
+// Engine frame counter last seen by the dispatcher (0 before the first frame).
 extern "C" __declspec(dllexport) unsigned int DBHook_GetFrameCounter(void) {
-  return dbh::LastFrameSnapshot().frame_counter;
+  return dbh::HookCurrentFrame();
 }
 
 // Hooks installed and events observed (diagnostics).

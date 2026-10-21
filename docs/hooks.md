@@ -104,11 +104,12 @@ Hook bits (used by `DBHook_SetHookMask` / `--hookmask`):
 `1` dispatcher, `2` task, `4` send, `8` registrar, `16` guard, `32` cpp-call,
 `64` script-load trace, `128` native audio post. Bit `128` is installed by
 default when the anchor resolves but stays **inert** until a mod enables the
-native audio filter. Bit `64` is **on by default** and part of `kHookAll`: the
-script-load trace is the primary way a mod author discovers the name of a shipped
-script to edit, so it ships enabled and can be turned off with
-`DBH_TRACE_SCRIPTS=0` (or `--hookmask` without bit 64)
-(`src/DBHook/src/hooks.cpp` `InstallHooks` -> `TraceScriptsEnabled`).
+native audio filter. Bit `64` is **opt-in** (`trace_scripts=1`, or
+`--hookmask` with bit 64): the script-load trace is the primary way a mod author
+discovers the name of a shipped script to edit, but it detours a very hot loader
+and is not needed to play, so it is off by default
+(`src/DBHook/src/script_trace.cpp`, `TraceScriptsEnabled`). It is also installed
+automatically when `script_subst` is set.
 
 The same detour can also **substitute** a chunk (M5). Set
 `DBH_SCRIPT_SUBST=<substring>=<path>[;<substring>=<path>]` to replace the bytes
@@ -134,27 +135,49 @@ both are set, so a one-off run can override the file without editing it.
 
 | key (`DBHook.ini`) | env var | default | effect |
 |---|---|---|---|
-| `trace_scripts` | `DBH_TRACE_SCRIPTS` | `1` | script-load trace on/off |
+| `log_level` | `DBH_LOG_LEVEL` | `info` | `error`/`warn`/`info`/`debug`/`trace` (or `0`-`4`); `off` disables the log |
+| `log_flush_ms` | `DBH_LOG_FLUSH_MS` | `250` | writer idle-flush interval; warnings and errors flush immediately |
+| `log_cppcalls` | `DBH_LOG_CPPCALLS` | `0` | CppCall signature/return census and the periodic top-N report (development only); variable-owner tracking for `DBH.OwnerOf` runs regardless |
+| `frame_watch` | `DBH_FRAME_WATCH` | `0` | 1 Hz scheduler heartbeat, stall reports and the periodic census |
+| `crash_diag` | `DBH_CRASH_DIAG` | `1` | last-action breadcrumb used by crash and stall reports |
+| `trace_scripts` | `DBH_TRACE_SCRIPTS` | `0` | script-load trace on/off |
 | `trace_script_filter` | `DBH_TRACE_SCRIPT_FILTER` | *(empty)* | trace only names containing this substring |
 | `script_subst` | `DBH_SCRIPT_SUBST` | *(empty)* | substitution rules, `;`-separated `match=path` |
 | `no_mods` | `DBH_NO_MODS` | `0` | disable every mod (same as the `mods\disabled` file) |
-| `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off; the script filter is independent |
+| `mod_poll_ms` | `DBH_MOD_POLL_MS` | `1500` | mod-reload scan interval in ms (`0` disables polling) |
+| `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off |
+| `audio_script_filter` | `DBH_AUDIO_SCRIPT_FILTER` | `0` | drop script-issued music starts (mod feature) |
 
 The file is `key = value`, one per line; `;` or `#` start a **whole-line**
 comment (an inline `;` is data — the substitution rules use it as a separator),
 keys are case-insensitive, and a boolean is false when its first character is
 `0/f/F/n/N` and true otherwise. An empty value counts as unset. The file is read
-once, lazily, at startup; when it yields at least one setting the loader logs
-`cfg: loaded N setting(s) from <path>` (`src/DBHook/src/config.cpp`,
-`ConfigGet` / `ConfigGetBool`).
+once, lazily, at startup; the loader logs
+`cfg: loaded N setting(s) from <path>` (or `cfg: no DBHook.ini ...; defaults in
+effect`) (`src/DBHook/src/config.cpp`, `ConfigGet` / `ConfigGetBool` /
+`ConfigGetInt`). `docs/DBHook.ini.example` is the commented reference file to
+ship next to the game executable.
 
 ```ini
 ; DBHook.ini - startup configuration (environment variables override these).
-trace_scripts       = 1
+log_level           = info
+log_cppcalls        = 0
+frame_watch         = 0
+trace_scripts       = 0
 trace_script_filter =
 script_subst        = 996ef6cbd0b1d38d=mods\opts\GM_fGestionOptions.mod.luac
 no_mods             = 0
+mod_poll_ms         = 1500
+audio_script_filter = 0
 ```
+
+Diagnostics are opt-in by design: a default run installs the frame dispatcher,
+the task/registrar thunks, `SendEvent`, `CppCall` (counted) and the audio thunk,
+and logs only startup, mod and error lines. `trace_scripts=0` also means the
+`lua_load` detour is not installed unless `script_subst` is set. Turning a
+category switch on is enough to see its lines at the default `log_level=info`;
+`log_level=debug` only adds internals that have no switch of their own (the
+startup read-cost probe).
 
 ---
 
@@ -287,10 +310,10 @@ throttled summary, e.g. `sample: frames=600 tasks=86400 scriptEvents=12 ...`.
 ## 8. Mod loader and the `DBH` Lua surface
 
 Mods are loaded from `<game>\mods\*.lua` at bootstrap and hot-reloaded while the
-game runs (polled every 120 frames, keyed on each file's mtime+size): added ->
-load, changed -> drop + reload, removed -> drop. That is ~2 s at 60 fps, but it
-is a frame counter, so an uncapped frame rate makes the scan much more frequent
-and can cause mod-loader hitches; see `docs/audio-hooks.md` S10. This is separate
+game runs (polled every `mod_poll_ms`, default 1500 ms of wall-clock time, keyed
+on each file's mtime+size): added -> load, changed -> drop + reload, removed ->
+drop. The scan is wall-clock timed, so an uncapped frame rate no longer turns it
+into a per-frame cost, and `mod_poll_ms=0` disables polling. This is separate
 from the in-game scan-mode hitch. `DBH.OnFrame` files callbacks under the name of
 the loading mod (`DBH._mods[name]`), so a reload drops exactly one mod.
 
@@ -348,8 +371,8 @@ the `DBH_NO_MODS` env var (all mods); `mods\<name>.lua.off` (one mod);
 `DBHook_AudioNativeDropCount`, `DBHook_AudioScriptDropCount`.
 
 The shutdown log line reports `luaLoads=` (`HookLuaLoadCount()`), the number of
-chunks the script-load trace saw (see `docs/qdlua-tool.md` S11); it is `0` only
-when the trace is turned off with `DBH_TRACE_SCRIPTS=0`.
+chunks the script-load trace saw (see `docs/qdlua-tool.md` S11); it is `0` when
+the trace is off, which is the default (`trace_scripts=0`).
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -404,9 +427,9 @@ type DBHook.log                 # look for "DBHook: online." and "plugin: sample
   `SetNativeFilter(true)` (or `SetMusicMuted(true)`). It cannot stop an
   already-playing instance, and chapters 2+ still need per-chapter discovery and
   regression testing. See `docs/audio-hooks.md`.
-- **Hot reload is frame-timed, not wall-clock.** `kModPollIntervalFrames` is
-  120 frames (`src/DBHook/src/lua_bridge.cpp:754`). At high FPS the loader
-  enumerates `mods\*.lua` and runs changed mods synchronously on the game thread
-  many times per second, causing mod-loader hitches. This is not the in-game
-  scan-mode hitch. See `docs/audio-hooks.md` S10 for the measurement and
-  proposed fix.
+- **Mod reload is wall-clock timed.** `mod_poll_ms` (default `1500`, `0`
+  disables polling) is checked against `GetTickCount64` in
+  `LuaBridgeOnFrame` (`src/DBHook/src/lua_bridge.cpp`), so an uncapped frame rate
+  no longer turns the directory scan into a per-frame cost. A changed mod is
+  still run synchronously on the game thread. This is not the in-game scan-mode
+  hitch. See `docs/audio-hooks.md` S10.

@@ -35,11 +35,6 @@ LuaPCallFn g_pcall = nullptr;
 // strings (IsAvailable() is false) but the rest of the namespace still works.
 LuaPushLStringFn g_pushlstring = nullptr;
 
-// Set while the native filter resolves an event name. If the game's
-// GetEventName implementation itself issues a CppCall, the nested detour sees
-// this and simply lets the call through instead of recursing.
-bool g_resolving_event_name = false;
-
 // The engine exposes Lua 5.1's `lua_load` (RVA 0x6B4750) — the game inlines
 // `luaL_loadbuffer` at its call sites, building a `LoadS` and passing lauxlib's
 // `getS` reader. We mirror that: pull the source through our own `lua_Reader`
@@ -75,6 +70,13 @@ bool g_bootstrapped = false;
 std::atomic<bool> g_namespace_ok{false};
 std::uint64_t g_last_tick_frame = 0;
 int g_in_tick = 0;
+
+// Non-zero once any mod has registered a frame or audio callback. Tick() skips
+// the load+pcall entirely while this is zero, so a session with no mods (or
+// mods that only use CppCall) pays nothing per frame. Monotonic: callbacks are
+// dropped per mod on reload, but the counter only has to answer "has anyone
+// ever subscribed", and over-reporting just means an empty Lua loop.
+std::atomic<int> g_callback_interest{0};
 
 // Captured at bootstrap: the VM we injected into, and the thread that owns it.
 void* g_main_state = nullptr;
@@ -348,13 +350,21 @@ int LuaAudioHash(void* L) {
   return LuaPushString(L, AudioHashNameText(name)) ? 1 : 0;
 }
 
+// Called from the Lua registration helpers below (DBH.OnFrame / DBH.Audio.OnPost)
+// so the C++ tick knows a callback exists. Returns nothing useful; the Lua side
+// ignores the result.
+int LuaDbhInterest(void* /*L*/) {
+  g_callback_interest.fetch_add(1, std::memory_order_relaxed);
+  return 0;
+}
+
 // --- Bootstrap / tick -------------------------------------------------------
 
 // Defines the DBH namespace in Lua. The pushed C functions arrive as `...`
-// (Log, Handle, OwnerFor).
+// (Log, Handle, OwnerFor, ...).
 const char* const kBootSrc =
     "local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,\n"
-    "  astats, arecent, adrain, aconfig, ahash = ...\n"
+    "  astats, arecent, adrain, aconfig, ahash, interest = ...\n"
     "DBH = DBH or {}\n"
     "DBH.Log = log\n"
     "DBH.Handle = handle\n"
@@ -474,6 +484,7 @@ const char* const kBootSrc =
     "  local m = A._subs[name]\n"
     "  if not m then m = {} A._subs[name] = m end\n"
     "  m[#m + 1] = fn\n"
+    "  interest()\n"
     "  return #m\n"
     "end\n"
     // Callbacks are grouped per mod name. DBH._loading is the mod whose chunk
@@ -486,6 +497,7 @@ const char* const kBootSrc =
     "  local m = DBH._mods[name]\n"
     "  if not m then m = {} DBH._mods[name] = m end\n"
     "  m[#m + 1] = fn\n"
+    "  interest()\n"
     "  return #m\n"
     "end\n"
     // Reading. The engine records which object owns each variable when the game
@@ -646,7 +658,8 @@ bool Bootstrap(void* L) {
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioDrain), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioConfig), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioHash), 0);
-  if (g_pcall(L, 12, 0, 0) != 0) {
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhInterest), 0);
+  if (g_pcall(L, 13, 0, 0) != 0) {
     LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;
@@ -657,6 +670,8 @@ bool Bootstrap(void* L) {
 
 void Tick(void* L, std::uint64_t frame) {
   if (g_in_tick != 0) return;
+  // No mod ever registered OnFrame/OnPost: skip the chunk load and the call.
+  if (g_callback_interest.load(std::memory_order_relaxed) == 0) return;
   const int top0 = LuaGetTop(L);
   // The loop itself lives in DBH._tick (defined once in kBootSrc). Only this
   // tiny dispatch expression is compiled per frame; the alternative - a full
@@ -938,8 +953,16 @@ struct LoadedMod {
 std::vector<LoadedMod> g_loaded_mods;
 std::wstring g_mod_dir;
 bool g_mod_dir_ready = false;
-std::uint64_t g_last_mod_poll_frame = 0;
-constexpr std::uint64_t kModPollIntervalFrames = 120;  // ~2 s at 60 fps
+// Hot reload is wall-clock, not frame-based: at uncapped FPS a 120-frame poll
+// enumerated the mods directory several times per second and hitched the game
+// thread. `mod_poll_ms=0` disables polling entirely.
+std::uint64_t g_last_mod_poll_ms = 0;
+
+std::uint32_t ModPollMs() {
+  static const std::uint32_t ms =
+      static_cast<std::uint32_t>(ConfigGetInt("mod_poll_ms", "DBH_MOD_POLL_MS", 1500, 0, 60000));
+  return ms;
+}
 
 // A mod named in .dbh_state stays skipped on every scan, not only the bootstrap
 // one. Without this the first hot-reload poll would find no entry in
@@ -1149,7 +1172,10 @@ void ScanMods(void* L, bool initial) {
   }
 }
 
-void LoadMods(void* L) { ScanMods(L, true); }
+void LoadMods(void* L) {
+  ScanMods(L, true);
+  g_last_mod_poll_ms = GetTickCount64();
+}
 
 void PollMods(void* L) { ScanMods(L, false); }
 
@@ -1188,6 +1214,9 @@ void LuaBridgeInit(const Runtime& rt, HMODULE self) {
 
 void LuaBridgeOnCppCall(void* L) {
   if (L == nullptr || !g_bound) return;
+  // Steady state: the frame dispatcher drives the tick, so there is nothing to
+  // do here. This is the common case (thousands of CppCalls per second).
+  if (g_bootstrapped && g_frame_tick_active != 0) return;
 
   // Tripwire: see g_cpp_thread. Store the first thread; warn once on a second.
   // No behaviour change - if this never fires the invariant holds; if it does,
@@ -1269,75 +1298,18 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
     }
   }
 
-  // Hot reload: every ~2 s, pick up mods added, changed, or removed on disk.
-  if (frame >= g_last_mod_poll_frame + kModPollIntervalFrames) {
-    g_last_mod_poll_frame = frame;
-    PollMods(g_main_state);
+  // Hot reload: wall-clock poll (default 1.5 s), independent of frame rate.
+  const std::uint32_t poll_ms = ModPollMs();
+  if (poll_ms != 0) {
+    const std::uint64_t now = GetTickCount64();
+    if (now >= g_last_mod_poll_ms + poll_ms) {
+      g_last_mod_poll_ms = now;
+      PollMods(g_main_state);
+    }
   }
 }
 
 bool LuaBridgeInModCode() { return g_mod_depth > 0; }
-
-bool LuaBridgeResolveEventName(void* L, const void* tvalue, char* out, std::size_t cap) {
-  if (L == nullptr || tvalue == nullptr || out == nullptr || cap == 0) return false;
-  out[0] = '\0';
-  if (!g_bound || g_pcall == nullptr || g_tolstring == nullptr) return false;
-
-  const int top0 = LuaGetTop(L);
-  if (top0 < 0) return false;
-  if (g_resolving_event_name) return false;
-  g_resolving_event_name = true;
-  struct ResetResolving {
-    bool& flag;
-    ~ResetResolving() { flag = false; }
-  } reset_resolving{g_resolving_event_name};
-
-  // Copy the TValue before loading the chunk: lua_load/lua_pcall may grow the
-  // Lua stack, which reallocates it and invalidates pointers into the old one.
-  unsigned char tvalue_copy[lua::kTValueSize];
-  std::memcpy(tvalue_copy, tvalue, lua::kTValueSize);
-
-  // The chunk receives the userdata as its single argument. Calling the method
-  // through pcall keeps a broken/missing method from turning into a crash.
-  // GetID is used for the first test: it returns a plain number and does not
-  // allocate a name string inside the engine.
-  static const char kSrc[] =
-      "local obj = ...\n"
-      "if obj == nil then return nil end\n"
-      "local f = obj.GetID\n"
-      "if f == nil then return nil end\n"
-      "local ok, id = pcall(f, obj)\n"
-      "if not ok or id == nil then return nil end\n"
-      "return tostring(id)\n";
-  if (LoadChunk(L, kSrc, sizeof(kSrc) - 1, "=dbh_event_name") != 0) {
-    LuaSetTop(L, top0);
-    return false;
-  }
-
-  // LoadChunk pushed the chunk function. Copy the caller's TValue directly
-  // above it; the value is already reachable from the game's stack, and we
-  // remove our copy again below.
-  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
-  std::uintptr_t top = 0;
-  if (!SafeReadPtr(s + lua::kTopOffset, top) || top == 0) {
-    LuaSetTop(L, top0);
-    return false;
-  }
-  const std::uintptr_t arg = top + lua::kTValueSize;
-  std::memcpy(reinterpret_cast<void*>(arg), tvalue_copy, lua::kTValueSize);
-  *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = arg + lua::kTValueSize;
-
-  bool ok = false;
-  if (g_pcall(L, 1, 1, 0) == 0) {
-    const char* name = g_tolstring(L, -1, nullptr);
-    if (name != nullptr) {
-      std::snprintf(out, cap, "%s", name);
-      ok = true;
-    }
-  }
-  LuaSetTop(L, top0);
-  return ok;
-}
 
 int LuaBridgeRecoveredCppCall(void* L) {
   LuaBridgeNoteCppFault();

@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.8.0`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.9.0`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -81,6 +81,18 @@ the code wins — and `tools/check_docs.py` will flag it.
   `DBHook_Audio*` exports, and a live chapter-1 test that blocked 25 native
   posts. The MSVC path still lacks the GNU-assembler thunks, so native audio is
   unavailable there. See `docs/audio-hooks.md` and `docs/dbh-namespace.md`.
+- **0.9.0** — **quiet by default.** `log.cpp` is now an async ring logger
+  (`log_level`/`log_flush_ms`, one writer thread, warn/error flush immediately),
+  so hooked calls never wait on a `fflush`. The CppCall census, variable-owner
+  and return probes are gated behind `log_cppcalls=1`; the frame watcher is
+  `frame_watch=0`; the script-load trace is `trace_scripts=0`; script-path music
+  filtering is `audio_script_filter=0`. All keys ship documented in
+  `docs/DBHook.ini.example`. Mod reload is wall-clock (`mod_poll_ms=1500`), the
+  event bus skips guard/subscriber work when a type has no subscriber, and mods
+  with no `OnFrame`/`OnPost` callbacks skip the per-frame Lua tick. `hooks.cpp`
+  was split into `cppcall_diag.cpp` and `script_trace.cpp`, the audio filter
+  moved into `audio.cpp`, and the ~1 MB of diagnostic tables are only touched
+  when `log_cppcalls=1`.
 
 ## Open work
 
@@ -151,11 +163,10 @@ the code wins — and `tools/check_docs.py` will flag it.
    regression pass for SFX/dialogue/UI/pause/scan mode with a list enabled.
    `docs/audio-hooks.md` records the original Frida proof and the discovery
    recipe.
-10. **Mod hot-reload timing** — replace the fixed 120-frame poll in
-    `src/DBHook/src/lua_bridge.cpp:754` with a wall-clock interval, and consider
-    moving directory enumeration off the game thread. At uncapped FPS the
-    current scan runs many times per second and causes mod-loader hitches
-    (`docs/audio-hooks.md` S10).
+10. **Mod hot-reload timing** — **done in 0.9.0**: the fixed 120-frame poll is
+    now the wall-clock `mod_poll_ms` (default 1500 ms, `0` disables) checked with
+    `GetTickCount64` in `LuaBridgeOnFrame`. Directory enumeration still runs on
+    the game thread; moving it to a worker remains open.
 11. **In-game scan-mode hitch** — unisolated and separate from the mod-loader
     timing issue. Test with `DBH_NO_MODS=1` and a 60 fps cap, then compare
     DBHook with no mods, enable mods one at a time, test uncapped vs capped FPS,

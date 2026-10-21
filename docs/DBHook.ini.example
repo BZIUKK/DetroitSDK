@@ -1,0 +1,67 @@
+# DBHook.ini - DBHook startup settings
+#
+# Place this file next to the game executable
+# (game\DetroitBecomeHuman.exe). Every key is optional: an unset key uses the
+# default shown here.
+#
+# Environment variables with the same DBH_* name override this file for one
+# launch, e.g. `set DBH_LOG_LEVEL=debug`.
+#
+# Format: `key=value`, one per line. Lines starting with `;` or `#` are
+# comments. Keys are case-insensitive. Anything after the first `=` is the
+# value; an inline `;` is data, not a comment.
+
+# --- Logging ----------------------------------------------------------------
+# error | warn | info | debug | trace  (or 0-4). `info` keeps startup, mod
+# loading, errors and shutdown. The category switches below are enough to see
+# their own output; `debug` adds internals that have no switch.
+log_level=info
+
+# How long the log writer waits before flushing an idle buffer, in ms.
+# Warnings and errors are always flushed immediately.
+log_flush_ms=250
+
+# CppCall API census: sampled signatures, return values and the periodic
+# top-N report. This is a development tool. Leave it off for play. (Variable
+# owners used by DBH.OwnerOf are tracked either way.)
+log_cppcalls=0
+
+# --- Diagnostics ------------------------------------------------------------
+# The background frame watcher: a 1 Hz heartbeat that logs scheduler progress,
+# frame-rate deltas, main-thread stalls and (with log_cppcalls=1) the census.
+# Not needed for play.
+frame_watch=0
+
+# Crash/hang breadcrumbs: remembers the last hooked action so a crash report or
+# a stall can name what the main thread was doing. A few plain stores per call,
+# no I/O. Leave on unless you are chasing overhead.
+crash_diag=1
+
+# --- Scripts ----------------------------------------------------------------
+# Log every named script the engine loads through lua_load. Off by default;
+# set to 1 to discover script names, optionally narrowed by the filter below.
+trace_scripts=0
+
+# Only trace script names containing this substring (case-insensitive).
+# Empty means every script.
+trace_script_filter=
+
+# Replace a chunk at load time with a .luac built by tools/build_luac_float.ps1.
+# Semicolon-separated `match=path` rules, e.g.
+#   script_subst={75dc9c228091bed9}Fake Progress Bar=mods\fake_bar.luac
+script_subst=
+
+# --- Mods -------------------------------------------------------------------
+# Load mods\*.lua. 1 disables the mod loader entirely.
+no_mods=0
+
+# How often to check mods\ for changes, in ms (0 disables polling).
+mod_poll_ms=1500
+
+# --- Audio ------------------------------------------------------------------
+# Install the native audio-post hook (inert until a mod blocks an event).
+audio_hook=1
+
+# Mute script-path music forever. This is a mod feature, not a default: it drops
+# every script-issued music start (see docs/audio-hooks.md).
+audio_script_filter=0
