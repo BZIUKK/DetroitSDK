@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.9.0`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.9.1`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -92,13 +92,14 @@ the code wins — and `tools/check_docs.py` will flag it.
   with no `OnFrame`/`OnPost` callbacks skip the per-frame Lua tick. `hooks.cpp`
   was split into `cppcall_diag.cpp` and `script_trace.cpp`, the audio filter
   moved into `audio.cpp`, and the ~1 MB of diagnostic tables are only touched
-  when `log_cppcalls=1`. Base-path follow-up: engine CppCalls bypass the guard
-  frame, the 1-in-8 owner probe starts only after a mod requests an owner, the
-  periodic owner publish no longer runs liveness `VirtualQuery` on the game
-  thread, `SetMusicMuted` prefers the native hook instead of forcing the
-  per-CppCall script filter, the sample plugin no longer subscribes to the
-  144/frame task stream, and `perf_log=0` plus optional `hook_mask` provide
-  opt-in measurements/bisection.
+  when `log_cppcalls=1`.
+- **0.9.1** — **lower base-path overhead.** Engine CppCalls bypass the guard
+  frame when nothing needs it, the 1-in-8 owner probe starts only after a mod
+  requests an owner, and the periodic owner publish no longer runs liveness
+  `VirtualQuery` on the game thread. `SetMusicMuted` prefers the native hook
+  instead of forcing the per-CppCall script filter, the sample plugin no longer
+  subscribes to the 144/frame task stream, and `perf_log=0` plus optional
+  `hook_mask` provide opt-in measurements/bisection.
 
 ## Open work
 
