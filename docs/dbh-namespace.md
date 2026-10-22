@@ -1,10 +1,10 @@
 # DBH namespace: Audio, Perf, Game
 
-**Status: `DBH.Audio` is implemented in DBH 0.8.0; `DBH.Perf` and `DBH.Game`
-remain design notes.** The native audio proof and the shipped filter are in
-`docs/audio-hooks.md`. This note records what was built and the API shape agreed
-for the remaining namespaces. The current shipped surface is tracked in
-`docs/status.md`.
+**Status: `DBH.Audio` is implemented in DBH 0.8.0; `DBH.SetGlobalVariable` was
+added in 0.10.0; `DBH.Perf` and `DBH.Game` remain design notes.** The native
+audio proof and the shipped filter are in `docs/audio-hooks.md`. This note
+records what was built and the API shape agreed for the remaining namespaces.
+The current shipped surface is tracked in `docs/status.md`.
 
 ---
 
@@ -161,6 +161,14 @@ here.
 ---
 
 ## 4. `DBH.Game` (later)
+
+**Shipped primitive (0.10.0).** The owner-less global store now has a writer:
+`DBH.SetGlobalVariable(name, value)` writes through `GS_GLOBAL_VARIABLES` with
+`SetVariableInt` or `SetVariableBool`, and `DBH.GlobalVariable(name)` remains its
+int reader. Float and string values are rejected because the service has no
+setter for them. This is the first building block for `DBH.Game.Vars`, kept at
+the top level while the typed namespace is still being designed; it is not a
+generic native-call escape hatch.
 
 `DBH.Game` should be a thin, typed facade over `DBHSDK`, not a second engine API
 and not one god object. It should expose capability modules, each with a narrow

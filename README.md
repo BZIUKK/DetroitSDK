@@ -9,12 +9,13 @@ Three eventual products, built **hook-first**:
 |---|---|
 | `DBHook.dll` | Injection + signature scanner + hook engine + event bus + Lua bridge. The spine. |
 | `DBHSDK` | Native C++ interface layer to recovered engine classes. Grows underneath DBHook. |
-| `QDLuaTool` | Author-side script toolchain: extract the game's Luna scripts from `BigFile`, decompile to named `.lua`, recompile, inject. **Scripts only** — a full asset pipeline is out of scope (prior art covers it). **Extraction + name index done** (see `docs/bigfile-scripts.md`); the tool itself is planned (see `docs/qdlua-tool.md`). |
+| `QDLuaTool` | Author-side script toolchain: extract the game's Luna scripts from `BigFile`, decompile to named `.lua`, recompile, inject. **Scripts only** — a full asset pipeline is out of scope (prior art covers it). **M1-M6 done**: extraction, decompilation, recompilation, load-path injection, and the first real mod (`unlock_fps.lua`); see `docs/qdlua-tool.md`. |
 
 See `docs/status.md` for the current build and phase state, `docs/hooks.md` for
 the hook framework, `docs/audio-hooks.md` for the script and native audio paths
 (including the chapter-score proof), `docs/dbh-namespace.md` for the planned
-`DBH.Audio` / `DBH.Perf` / `DBH.Game` surfaces, `docs/DetroitSDK-Plan.md` for the plan
+`DBH.Audio` / `DBH.Perf` / `DBH.Game` surfaces, `docs/controller-glyphs.md` for
+the `iControllerType` controller-glyph switch, `docs/DetroitSDK-Plan.md` for the plan
 (decisions, target fingerprint, risks), `docs/phase0-baseline.md` for the tooling
 baseline, `docs/script-model.md` for the scripting/frame model,
 `docs/phase2-injection.md` for injection + bootstrap,
@@ -23,14 +24,17 @@ surface, `docs/bigfile-scripts.md` for the shipped-script extraction,
 `docs/qdlua-tool.md` for the script toolchain plan, and `docs/code-audit.md` for
 the full-repository cleanup/dead-code audit.
 
-**Status (2026-10-20):** build **DBH 0.7.8**. Phases 0-3 are complete and verified
+**Status (2026-10-22):** build **DBH 0.10.0**. Phases 0-3 are complete and verified
 live; the Lua bridge *infrastructure* (injection, the `DBH` namespace, the
 per-frame callback, the `mods/*.lua` loader and the boot-crash quarantine) runs in
 the shipped Steam build, and the `lua_load` script-load trace logs the name of
 every shipped script the engine loads (the mod-author discovery surface; see
 `docs/qdlua-tool.md` S11). Phase 4's goal — a mapped, validated call/API surface — is
 **in progress**: the `CppCall` census is not yet saturated and DBH's own read layer
-is thin, though the engine-return harvest was verified live in 0.6.3. The game's own
+is thin, though the engine-return harvest was verified live in 0.6.3. 0.10.0 adds
+`DBH.SetGlobalVariable` for owner-less `GS_GLOBAL_VARIABLES` writes and the
+PlayStation Buttons mod built on it, live-verified with an Xbox pad
+(`docs/controller-glyphs.md`). The game's own
 Luna scripts are now extractable from `BigFile` via `tools/bigfile/` (18,258 Lua
 chunks). Current state, open work, and limitations are tracked in `docs/status.md`.
 

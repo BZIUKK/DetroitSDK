@@ -629,6 +629,29 @@ const char* const kBootSrc =
     "  if ok and v ~= nil then return v end\n"
     "  return nil\n"
     "end\n"
+    // Writing the owner-less global store. The static census confirms only
+    // SetVariableInt and SetVariableBool on this service: there is no float or
+    // string setter, so reject those instead of silently coercing. The readback
+    // is the caller's job because the store has no typed getter, and some
+    // globals may be write-only.
+    "function DBH.SetGlobalVariable(name, value)\n"
+    "  if type(name) ~= 'string' then return false, 'name must be a string' end\n"
+    "  local cls = QDScript and QDScript.GS_GLOBAL_VARIABLES\n"
+    "  local svc = cls and cls['']\n"
+    "  if not svc then return false, 'global store unavailable' end\n"
+    "  local t, m = type(value), nil\n"
+    "  if t == 'boolean' then m = 'SetVariableBool'\n"
+    "  elseif t == 'number' then\n"
+    "    if value ~= value or value == math.huge or value == -math.huge then\n"
+    "      return false, 'unsupported value: ' .. tostring(value)\n"
+    "    end\n"
+    "    if value == math.floor(value) then m = 'SetVariableInt'\n"
+    "    else return false, 'global store has no float setter' end\n"
+    "  else return false, 'unsupported value type: ' .. t end\n"
+    "  local ok, e = pcall(CppCall, svc, m, name, value)\n"
+    "  if ok then return true, m end\n"
+    "  return false, tostring(e)\n"
+    "end\n"
     // Frame dispatch. Defined once here rather than rebuilt per frame: the tick
     // chunk then only has to say `DBH._tick(<frame>)`, so the loop is parsed
     // once at bootstrap instead of ~60 times a second. Every callback stays

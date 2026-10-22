@@ -28,6 +28,16 @@ Active mods:
   (133-1286 fps measured, VSync off), and `GraphicOptions.JSON` stays the game's
   own file (it kept `0`), so the mod re-applies each launch. Needs VSync off / a
   >60 Hz panel for the increase to be visible.
+- `ps_buttons.lua` — shows PlayStation button glyphs on a PC gamepad. The UI
+  already ships both sets and selects one from the owner-less global
+  `iControllerType` (`PS4=0`, `XBOX=1`, `KEYBOARD=2`, `MOUSE=3`); the mod
+  rewrites only `XBOX` to `PS4` by default, so keyboard/mouse prompts keep their
+  key hints. Set `OVERRIDE_KEYBOARD = true` to force PS4 glyphs for every device.
+  No UI asset patch or hook is involved. The engine can rewrite the value back
+  to `XBOX` while a pad is active, so the mod re-checks every 15 frames and
+  re-applies. Live-verified on 2026-10-22 with an Xbox pad on both the 0.9.x
+  `CppCall` fallback and DBHook 0.10.0 (`DBH.SetGlobalVariable`). See
+  `docs/controller-glyphs.md`.
 - `hello.lua` — bridge smoke test (`DBH.Log` + a `DBH.OnFrame` heartbeat).
 - `gamestate.lua` — reads live game state through the engine's own
   `QDR.GameManager` / `QDScript` API; this is the read path that currently works.
@@ -46,7 +56,11 @@ Active mods:
 
 `archive/` holds superseded one-shot probes kept for reference
 (`introspect.lua`, `introspect2.lua`, `classmap.lua`, `deepapi-owner-matrix.lua`,
-`probe_options*.lua`).
+`probe_options*.lua`). `archive/ps_buttons_probe.lua` is the one-shot diagnostic
+for the controller-glyph switch: it writes `iControllerType` once, then logs
+every later change plus `GameManager:GetMainPad()` and
+`bIsCircleAndCrossInverted`. It is not loaded from `archive/`; copy it into
+`mods/` and disable `ps_buttons.lua` for a clean run.
 
 Note: `DBHook.log` is **truncated at startup** — one file per run — so it only
 ever holds the current session's lines.

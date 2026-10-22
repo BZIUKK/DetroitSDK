@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.9.1`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.10.0`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -100,6 +100,18 @@ the code wins — and `tools/check_docs.py` will flag it.
   instead of forcing the per-CppCall script filter, the sample plugin no longer
   subscribes to the 144/frame task stream, and `perf_log=0` plus optional
   `hook_mask` provide opt-in measurements/bisection.
+- **0.10.0** — **owner-less global writes + PlayStation Buttons.**
+  `DBH.SetGlobalVariable(name, value)` writes the `GS_GLOBAL_VARIABLES` store
+  with `SetVariableInt`/`SetVariableBool`; the service has no float or string
+  setter, so those types are rejected instead of silently coerced.
+  `mods/ps_buttons.lua` uses it to rewrite `iControllerType` from XBOX (1) to
+  PS4 (0). The shipped UI already selects its PlayStation glyph set from that
+  one value, so the mod needs no UI hook and no `UI_MENU_RESOURCE` substitution
+  (`docs/controller-glyphs.md`). Live-verified on 2026-10-22 with an Xbox pad in
+  two runs: the 0.9.1 DLL exercised the raw `CppCall` fallback, and 0.10.0
+  logged `PSB: using DBH.SetGlobalVariable (DBH 0.10.0)` followed by
+  `XBOX -> PS4` with `readback=PS4`. In the first run the engine periodically
+  wrote `XBOX` again and the mod re-applied; the mod now checks every 15 frames.
 
 ## Open work
 
@@ -152,12 +164,19 @@ the code wins — and `tools/check_docs.py` will flag it.
    `$GUI_MENU_OPTIONS_VIDEO_FPSLIMIT` + `30` + `60` + key `iFPS` (an int index);
    the script can only read/write existing keys, and the sole script-settable
    choice list anywhere is `strAllResolutions`. Adding an FPS choice or a new
-   volume row therefore needs a `COM_CONT` parser/writer plus a `UI_MENU_RESOURCE`
-   substitution hook (the analogue of `DBH_SCRIPT_SUBST`; no BigFile writer exists).
+   volume row therefore needs a `UI_MENU_RESOURCE` substitution hook (the
+   analogue of `DBH_SCRIPT_SUBST`; no BigFile writer exists). The offline side is
+   partly built: `tools/comui` has a read-only `COM_CONT` parser, a full ABC
+   reader/writer, and `modui.py`, which patches fileID 217's
+   `MENU_OPTIONS_PC.gfx`. `modui.py` expects a future `DBH_UI_SUBST` hook; that
+   hook does not exist in `src/` yet.
    Target mod: **"New Options"** - separate from Unlock Frame Rate - showing an FPS
    "OFF"/Unlimited row, additional volume sliders, and (open question) menu
    theming / dark mode **if the menu colours are data values rather than textures**;
    that must be settled once the `COM_CONT` parser exposes the style data.
+   Controller **glyphs** are a separate, simpler path and do **not** need this
+   tooling: the UI already ships and selects the PS4 set from the
+   `iControllerType` global (`docs/controller-glyphs.md`).
 8. **MIT release tasks** — add the root `LICENSE`, keep third-party notices
    (MinHook is BSD-2), and confirm no game-derived data is tracked. The **first
    public artifact** is the standalone Unlock Frame Rate mod (DBHook bundled),
@@ -179,7 +198,6 @@ the code wins — and `tools/check_docs.py` will flag it.
     DBHook with no mods, enable mods one at a time, test uncapped vs capped FPS,
     and test with the `CppCall` hook disabled. The planned read-only `DBH.Perf`
     helpers are described in `docs/dbh-namespace.md`.
-
 See `docs/DetroitSDK-Plan.md` for decisions, the target fingerprint, risks, and
 the legal/ethical scope; `docs/archive/phase3-journal.md` for the full history.
 
@@ -203,6 +221,7 @@ filter is inert until a mod enables it.
 | `docs/hooks.md` | the hook framework: hook set, detours, guard, plugin ABI, mod loader, `DBH` surface |
 | `docs/audio-hooks.md` | audio paths: script filter, native post hook, event hashing, chapter-1 proof, mod-loader timing |
 | `docs/dbh-namespace.md` | `DBH.Audio` (implemented in 0.8.0); planned `DBH.Perf` / `DBH.Game` surfaces |
+| `docs/controller-glyphs.md` | `iControllerType` glyph switch; the PlayStation Buttons mod path |
 | `docs/DetroitSDK-Plan.md` | decisions, target fingerprint, architecture, risks, legal scope |
 | `docs/script-model.md` | recovered scripting/frame model + name->RVA signature tables |
 | `docs/lua-api-surface.md` | observed Lua-visible `CppCall`/engine API surface |

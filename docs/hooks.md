@@ -328,7 +328,8 @@ section 6.
 
 Public surface (implemented): `DBH.Log`, `DBH.OnFrame`, `DBH.version`,
 `DBH.GetVariable`, `DBH.SetVariable`, `DBH.HasVariable`, `DBH.GlobalVariable`,
-`DBH.Handle`, `DBH.OwnerFor`, `DBH.OwnerOf`. Internal plumbing:
+`DBH.SetGlobalVariable`, `DBH.Handle`, `DBH.OwnerFor`, `DBH.OwnerOf`. Internal
+plumbing:
 `DBH._cpp_clear`, `DBH._cpp_faulted`, `DBH._enter_mod`, `DBH._leave_mod`.
 
 `DBH.Audio` (implemented in 0.8.0) exposes the native post filter and a
