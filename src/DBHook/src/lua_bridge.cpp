@@ -372,7 +372,10 @@ int LuaAudioConfig(void* L) {
   const char* arg = (g_tolstring != nullptr && LuaGetTop(L) >= 2)
                         ? g_tolstring(L, 2, nullptr)
                         : nullptr;
-  return LuaPushString(L, AudioConfigure(cmd, arg)) ? 1 : 0;
+  const char* owner = (g_tolstring != nullptr && LuaGetTop(L) >= 3)
+                          ? g_tolstring(L, 3, nullptr)
+                          : nullptr;
+  return LuaPushString(L, AudioConfigure(cmd, arg, owner)) ? 1 : 0;
 }
 
 int LuaAudioHash(void* L) {
@@ -467,7 +470,7 @@ const char* const kBootSrc =
     "  return h\n"
     "end\n"
     "local function cfg(cmd, value)\n"
-    "  local r = text(aconfig, cmd, value)\n"
+    "  local r = text(aconfig, cmd, value, DBH._loading or '')\n"
     "  if r == 'ok' then return true end\n"
     "  if r:sub(1, 3) == 'ok ' then return r:sub(4) end\n"
     "  if r:sub(1, 6) == 'error ' then return false, r:sub(7) end\n"
@@ -492,20 +495,20 @@ const char* const kBootSrc =
     "end\n"
     "function A.AddBlockedEvent(v)\n"
     "  if type(v) ~= 'string' or v == '' then return nil, 'event name or hash string required' end\n"
-    "  local r = text(aconfig, 'add', v)\n"
+    "  local r = text(aconfig, 'add', v, DBH._loading or '')\n"
     "  if r:sub(1, 3) == 'ok ' then return r:sub(4) end\n"
     "  if r:sub(1, 6) == 'error ' then return nil, r:sub(7) end\n"
     "  return nil, r\n"
     "end\n"
     "function A.RemoveBlockedEvent(v)\n"
     "  if type(v) ~= 'string' or v == '' then return false, 'event name or hash string required' end\n"
-    "  local r = text(aconfig, 'remove', v)\n"
+    "  local r = text(aconfig, 'remove', v, DBH._loading or '')\n"
     "  if r:sub(1, 3) == 'ok ' then return true end\n"
     "  if r:sub(1, 6) == 'error ' then return false, r:sub(7) end\n"
     "  return false, r\n"
     "end\n"
     "function A.ClearBlockedEvents()\n"
-    "  local r = text(aconfig, 'clear', '')\n"
+    "  local r = text(aconfig, 'clear', '', DBH._loading or '')\n"
     "  if r == 'ok' then return true end\n"
     "  if r:sub(1, 6) == 'error ' then return false, r:sub(7) end\n"
     "  return false, r\n"
@@ -670,6 +673,8 @@ const char* const kBootSrc =
     "      for name, list in pairs(DBH.Audio._subs) do\n"
     "        for i = 1, #list do\n"
     "          DBH._enter_mod()\n"
+    "          local prev = DBH._loading\n"
+    "          DBH._loading = name\n"
     "          for j = 1, #posts do\n"
     "            local ok, e = pcall(list[i], posts[j])\n"
     "            if not ok then\n"
@@ -681,6 +686,7 @@ const char* const kBootSrc =
     "              end\n"
     "            end\n"
     "          end\n"
+    "          DBH._loading = prev\n"
     "          DBH._leave_mod()\n"
     "        end\n"
     "      end\n"
@@ -689,7 +695,10 @@ const char* const kBootSrc =
     "  for name, list in pairs(DBH._mods) do\n"
     "    for i = 1, #list do\n"
     "      DBH._enter_mod()\n"
+    "      local prev = DBH._loading\n"
+    "      DBH._loading = name\n"
     "      local ok, e = pcall(list[i], f)\n"
+    "      DBH._loading = prev\n"
     "      DBH._leave_mod()\n"
     "      if not ok then\n"
     "        local k = name .. '#' .. i\n"
@@ -932,6 +941,9 @@ bool ClearLoadingMod(void* L) {
 // its report-once error flags with them - otherwise a callback that failed
 // before a reload would stay silently suppressed for the rest of the session.
 bool ClearModCallbacks(void* L, const std::string& name) {
+  // Side effects a mod applied are not callbacks: release any audio
+  // configuration it owned so unloading cannot leave the session muted.
+  AudioReleaseOwner(name.c_str());
   const std::string key = name + "#";
   std::string src = "if DBH then\n";
   src += "if DBH._mods then DBH._mods['";

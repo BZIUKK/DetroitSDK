@@ -38,7 +38,8 @@ Address convention: image base `0x140000000`; runtime address is
   through the trampoline with every original argument and the stack unchanged.
 - This catches native score posts and script posts that reach the engine.
 - If the anchor does not resolve on an unknown build, do not install the hook;
-  `DBH.Audio.IsAvailable()` returns false. The script filter still works.
+  `DBH.Audio.IsAvailable()` returns false. Mods can still enable the script
+  filter explicitly with `DBH.Audio.SetScriptFilter(true)`.
 - Implementation: `dbh_audio_thunk` in `src/DBHook/src/thunks.S`,
   `dbh_audio_on_post` and the policy in `src/DBHook/src/audio.cpp`, anchor
   `audio_post` RVA `0x6AECA0`.
@@ -60,7 +61,7 @@ DBH.Audio.SetScriptFilter(true)
 DBH.Audio.SetNativeFilter(true)
 DBH.Audio.SetNativePolicy("music-play") -- "music-play" | "custom" | "all-music"
 
--- convenience: both filters on, generated music-play policy
+-- convenience: native filter (script fallback) + generated music-play policy
 DBH.Audio.SetMusicMuted(true)
 DBH.Audio.IsMusicMuted()
 
@@ -72,7 +73,7 @@ DBH.Audio.ClearBlockedEvents()
 -- discovery
 DBH.Audio.HashName("Music_Play_Hostage") --> "0x7F759221"
 DBH.Audio.GetStats() --> { available, enabled, native_filter, script_filter,
-                       --   muted, policy, custom_count, posts, native_drops,
+                       --   muted, policy, owner, custom_count, posts, native_drops,
                        --   script_drops, lookup_misses, drain_lost,
                        --   last_hash, last_name }
 DBH.Audio.GetRecentPosts(32) --> { {hash="0x...", id=..., frame=..., blocked=..., name=...}, ... }
@@ -83,12 +84,22 @@ The **default policy is `"custom"` with an empty list**: installing the hook is
 inert until a mod adds a hash and calls `SetNativeFilter(true)`. No chapter-1
 hash ships as a global mute.
 
-`SetMusicMuted(true)` is the broad opt-in: it enables both filters and the
-generated `music-play` policy. That policy includes the menu loop
+`SetMusicMuted(true)` is the broad opt-in: it enables the native filter and the
+generated `music-play` policy, falling back to the script filter only when the
+native hook is unavailable. That policy includes the menu loop
 (`Play_DT_MENU_PGW_BACKGROUND_LP`, `0x9AB9D121`), the credits song and diegetic
 cues, so it is not chapter-scoped and cannot stop an already-playing instance.
-False restores native off, policy custom, script on. `"all-music"` is broader
+False restores native off, policy custom, script off. `"all-music"` is broader
 still and should stay opt-in.
+
+Audio configuration is owned by the mod that made the call. When the last
+audio-owning mod is unloaded or reloaded by the hot-reload poll, DBHook resets
+`native_filter`, `script_filter`, `muted` and `policy` and clears the custom
+list, so a deleted mod cannot leave the session muted. The mute is still not
+retroactive: it only drops new posts. If the game saved a checkpoint while music
+was suppressed, loading it can stay silent because the saved music state and the
+audio engine disagree; recover by loading an earlier checkpoint, restarting the
+chapter, or starting a new game.
 
 The generated `music-play` policy drops names containing music/song/soundtrack/
 `menu_pgw_background` and play/start/trigger, excluding `stop`, `mute`,

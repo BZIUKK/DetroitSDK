@@ -52,8 +52,17 @@ std::string AudioHashNameText(const char* name);
 //   add         name | 0xHASH
 //   remove      name | 0xHASH
 //   clear       ignored
+// `owner` is the mod whose chunk or callback issued the call (empty when
+// non-mod code calls it). Named owners are remembered; releasing the last one
+// resets the whole configuration.
 // Returns "ok ..." or "error ...".
-std::string AudioConfigure(const char* cmd, const char* arg);
+std::string AudioConfigure(const char* cmd, const char* arg, const char* owner);
+
+// Drop `name` from the audio owner set. When the last owner is released the
+// filters, policy, mute flag and custom blocklist are reset to their startup
+// baseline (all off). Called when a mod is unloaded or reloaded, so a mod can
+// never leave the session muted after it is gone.
+void AudioReleaseOwner(const char* name);
 
 // Lines of `key=value` for DBH.Audio.GetStats().
 std::string AudioStatsText();

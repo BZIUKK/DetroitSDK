@@ -1,0 +1,29 @@
+-- no_music.lua.off - mute game music through the native audio-post filter.
+-- Shipped disabled: rename to no_music.lua to enable it.
+--
+-- This drops native music-start events (DBH.Audio.SetMusicMuted(true)). It is
+-- not retroactive: it does not silence a track that is already playing, and
+-- turning it off lets the *next* music cue through - a cue already suppressed
+-- stays silent until the game posts a new one (move to the next scene/chapter or
+-- reload a checkpoint).
+--
+-- WARNING: if the game writes a checkpoint while the mute is active, that
+-- checkpoint can load silent later, because the saved music state no longer
+-- matches what the audio engine played. If a checkpoint loads without music,
+-- recover by loading an earlier checkpoint, restarting the chapter, or starting
+-- a new game. Test on a throwaway save first.
+--
+-- DBHook 0.10.1 releases this mod's audio configuration automatically when the
+-- file is removed or renamed while the game runs: the filters, policy and custom
+-- blocklist reset, so a deleted mod cannot leave the session muted.
+
+local say = DBH.Log
+
+if not DBH.Audio or not DBH.Audio.IsAvailable() then
+  say("no_music: native audio hook unavailable (see DBHook.log)")
+  return
+end
+
+DBH.Audio.SetMusicMuted(true)
+say("no_music: SetMusicMuted(true); IsMusicMuted=" ..
+    tostring(DBH.Audio.IsMusicMuted()))

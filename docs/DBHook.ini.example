@@ -71,7 +71,3 @@ mod_poll_ms=1500
 # --- Audio ------------------------------------------------------------------
 # Install the native audio-post hook (inert until a mod blocks an event).
 audio_hook=1
-
-# Mute script-path music forever. This is a mod feature, not a default: it drops
-# every script-issued music start (see docs/audio-hooks.md).
-audio_script_filter=0

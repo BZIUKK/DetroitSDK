@@ -98,14 +98,18 @@ struct Blocklist {
 Blocklist g_blocked;
 std::mutex g_blocked_write;  // writer only (Lua thread, plus safety)
 std::vector<BlockedEntry> g_custom;  // authoritative, sorted by hash
+// Mods that have configured audio this session. The whole configuration is
+// owned by the set: when the last owner is released (mod removed or reloaded)
+// the filters, policy and blocklist return to the startup baseline.
+std::vector<std::string> g_audio_owners;
 
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_native_filter{false};
-// Script-path music filtering is opt-in: by default DBHook leaves the engine's
-// own CppCall("PostComSoundEvent") traffic alone. A mod enables it explicitly
-// through DBH.Audio.SetScriptFilter(true) or `audio_script_filter=1`.
-// SetMusicMuted(true) prefers the native post hook and only falls back to this
-// filter when the native hook is unavailable (see set_muted below).
+// Script-path music filtering is a mod-only opt-in: by default DBHook leaves
+// the engine's own CppCall("PostComSoundEvent") traffic alone. A mod enables it
+// explicitly through DBH.Audio.SetScriptFilter(true). SetMusicMuted(true)
+// prefers the native post hook and only falls back to this filter when the
+// native hook is unavailable (see set_muted below).
 std::atomic<bool> g_script_filter{false};
 std::atomic<bool> g_muted{false};
 std::atomic<int> g_policy{0};  // 0 custom, 1 music-play, 2 all-music
@@ -247,6 +251,16 @@ void PublishBlockedLocked() {
   g_blocked.seq.store(s + 2, std::memory_order_release);
 }
 
+// The owner set is touched only on the Lua thread (mod load, callbacks and
+// reload), like the rest of the configuration surface.
+void NoteAudioOwner(const char* owner) {
+  if (owner == nullptr || *owner == '\0') return;
+  for (const std::string& existing : g_audio_owners) {
+    if (existing == owner) return;
+  }
+  g_audio_owners.emplace_back(owner);
+}
+
 bool BlocklistContains(std::uint32_t hash) {
   for (int attempt = 0; attempt < 4; ++attempt) {
     const std::uint32_t s1 = g_blocked.seq.load(std::memory_order_acquire);
@@ -345,9 +359,8 @@ bool AudioHookRequested() {
 }
 
 void AudioSetInstalled(bool installed) {
-  // Startup value for the script-path filter; mods can still change it at runtime.
-  g_script_filter.store(ConfigGetBool("audio_script_filter", "DBH_AUDIO_SCRIPT_FILTER", false),
-                        std::memory_order_relaxed);
+  // The script-path filter is mod-only; it starts off and is never read from
+  // the startup config.
   const bool was = g_installed.exchange(installed, std::memory_order_release);
   if (was != installed) {
     if (installed) {
@@ -358,8 +371,8 @@ void AudioSetInstalled(bool installed) {
       LogWarn("audio: native post hook not installed; DBH.Audio.IsAvailable() is false.");
     }
   }
-  LogInfo("audio: script music filter %s.",
-          AudioScriptFilterEnabled() ? "enabled" : "disabled (audio_script_filter=0)");
+  LogInfo("audio: script music filter is mod-only (%s at startup).",
+          AudioScriptFilterEnabled() ? "on" : "off");
 }
 
 bool AudioAvailable() { return g_installed.load(std::memory_order_acquire); }
@@ -381,7 +394,7 @@ std::uint64_t AudioNativeDropCount() {
   return g_native_drops.load(std::memory_order_relaxed);
 }
 
-std::string AudioConfigure(const char* cmd, const char* arg) {
+std::string AudioConfigure(const char* cmd, const char* arg, const char* owner) {
   if (cmd == nullptr) return "error missing command";
   const std::string command(cmd);
   const char* value = (arg != nullptr) ? arg : "";
@@ -396,6 +409,7 @@ std::string AudioConfigure(const char* cmd, const char* arg) {
       g_native_filter.store(on, std::memory_order_relaxed);
       LogInfo("audio: native filter %s (policy=%s)", on ? "on" : "off", PolicyName());
     }
+    NoteAudioOwner(owner);
     return "ok";
   }
 
@@ -409,6 +423,7 @@ std::string AudioConfigure(const char* cmd, const char* arg) {
     } else {
       return "error policy must be custom, music-play, or all-music";
     }
+    NoteAudioOwner(owner);
     LogInfo("audio: native policy = %s", PolicyName());
     return "ok";
   }
@@ -432,6 +447,7 @@ std::string AudioConfigure(const char* cmd, const char* arg) {
       g_policy.store(0, std::memory_order_relaxed);
       g_script_filter.store(false, std::memory_order_relaxed);
     }
+    NoteAudioOwner(owner);
     LogInfo("audio: music muted=%s (native=%s script=%s policy=%s)", muted ? "1" : "0",
             g_native_filter.load() ? "on" : "off", g_script_filter.load() ? "on" : "off",
             PolicyName());
@@ -464,6 +480,7 @@ std::string AudioConfigure(const char* cmd, const char* arg) {
         g_custom.insert(it, e);
       }
       PublishBlockedLocked();
+      NoteAudioOwner(owner);
       LogInfo("audio: block %s (%s); %zu entr%s", hex,
               (name[0] != '\0') ? name : "unnamed", g_custom.size(),
               g_custom.size() == 1 ? "y" : "ies");
@@ -475,6 +492,7 @@ std::string AudioConfigure(const char* cmd, const char* arg) {
     }
     g_custom.erase(it);
     PublishBlockedLocked();
+    NoteAudioOwner(owner);
     LogInfo("audio: unblock %s; %zu entries remain", hex, g_custom.size());
     return std::string("ok ") + hex;
   }
@@ -483,11 +501,39 @@ std::string AudioConfigure(const char* cmd, const char* arg) {
     std::lock_guard<std::mutex> lock(g_blocked_write);
     g_custom.clear();
     PublishBlockedLocked();
+    NoteAudioOwner(owner);
     LogInfo("audio: custom blocklist cleared");
     return "ok";
   }
 
   return "error unknown command";
+}
+
+void AudioReleaseOwner(const char* name) {
+  if (name == nullptr || *name == '\0') return;
+  std::size_t remaining = 0;
+  bool reset = false;
+  {
+    std::lock_guard<std::mutex> lock(g_blocked_write);
+    const auto it = std::find(g_audio_owners.begin(), g_audio_owners.end(), name);
+    if (it == g_audio_owners.end()) return;  // this mod never configured audio
+    g_audio_owners.erase(it);
+    remaining = g_audio_owners.size();
+    if (remaining == 0) {
+      g_custom.clear();
+      PublishBlockedLocked();
+      reset = true;
+    }
+  }
+  if (!reset) {
+    LogInfo("audio: released mod '%s'; %zu audio owner(s) remain.", name, remaining);
+    return;
+  }
+  g_muted.store(false, std::memory_order_relaxed);
+  g_native_filter.store(false, std::memory_order_relaxed);
+  g_script_filter.store(false, std::memory_order_relaxed);
+  g_policy.store(0, std::memory_order_relaxed);
+  LogInfo("audio: released mod '%s'; no audio owners left, filters/policy/blocklist reset.", name);
 }
 
 std::string AudioStatsText() {
@@ -507,6 +553,12 @@ std::string AudioStatsText() {
   add("script_filter", g_script_filter.load() ? "1" : "0");
   add("muted", g_muted.load() ? "1" : "0");
   add("policy", PolicyName());
+  std::string owners;
+  for (const std::string& o : g_audio_owners) {
+    if (!owners.empty()) owners += ',';
+    owners += o;
+  }
+  add("owner", owners.c_str());
   std::snprintf(buf, sizeof(buf), "%u", custom);
   add("custom_count", buf);
   std::snprintf(buf, sizeof(buf), "%llu",

@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.10.0`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.10.1`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -72,7 +72,8 @@ the code wins — and `tools/check_docs.py` will flag it.
   `+0xA8`), reads the ComSoundEvent hash in `EDX`, and returns 0 for a blocked
   post before the original runs. The default custom list is **empty and inert**;
   a mod opts in with `AddBlockedEvent` + `SetNativeFilter(true)`, or uses
-  `SetMusicMuted(true)` (both filters + the generated `music-play` policy).
+  `SetMusicMuted(true)` (the native filter plus the generated `music-play`
+  policy, with the script filter as fallback).
   `src/DBHook/src/audio_events.h` is generated from `BigFile` metadata (656
   music-ish events, 66 music-play). The audio-thread path uses only atomics, a
   seqlock blocklist and a 256-slot ring; Lua drains it in `DBH._tick`. Script
@@ -86,7 +87,7 @@ the code wins — and `tools/check_docs.py` will flag it.
   so hooked calls never wait on a `fflush`. The CppCall census, variable-owner
   and return probes are gated behind `log_cppcalls=1`; the frame watcher is
   `frame_watch=0`; the script-load trace is `trace_scripts=0`; script-path music
-  filtering is `audio_script_filter=0`. All keys ship documented in
+  filtering is mod-only (off at startup). All keys ship documented in
   `docs/DBHook.ini.example`. Mod reload is wall-clock (`mod_poll_ms=1500`), the
   event bus skips guard/subscriber work when a type has no subscriber, and mods
   with no `OnFrame`/`OnPost` callbacks skip the per-frame Lua tick. `hooks.cpp`
@@ -112,6 +113,17 @@ the code wins — and `tools/check_docs.py` will flag it.
   logged `PSB: using DBH.SetGlobalVariable (DBH 0.10.0)` followed by
   `XBOX -> PS4` with `readback=PS4`. In the first run the engine periodically
   wrote `XBOX` again and the mod re-applied; the mod now checks every 15 frames.
+- **0.10.1** — **audio configuration is mod-only and self-cleaning.** Removed the
+  `audio_script_filter` startup knob: script-path music filtering is now enabled
+  only by a mod (`DBH.Audio.SetScriptFilter` / `SetMusicMuted`). Audio
+  configuration is owned by the mod that issued it; unloading or reloading the
+  last audio-owning mod resets the filters, policy, mute flag and custom
+  blocklist (`AudioReleaseOwner`, called from `ClearModCallbacks`), so deleting a
+  mod mid-session cannot leave music muted. `DBH.Audio.GetStats()` reports
+  `owner`. `mods/no_music.lua` now ships as `no_music.lua.off` with a warning
+  that the mute is not retroactive and that a checkpoint saved while muted can
+  load silent (recover via an earlier checkpoint, a chapter restart, or a new
+  game).
 
 ## Open work
 

@@ -53,6 +53,13 @@ Active mods:
   `DBH.Audio.AddBlockedEvent` + `SetNativeFilter(true)`, with optional `OnPost`
   and stats logging. Rename to `.lua` to enable; reload the checkpoint so the
   score start is seen. See `docs/audio-hooks.md`.
+- `no_music.lua.off` — **not loaded.** Mutes game music with
+  `DBH.Audio.SetMusicMuted(true)` (native filter + the generated `music-play`
+  policy). Shipped disabled; rename to `no_music.lua` to enable. The mute is not
+  retroactive, and a checkpoint written while it is active can load silent later,
+  so test on a throwaway save (recover via an earlier checkpoint, a chapter
+  restart, or a new game). Removing or renaming the file while the game runs
+  releases its audio configuration automatically in DBH 0.10.1.
 
 `archive/` holds superseded one-shot probes kept for reference
 (`introspect.lua`, `introspect2.lua`, `classmap.lua`, `deepapi-owner-matrix.lua`,

@@ -77,15 +77,15 @@ four `.data` globals are RVA-only by nature).
 | 6 | native audio post `FUN_1406aeca0` | `0x6AECA0` | function entry (GNU thunk) | `DBH.Audio` post ring + native-drop counter; no event-bus event |
 
 The `CppCall` detour also carries the **script-path music filter**
-(`FilterPostComSoundEvent`, `src/DBHook/src/hooks.cpp:1329`): it drops
+(`FilterPostComSoundEvent`, `src/DBHook/src/audio.cpp`): it drops
 `PostComSoundEvent` calls whose `ComSoundEvent` ID is in `kMusicEventIds[]`
 (`src/DBHook/src/music_events.h:12`) unless the name is a stop/mute/fade-out
-transition. The script filter is independently gated by
-`AudioScriptFilterEnabled()` and its drops are counted separately. Native Wwise
-posts (including the chapter score) now reach the optional entry hook, which
-drops them only after a mod enables the native filter. The native path, event
-hashing, and the verified chapter-1 block are documented in
-`docs/audio-hooks.md`.
+transition. The script filter is a **mod-only opt-in** (`DBH.Audio.SetScriptFilter`)
+independently gated by `AudioScriptFilterEnabled()`, and its drops are counted
+separately; there is no startup config key for it. Native Wwise posts (including
+the chapter score) now reach the optional entry hook, which drops them only after
+a mod enables the native filter. The native path, event hashing, and the verified
+chapter-1 block are documented in `docs/audio-hooks.md`.
 
 Facts that shaped the design:
 
@@ -148,7 +148,6 @@ both are set, so a one-off run can override the file without editing it.
 | `no_mods` | `DBH_NO_MODS` | `0` | disable every mod (same as the `mods\disabled` file) |
 | `mod_poll_ms` | `DBH_MOD_POLL_MS` | `1500` | mod-reload scan interval in ms (`0` disables polling) |
 | `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off |
-| `audio_script_filter` | `DBH_AUDIO_SCRIPT_FILTER` | `0` | drop script-issued music starts (mod feature) |
 
 The file is `key = value`, one per line; `;` or `#` start a **whole-line**
 comment (an inline `;` is data — the substitution rules use it as a separator),
@@ -172,7 +171,6 @@ trace_script_filter =
 script_subst        = 996ef6cbd0b1d38d=mods\opts\GM_fGestionOptions.mod.luac
 no_mods             = 0
 mod_poll_ms         = 1500
-audio_script_filter = 0
 ```
 
 Diagnostics are opt-in by design: a default run installs the frame dispatcher,
@@ -337,19 +335,22 @@ read-only post feed:
 
 - `IsAvailable()` — true only when the version anchor resolved and the entry
   thunk installed. `GetStats()` returns a table with `available`, `enabled`,
-  `native_filter`, `script_filter`, `muted`, `policy`, `custom_count`, `posts`,
-  `native_drops`, `script_drops`, `lookup_misses`, `drain_lost`, `last_hash` and
-  `last_name`.
+  `native_filter`, `script_filter`, `muted`, `policy`, `owner`, `custom_count`,
+  `posts`, `native_drops`, `script_drops`, `lookup_misses`, `drain_lost`,
+  `last_hash` and `last_name`.
 - `HashName(name)` — FNV-1 lowercase hash as a string (`nil, error` on failure;
   Lua numbers are 4-byte floats, so hashes stay strings).
 - `AddBlockedEvent(nameOrHash)`, `RemoveBlockedEvent`, `ClearBlockedEvents` —
   the custom list (max 1024). The list is empty by default.
 - `SetScriptFilter(on)`, `SetNativeFilter(on)`,
   `SetNativePolicy("custom" | "music-play" | "all-music")`.
-- `SetMusicMuted(on)` / `IsMusicMuted()` — explicit opt-in; true enables both
-  filters and the `music-play` policy. That policy includes the menu loop
+- `SetMusicMuted(on)` / `IsMusicMuted()` — explicit opt-in; true enables the
+  native filter (falling back to the script filter only when the native hook is
+  unavailable) and the `music-play` policy. That policy includes the menu loop
   (`Play_DT_MENU_PGW_BACKGROUND_LP`), the credits song and diegetic cues, so it
-  is not chapter-scoped. False restores native off, policy custom, script on.
+  is not chapter-scoped. False restores native off, policy custom, script off.
+  The call is attributed to the calling mod; unloading or reloading the last
+  audio-owning mod resets the filters, policy and custom list automatically.
 - `GetRecentPosts(n)` — newest-first records
   `{hash, id, frame, blocked, name}`; `OnPost(fn)` subscribes to the live feed,
   which `DBH._tick` drains (cap 32) before `OnFrame`, only when a subscriber

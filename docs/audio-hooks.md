@@ -373,6 +373,14 @@ The implementation stores native hashes separately from `kMusicEventIds[]` in
   (`Play_DT_MENU_PGW_BACKGROUND_LP`, `0x9AB9D121`), the credits song and
   diegetic cues, so it is not chapter-scoped. For a chapter block, use the
   custom list.
+- Audio configuration is owned by the mod that made the call. When the last
+  audio-owning mod is unloaded or reloaded, DBHook resets the filters, policy and
+  mute flag and clears the custom list, so removing a mod cannot leave the
+  session muted (0.10.1). The mute is not retroactive: it only drops new posts,
+  so a cue that was already suppressed stays silent until the game posts a new
+  one. A checkpoint written while the mute was active can load silent; recover
+  with an earlier checkpoint, a chapter restart, or a new game. See
+  `mods/no_music.lua.off`.
 
 ---
 
