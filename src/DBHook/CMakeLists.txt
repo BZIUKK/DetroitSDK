@@ -23,6 +23,7 @@ add_library(DBHook SHARED
   src/hook_engine.cpp
   src/hooks.cpp
   src/cppcall_diag.cpp
+  src/game_state.cpp
   src/script_trace.cpp
   src/audio.cpp
   src/lua_bridge.cpp

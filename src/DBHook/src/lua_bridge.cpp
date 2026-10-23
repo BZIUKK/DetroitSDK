@@ -11,6 +11,7 @@
 
 #include "audio.h"
 #include "config.h"
+#include "game_state.h"
 #include "guard.h"
 #include "hooks.h"
 #include "dbh_version.h"
@@ -383,6 +384,25 @@ int LuaAudioHash(void* L) {
   return LuaPushString(L, AudioHashNameText(name)) ? 1 : 0;
 }
 
+// --- DBH.Game C closures ----------------------------------------------------
+// Like the audio surface: return newline/tab separated text and let the boot
+// chunk parse it, because this Lua build has no createtable/setfield binding.
+
+int LuaGameState(void* L) {
+  char buf[512];
+  const std::size_t n = GameStateSnapshot(buf, sizeof(buf));
+  return LuaPushString(L, std::string(buf, n)) ? 1 : 0;
+}
+
+int LuaGameDrain(void* L) {
+  const char* arg = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
+  const unsigned n =
+      (arg != nullptr) ? static_cast<unsigned>(std::strtoul(arg, nullptr, 10)) : 32;
+  char buf[8192];
+  const std::size_t used = GameStateDrain(buf, sizeof(buf), n);
+  return LuaPushString(L, std::string(buf, used)) ? 1 : 0;
+}
+
 // Called from the Lua registration helpers below (DBH.OnFrame / DBH.Audio.OnPost)
 // so the C++ tick knows a callback exists. Returns nothing useful; the Lua side
 // ignores the result.
@@ -405,7 +425,8 @@ int LuaDbhOwnerNeed(void* /*L*/) {
 // (Log, Handle, OwnerFor, ...).
 const char* const kBootSrc =
     "local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,\n"
-    "  astats, arecent, adrain, aconfig, ahash, interest, ownerneed = ...\n"
+    "  astats, arecent, adrain, aconfig, ahash, interest, ownerneed,\n"
+    "  gamestate, gamedrain = ...\n"
     "DBH = DBH or {}\n"
     "DBH.Log = log\n"
     "DBH.Handle = handle\n"
@@ -655,6 +676,57 @@ const char* const kBootSrc =
     "  if ok then return true, m end\n"
     "  return false, tostring(e)\n"
     "end\n"
+    // --- DBH.Game ------------------------------------------------------------
+    // Read-only. Lifecycle events are queued by the CppCall detour (hook bit
+    // 32). Chapter/checkpoint identity is taken from the engine's own save-path
+    // strings ("Game/Chapters/..." and "Game/Checkpoints/..."), never from a
+    // shipped game-derived GUID.
+    "DBH.Game = DBH.Game or {}\n"
+    "local G = DBH.Game\n"
+    "G._subs = G._subs or {}\n"
+    "local function game_state()\n"
+    "  local t = parse_kv(text(gamestate))\n"
+    "  t.chapter = (t.chapter ~= '' and t.chapter or nil)\n"
+    "  t.checkpoint = (t.checkpoint ~= '' and t.checkpoint or nil)\n"
+    "  t.scene_active = t.scene_active == '1'\n"
+    "  t.scan = t.scan == '1'\n"
+    "  t.paused = t.paused == '1'\n"
+    "  t.subscene = tonumber(t.subscene) or 0\n"
+    "  t.frame = tonumber(t.frame) or 0\n"
+    "  t.generation = tonumber(t.generation) or 0\n"
+    "  return t\n"
+    "end\n"
+    "function G.GetState() return game_state() end\n"
+    "function G.GetChapterId() return game_state().chapter end\n"
+    "function G.GetCheckpoint() return game_state().checkpoint end\n"
+    // In this build GM strSceneName is the chapter label; a distinct sub-scene
+    // name is a Lua chunk name and is not exposed through CppCall.
+    "function G.GetSceneName() return game_state().chapter end\n"
+    "function G.IsSceneActive() return game_state().scene_active end\n"
+    "function G.IsScanMode() return game_state().scan end\n"
+    "function G.IsPaused() return game_state().paused end\n"
+    "function G._drain(cap)\n"
+    "  local out = {}\n"
+    "  local s = text(gamedrain, tostring(cap or 32))\n"
+    "  for line in s:gmatch('[^\\n]+') do\n"
+    "    local ty, fr, a, b = line:match('^([^\\t]*)\\t([^\\t]*)\\t([^\\t]*)\\t(.*)$')\n"
+    "    if ty then\n"
+    "      out[#out + 1] = { type = ty, frame = tonumber(fr) or 0,\n"
+    "        arg = (a ~= '' and a or nil), arg2 = (b ~= '' and b or nil) }\n"
+    "    end\n"
+    "  end\n"
+    "  return out\n"
+    "end\n"
+    "function G.OnEvent(fn)\n"
+    "  if type(fn) ~= 'function' then return nil end\n"
+    "  local name = DBH._loading\n"
+    "  if type(name) ~= 'string' then name = '<anonymous>' end\n"
+    "  local m = G._subs[name]\n"
+    "  if not m then m = {} G._subs[name] = m end\n"
+    "  m[#m + 1] = fn\n"
+    "  interest()\n"
+    "  return #m\n"
+    "end\n"
     // Frame dispatch. Defined once here rather than rebuilt per frame: the tick
     // chunk then only has to say `DBH._tick(<frame>)`, so the loop is parsed
     // once at bootstrap instead of ~60 times a second. Every callback stays
@@ -682,6 +754,33 @@ const char* const kBootSrc =
     "              if not DBH._errs[k] then\n"
     "                DBH._errs[k] = true\n"
     "                DBH.Log('DBH.Audio.OnPost[' .. name .. '] callback ' .. i ..\n"
+    "                  ' error (reported once): ' .. tostring(e))\n"
+    "              end\n"
+    "            end\n"
+    "          end\n"
+    "          DBH._loading = prev\n"
+    "          DBH._leave_mod()\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "  end\n"
+    // DBH.Game events are queued by the CppCall detour, so they are independent
+    // of OnFrame subscribers. Dispatch them with the same per-mod isolation.
+    "  if DBH.Game and next(DBH.Game._subs) ~= nil then\n"
+    "    local evs = DBH.Game._drain(32)\n"
+    "    if #evs > 0 then\n"
+    "      for name, list in pairs(DBH.Game._subs) do\n"
+    "        for i = 1, #list do\n"
+    "          DBH._enter_mod()\n"
+    "          local prev = DBH._loading\n"
+    "          DBH._loading = name\n"
+    "          for j = 1, #evs do\n"
+    "            local ok, e = pcall(list[i], evs[j])\n"
+    "            if not ok then\n"
+    "              local k = name .. '#game#' .. i\n"
+    "              if not DBH._errs[k] then\n"
+    "                DBH._errs[k] = true\n"
+    "                DBH.Log('DBH.Game.OnEvent[' .. name .. '] callback ' .. i ..\n"
     "                  ' error (reported once): ' .. tostring(e))\n"
     "              end\n"
     "            end\n"
@@ -735,7 +834,9 @@ bool Bootstrap(void* L) {
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioHash), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhInterest), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhOwnerNeed), 0);
-  if (g_pcall(L, 14, 0, 0) != 0) {
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaGameState), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaGameDrain), 0);
+  if (g_pcall(L, 16, 0, 0) != 0) {
     LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;
@@ -950,6 +1051,9 @@ bool ClearModCallbacks(void* L, const std::string& name) {
   AppendLuaSingleQuoted(src, name.c_str());
   src += "'] = nil end\n";
   src += "if DBH.Audio and DBH.Audio._subs then DBH.Audio._subs['";
+  AppendLuaSingleQuoted(src, name.c_str());
+  src += "'] = nil end\n";
+  src += "if DBH.Game and DBH.Game._subs then DBH.Game._subs['";
   AppendLuaSingleQuoted(src, name.c_str());
   src += "'] = nil end\n";
   src += "if DBH._errs then local p = '";

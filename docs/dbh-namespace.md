@@ -171,27 +171,55 @@ here.
 
 ---
 
-## 4. `DBH.Game` (later)
+## 4. `DBH.Game` (read-only core, 0.11.0)
 
-**Shipped primitive (0.10.0).** The owner-less global store now has a writer:
-`DBH.SetGlobalVariable(name, value)` writes through `GS_GLOBAL_VARIABLES` with
-`SetVariableInt` or `SetVariableBool`, and `DBH.GlobalVariable(name)` remains its
-int reader. Float and string values are rejected because the service has no
-setter for them. This is the first building block for `DBH.Game.Vars`, kept at
-the top level while the typed namespace is still being designed; it is not a
-generic native-call escape hatch.
+**Shipped in 0.11.0: the read-only core.** The runtime trace showed that
+`CppCall` exposes no chapter/scene/choice/QTE getters — only lifecycle
+notifications. `DBH.Game` therefore does not guess at native getters. It is an
+event- and value-driven facade over the traffic the engine already generates:
 
-`DBH.Game` should be a thin, typed facade over `DBHSDK`, not a second engine API
-and not one god object. It should expose capability modules, each with a narrow
-surface:
+- **Lifecycle events** come from the CppCall detour: `SceneStart/End`,
+  `SubSceneStart/End`, `PauseStart/End`, `MindPalaceStart/End`, `Analyze`,
+  `Reconstruct`. These are method names, not hardcoded service pointers.
+- **Chapter/checkpoint identity** comes from the engine's own save-path strings,
+  written through `SetVariableString`:
+  `Game/Chapters/<chapter>` and `Game/Checkpoints/<chapter>/<checkpoint>`.
+  Those are the same values the save system stores in `fInternalSave`, and they
+  are plain strings, so no game-derived GUID constant is shipped. The bare
+  `Game/Checkpoints/Checkpoint` autosave (no chapter segment) is ignored.
+
+The implemented surface is deliberately small:
 
 ```lua
-DBH.Game                  -- read-only state and shared queries
-DBH.Game.GetChapterId()
-DBH.Game.GetSceneName()
-DBH.Game.IsScanMode()
-DBH.Game.IsPaused()
+DBH.Game.GetChapterId()      -- "0501C The Nest", or nil before the first save-path write
+DBH.Game.GetCheckpoint()     -- last saved checkpoint, e.g. "05C START SHELTER"
+DBH.Game.GetSceneName()      -- chapter label in this build (see note below)
+DBH.Game.IsSceneActive()     -- SceneStart/End
+DBH.Game.IsScanMode()        -- MindPalaceStart/End
+DBH.Game.IsPaused()          -- PauseStart/End (player pause, not cutscenes)
+DBH.Game.GetState()          -- table snapshot of all of the above + subscene/frame/generation
+DBH.Game.OnEvent(fn)         -- lifecycle event subscription
+```
 
+`GetCheckpoint()` is the **last saved** checkpoint, not a live player position:
+the engine writes the path when it saves. `GetChapterId()` is the chapter of
+that path. `GetSceneName()` returns the chapter label because `GM strSceneName`
+is the chapter label in this build; the finer `FOODTRUCK_STREETS` / `02 - SHELTER`
+names are Lua chunk names and are not exposed by `CppCall`.
+
+Events delivered to `OnEvent` are tables:
+`{ type, frame, arg, arg2 }`, where `type` is one of `scene_start`,
+`scene_end`, `subscene_start`, `subscene_end`, `pause_start`, `pause_end`,
+`scan_start`, `scan_end`, `analyze`, `reconstruct`, `chapter`, `checkpoint`.
+`analyze`/`reconstruct` carry the target and status in `arg`/`arg2`.
+
+`DBH.Game` requires the CppCall hook (bit 32) and the frame dispatcher (bit 1);
+the default mask `0xBF` has both. With CppCall disabled the read-only core has no
+source and returns empty state.
+
+The remaining modules are **design notes, not shipped**:
+
+```lua
 DBH.Game.Vars             -- named game/script variables
 DBH.Game.Vars.Get("SoftwareInstability")
 DBH.Game.Vars.Set("HankRelationship", 50)
@@ -219,13 +247,17 @@ DBH.Game.Flow.LoadChapter(id)
 
 Layering:
 
-1. **Read-only first.** Wrap the stable `QDR` / `QDScript` / `GameManager`
-   reads that `mods/gamestate.lua` already proves. No raw pointers and no
-   stringly-typed `CppCall` in the public API.
+1. **Read-only first.** Done in 0.11.0 for chapter/checkpoint/scene/scan/pause.
+   The remaining read-only pieces (choice/QTE state) need the native user-action
+   and Mpar objects, not a new `CppCall` getter.
 2. **Typed actions.** One documented function per operation, with validation
    and a clear failure return.
 3. **Experimental native layer.** Keep risky or unrecovered operations behind
    `DBH.Dev` or plugin-only APIs, not in the public `DBH.Game` surface.
+
+`DBH.SetGlobalVariable(name, value)` (0.10.0) remains the owner-less global
+store writer and is the first building block for `DBH.Game.Vars`. It only
+supports int/bool because `GS_GLOBAL_VARIABLES` has no float/string setter.
 
 `SetSoftwareInstability` and `SetHankRelationship` belong under
 `DBH.Game.Vars` or a future relationship module, not at the top level. Camera,

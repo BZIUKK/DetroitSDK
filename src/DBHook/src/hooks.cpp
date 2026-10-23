@@ -14,6 +14,7 @@
 #include "config.h"
 #include "cppcall_diag.h"
 #include "event_bus.h"
+#include "game_state.h"
 #include "guard.h"
 #include "hook_engine.h"
 #include "log.h"
@@ -308,12 +309,11 @@ extern "C" int DetourCppCall(void* L) {
   // Lua thread. This is a single atomic check once the frame source is live.
   LuaBridgeOnCppCall(L);
   // The argument count has to be taken *before* the call. Afterwards the engine
-  // has collapsed the stack. Only take it when something below actually reads
-  // it; the same validated read also yields the service handle for the
-  // breadcrumb.
-  const bool need_nargs = diag || crash_diag || script_filter;
+  // has collapsed the stack. DBH.Game observes the same arguments (lifecycle
+  // method names and the save-path strings), so this is no longer conditional on
+  // diagnostics.
   std::uintptr_t svc = 0;
-  const int nargs = need_nargs ? CppCallArgCount(L, &svc) : 0;
+  const int nargs = CppCallArgCount(L, &svc);
   // Record what we are about to call: if it faults inside the engine, the
   // guard's handler logs this name next to the dump's RIP, which is the only
   // way to identify the call (its arguments are in the Lua heap, not the dump).
@@ -330,6 +330,10 @@ extern "C" int DetourCppCall(void* L) {
     AudioNoteScriptDrop();
     return 0;
   }
+  // Read-only DBH.Game state: lifecycle methods plus the save-path strings the
+  // engine writes. Must run before the trampoline, while the arguments are still
+  // the arguments.
+  GameStateObserve(L, nargs, g_cached_frame.load(std::memory_order_relaxed));
   // Same sample window as ProbeVarName, so the two ground-truth lines line up.
   // The arguments go with it: the handler may overwrite or drop their slots.
   CppCallSnapshot snap{};
