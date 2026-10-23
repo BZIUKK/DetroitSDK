@@ -24,14 +24,16 @@ surface, `docs/bigfile-scripts.md` for the shipped-script extraction,
 `docs/qdlua-tool.md` for the script toolchain plan, and `docs/code-audit.md` for
 the full-repository cleanup/dead-code audit.
 
-**Status (2026-10-22):** build **DBH 0.10.1**. Phases 0-3 are complete and verified
+**Status (2026-10-22):** build **DBH 0.10.2**. Phases 0-3 are complete and verified
 live; the Lua bridge *infrastructure* (injection, the `DBH` namespace, the
 per-frame callback, the `mods/*.lua` loader and the boot-crash quarantine) runs in
 the shipped Steam build, and the `lua_load` script-load trace logs the name of
 every shipped script the engine loads (the mod-author discovery surface; see
 `docs/qdlua-tool.md` S11). Phase 4's goal — a mapped, validated call/API surface — is
 **in progress**: the `CppCall` census is not yet saturated and DBH's own read layer
-is thin, though the engine-return harvest was verified live in 0.6.3. 0.10.1 makes
+is thin, though the engine-return harvest was verified live in 0.6.3. 0.10.2
+static-links the DXGI Helper proxy so it no longer depends on MSYS2 runtime DLLs.
+0.10.1 makes
 audio configuration mod-only and self-cleaning: the `audio_script_filter` startup
 knob is gone, audio settings are owned by the mod that set them, and unloading the
 last audio-owning mod resets the filters, policy and blocklist. `mods/no_music.lua`

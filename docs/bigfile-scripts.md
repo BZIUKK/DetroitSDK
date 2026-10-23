@@ -7,7 +7,7 @@ live census (S7); and the **override-feasibility question is decided** on the
 evidence available, pending one live experiment (S8). A read-only reader
 (`tools/bigfile/`) walks `BigFile_PC.idx`, pulls the script containers out of the
 `.dat`/`.dNN` payloads, and every embedded Lua 5.1 chunk is found, parsed and
-dumpable with `tools/lua51_lundump.py`. The scripts are the **authoritative
+dumpable with `tools/qdlua/lua51_lundump.py`. The scripts are the **authoritative
 statement of the engine's intended API** — method names, arities, owners and
 variable names — which is exactly what the live `CppCall` census
 (`docs/lua-api-surface.md`) is reconstructing by observation.
@@ -80,7 +80,7 @@ standard Lua 5.1 chunk:
 - signature `1b 4c 75 61 51` (`ESC 'Lua'`, version `0x51`);
 - header `format=0 endian=1 int=4 size_t=4 instr=4 number=4 integral=0` — note
   `number=4`, the non-standard 4-byte `lua_Number` the engine ships (the same
-  quirk `tools/lua51_lundump.py` already handles for the embedded `@luna.lua`);
+  quirk `tools/qdlua/lua51_lundump.py` already handles for the embedded `@luna.lua`);
 - source name of the form `{16-hex-tag}Human Name`, e.g.
   `{3363d61a91327a55}Amanda Garden Gameplay`.
 
@@ -106,7 +106,7 @@ proto line 0-0  params=0 vararg=2 ... @{3363d61a91327a55}Amanda Garden Gameplay
       str 'Luna'  '_create_template_instance'  '92896edc-...'
 ```
 
-This is the canonical shape. Disassembly (`tools/lua51_disasm.py`) pins
+This is the canonical shape. Disassembly (`tools/qdlua/lua51_disasm.py`) pins
 it down exactly:
 
 ```lua
@@ -175,7 +175,7 @@ py -3 tools/bigfile/extract_lua.py write --type SCRIPT_COLLECTION --out out_luac
 py -3 tools/bigfile/extract_lua.py sweep --types SEQUENCE,DATA_CONTAINER --out out/sweep.tsv
 ```
 
-`lua51_lundump.py` now exposes a `Lundump`/`Proto` API (`parse()`, `render()`)
+`lua51_lundump.py` (in `tools/qdlua/`) now exposes a `Lundump`/`Proto` API (`parse()`, `render()`)
 that `extract_lua.py` reuses; its CLI still dumps a single chunk.
 `script_api.py` builds the **name index** and decodes the static `CppCall`
 surface:
@@ -336,7 +336,7 @@ The author-side round trip built on this decision — extract -> decompile -> na
 `docs/qdlua-tool.md` (milestones M1-M6). Today's tooling stops at chunks; the
 decompiler that turns a chunk back into readable source is **ours** (MIT-clean,
 correct for the engine's 4-byte `lua_Number`), a follow-on of
-`tools/lua51_lundump.py`.
+`tools/qdlua/lua51_lundump.py`.
 
 ## Caveats
 

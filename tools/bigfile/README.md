@@ -7,7 +7,7 @@ payloads are read, and only by index.
 | File | Role |
 |---|---|
 | `bigfile.py` | `QUANTICDREAMTABINDEX` index reader: `info`, `types`, `list`, `extract`, `scan`. |
-| `extract_lua.py` | Walks script containers, finds every embedded Lua 5.1 chunk, parses and dumps/writes it (uses `../lua51_lundump.py`). |
+| `extract_lua.py` | Walks script containers, finds every embedded Lua 5.1 chunk, parses and dumps/writes it (uses `../qdlua/lua51_lundump.py`). |
 | `script_api.py` | Name index + static `CppCall` surface: `index`, `cppcalls`, `correlate`. Decodes the chunk bytecode to recover each `CppCall(<svc>, "Method", ...)` site's method and arity. |
 
 Both default to `game/BigFile_PC.idx` (the repo's byte-identical copy); pass
@@ -67,7 +67,7 @@ word list and prints confirmed / script-only / known-only.
 Then read an extracted chunk with the standalone dumper:
 
 ```
-py -3 tools/lua51_lundump.py out.bin 0x25
+py -3 tools/qdlua/lua51_lundump.py out.bin 0x25
 ```
 
 See `docs/bigfile-scripts.md` for what the scripts contain.

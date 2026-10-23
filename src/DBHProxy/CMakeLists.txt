@@ -10,7 +10,7 @@ target_compile_definitions(DBHProxy PRIVATE
 )
 
 if(MINGW)
-  target_link_options(DBHProxy PRIVATE -static-libgcc -static-libstdc++)
+  target_link_options(DBHProxy PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 set_target_properties(DBHProxy PROPERTIES

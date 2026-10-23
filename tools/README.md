@@ -4,11 +4,8 @@ Offline helper tools:
 
 - `pe_report.py` — dependency-free PE report (sections, data dirs, imports, TLS,
   Rich header). Read-only; never executes the target.
-- `lua51_lundump.py` — Lua 5.1 bytecode parser (used for `@luna.lua` and the
-  scripts extracted from `BigFile`). Exposes a `Lundump`/`Proto` parse API plus a
-  CLI that prints a chunk's prototype tree and string/number constants.
-- `lua51_disasm.py` — Lua 5.1 bytecode **disassembler** (clean-room, built on the
-  parser above). Prints `pc OPCODE args` with resolved constants, upvalue names and
+- `lua51_lundump.py` — moved to `tools/qdlua/` (same `Lundump`/`Proto` API)
+- `lua51_disasm.py` — moved to `tools/qdlua/`; disassembler on parser above
   `GETGLOBAL`/`LOADK`/`GETTABLE` comments; `--filter`/`--path`/`--depth` select a
   subtree, so one runtime function (e.g. `--path 0.17`) can be read on its own.
 - `lua51_decomp.py` — Lua 5.1 bytecode **decompiler** (clean-room, built on the

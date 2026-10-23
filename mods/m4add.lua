@@ -3,7 +3,7 @@
 -- (docs/qdlua-tool.md S5/S8).
 --
 -- Recovered by disassembling the engine's embedded @luna.lua and a shipped
--- template script (tools/lua51_disasm.py; tools/bigfile/extract_lua.py write):
+-- template script (tools/qdlua/lua51_disasm.py; tools/bigfile/extract_lua.py write):
 --
 --   QDR.Luna._create_template(uuid, tag, name, nodes, functions)
 --     t._uuid / t._runtime_id / t._name / t.nodes = nodes / t.functions = functions

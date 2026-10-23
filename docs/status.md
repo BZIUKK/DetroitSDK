@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.10.1`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.10.2`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -124,6 +124,17 @@ the code wins — and `tools/check_docs.py` will flag it.
   that the mute is not retroactive and that a checkpoint saved while muted can
   load silent (recover via an earlier checkpoint, a chapter restart, or a new
   game).
+- **0.10.2** — **clean-machine proxy.** `DXGI Helper.dll` (the proxy that replaces the
+  game's own helper) previously imported `libwinpthread-1.dll` and shipped without it,
+  so on any PC without MSYS2 in PATH the DLL failed to load with error 126 and the
+  whole injection chain never started — no `DBHProxy.log`, no `DBHook.log`, no mod.
+  `src/DBHProxy/CMakeLists.txt` now links `-static` like `DBHook` itself, so the proxy
+  depends only on `KERNEL32.dll` and the Windows UCRT API sets. The PlayStation
+  Buttons mod is now packaged as `mods/ps_buttons.lua` inside its archive (DBHook
+  scans `<DBHook.dll dir>\mods\*.lua`, never the game root), and `mods/.dbh_state`
+  is no longer shipped. Release checklist: extract both archives into the game
+  folder with **Replace** on `DXGI Helper.dll`, verify `mods\ps_buttons.lua` exists,
+  and confirm `DBHook.log` reports `scanned mods folder: 1 loaded`.
 
 ## Open work
 
@@ -155,7 +166,7 @@ the code wins — and `tools/check_docs.py` will flag it.
    `QDR.Luna._create_template`, instantiates on a live game object, and its
    `OnRegistered`/`OnInit`/`OnUnregistered` handlers execute through Luna's own
    dispatch, with clean teardown. **M3 done** (`docs/qdlua-tool.md` S13):
-   `tools/lua51_decomp.py` turns a shipped chunk back into readable Lua, using
+   `tools/qdlua/lua51_decomp.py` turns a shipped chunk back into readable Lua, using
    the chunk's debug info for real local names and line annotations, validated
    against the exe's `@luna.lua`. **M5 done** (`docs/qdlua-tool.md` S14):
    `DBH_SCRIPT_SUBST` substitutes a chunk at the load path, proven live with a

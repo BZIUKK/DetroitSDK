@@ -30,7 +30,10 @@ import os
 import struct
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_PARENT = os.path.dirname(_HERE)
+if _HERE not in sys.path: sys.path.insert(0, _HERE)
+if _PARENT not in sys.path: sys.path.insert(0, _PARENT)
 
 from lua51_disasm import OPCODES, fields  # noqa: E402
 from lua51_lundump import Lundump, Proto  # noqa: E402

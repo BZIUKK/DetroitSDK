@@ -15,12 +15,22 @@ Exposes a small API for other tools:
     print(render(proto))
 
 Usage:
-    py -3 tools/lua51_lundump.py <binary> <file_offset_hex>
+    py -3 tools/qdlua/lua51_lundump.py <binary> <file_offset_hex>
 """
 from __future__ import annotations
 
 import struct
 import sys
+import os
+
+# Support running from tools/qdlua/ or tools/ — add both to path so sibling
+# modules (bigfile, extract_lua, script_api) resolve correctly regardless of CWD.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_PARENT = os.path.dirname(_HERE)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+if _PARENT not in sys.path:
+    sys.path.insert(0, _PARENT)
 
 TNIL, TBOOLEAN, TNUMBER, TSTRING = 0, 1, 3, 4
 

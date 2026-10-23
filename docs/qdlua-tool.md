@@ -24,7 +24,7 @@ Today the extraction path stops at **compiled chunks**:
 - `tools/bigfile/extract_lua.py write` emits ~8.6k `*.luac` files named
   `{tag}Human Name`; each chunk carries its **source name** but not source text,
   and each script appears twice (body + a ~200-byte presence stub; S3).
-- `tools/lua51_lundump.py` parses a chunk into a prototype tree + constants (S4);
+- `tools/qdlua/lua51_lundump.py` parses a chunk into a prototype tree + constants (S4);
   it is a dumper, **not a decompiler**.
 
 So an outside developer gets bytecode blobs plus a lookup table
@@ -48,7 +48,7 @@ so extracted and decompiled content never enters the repository (S6).
 ## 3. The decompiler is ours (MIT-clean)
 
 The engine ships a **non-standard 4-byte `lua_Number`** (standard Lua 5.1 uses an
-8-byte double; `docs/bigfile-scripts.md` S3). `tools/lua51_lundump.py` already
+8-byte double; `docs/bigfile-scripts.md` S3). `tools/qdlua/lua51_lundump.py` already
 parses Lua 5.1 *with* that quirk and exposes a `Lundump`/`Proto` API.
 
 **Decision: write our own Lua 5.1 bytecode -> source emitter on top of that
@@ -141,7 +141,7 @@ qdlua inject    --name <name> --chunk <file>         # runtime substitution (S5)
 
 A GUI, if built, wraps this CLI; the CLI is the contract. Planned entry point:
 `tools/qdlua/` (a new package; the existing readers under `tools/bigfile/` and
-`tools/lua51_lundump.py` are reused, not replaced).
+`tools/qdlua/lua51_lundump.py` are reused, not replaced).
 
 ## 8. Milestones
 
@@ -302,7 +302,7 @@ runs. It can. Three live stages, each a `mods/*.lua` spike in the shipped build:
 ### 12.1 How the runtime actually works
 
 The engine's embedded `@luna.lua` (exe offset `0x1d97190`) was **disassembled**
-with the new `tools/lua51_disasm.py`; the handlers are not instance methods:
+with the new `tools/qdlua/lua51_disasm.py`; the handlers are not instance methods:
 
 ```lua
 -- registration: both tables are stored raw
@@ -349,7 +349,7 @@ name once M5 puts us on the load path.
 
 ## 13. M3 - the decompiler (done: shipped chunks back to readable Lua)
 
-`tools/lua51_decomp.py` is the second half of the read path (S2): a clean-room
+`tools/qdlua/lua51_decomp.py` is the second half of the read path (S2): a clean-room
 Lua 5.1 bytecode-to-source emitter written on top of the parser from S4. It adds
 no third-party code, so the MIT constraint of S3 holds.
 
@@ -426,7 +426,7 @@ It can, and the live run proves the engine executes the replacement.
    `scriptload` trace (S11) lists the chunks the engine actually hands to
    `lua_load` during startup; `{75dc9c228091bed9}Fake Progress Bar` (1,384 bytes)
    is one of the smallest and does exactly one thing: register a template.
-2. Decompile it with `tools/lua51_decomp.py` (S13) and change **only** the
+2. Decompile it with `tools/qdlua/lua51_decomp.py` (S13) and change **only** the
    template's display-name string, so the replacement cannot change behaviour:
    `"Fake Progress Bar"` -> `"Fake Progress Bar [DBH M5]"`.
 3. Compile it with the vendored float-ABI compiler (S14.2).
