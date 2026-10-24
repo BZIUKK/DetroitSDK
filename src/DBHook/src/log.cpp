@@ -131,6 +131,7 @@ DWORD WINAPI WriterProc(void*) {
     if (g_wake != nullptr) WaitForSingleObject(g_wake, timeout);
 
     // Drain in batches so the producer lock is only held for a memcpy.
+    bool wrote = false;
     for (;;) {
       std::size_t used = 0;
       {
@@ -146,7 +147,10 @@ DWORD WINAPI WriterProc(void*) {
         g_tail.store(tail, std::memory_order_release);
       }
       if (used == 0) break;
-      if (g_file != nullptr) std::fwrite(batch.data(), 1, used, g_file);
+      if (g_file != nullptr) {
+        std::fwrite(batch.data(), 1, used, g_file);
+        wrote = true;
+      }
     }
 
     const uint64_t dropped = g_dropped.load(std::memory_order_relaxed);
@@ -165,6 +169,12 @@ DWORD WINAPI WriterProc(void*) {
     if (g_flush_now.exchange(false, std::memory_order_relaxed) || stopping) {
       if (g_file != nullptr) std::fflush(g_file);
       if (g_drained != nullptr) SetEvent(g_drained);
+    } else if (!wrote && g_file != nullptr) {
+      // Idle: the stdio buffer would otherwise hold the last lines until it
+      // reaches 64 KiB (or a warning forces a flush), which makes a live
+      // experiment look like it produced no output. Flushing once per idle
+      // timeout costs one syscall every log_flush_ms and keeps the file current.
+      std::fflush(g_file);
     }
     if (stopping) break;
   }

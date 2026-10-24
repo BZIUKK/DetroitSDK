@@ -301,7 +301,18 @@ DBH.Game.QTE              -- QTE state and timing
 DBH.Game.QTE.GetActive()
 DBH.Game.QTE.SetWindow(seconds)
 
-DBH.Game.Camera           -- camera mode/control
+DBH.Game.Camera           -- camera mode/control (0.12.1 inventory verified live)
+  -- Read-only inventory completed (Phase A): viewport handle 4003/213 methods,
+  -- camera director 4204/48 methods (nType, getmetatable enumerable, __index
+  -- is generic dispatcher — name-probing is meaningless; only metatable keys
+  -- are real). Only safe calls: GetCameraDirector(1) (from GM_fGestionOptions),
+  -- GetName/GetType/GetID. ViewportMakeFreeCam(1)/ViewportDisableFreeCam(1)
+  -- are confirmed UNSTABLE: native fault (read at 0x1f0, rip=exe+0x84130d)
+  -- at timer-transition frames (f=1260 / n/180 %2); pcall does NOT catch it.
+  -- FREECAM timer disabled; mod preserved for retry when viewport component
+  -- stability is verified across scene transitions. Motion-graph (char
+  -- GO_324c749547e32c6c / bd6d6568) requires loaded character (nil at menu);
+  -- graph asset GO_1e268dfa02a943cd / fba33d0f also nil until gameplay.
 DBH.Game.Camera.GetMode()
 DBH.Game.Camera.SetMode(...)
 
