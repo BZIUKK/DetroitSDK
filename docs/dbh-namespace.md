@@ -171,7 +171,7 @@ here.
 
 ---
 
-## 4. `DBH.Game` (read-only core, 0.11.0)
+## 4. `DBH.Game` (0.11.0 read-only core, 0.12.0 `Vars`)
 
 **Shipped in 0.11.0: the read-only core.** The runtime trace showed that
 `CppCall` exposes no chapter/scene/choice/QTE getters — only lifecycle
@@ -184,8 +184,7 @@ event- and value-driven facade over the traffic the engine already generates:
 - **Chapter/checkpoint identity** comes from the engine's own save-path strings,
   written through `SetVariableString`:
   `Game/Chapters/<chapter>` and `Game/Checkpoints/<chapter>/<checkpoint>`.
-  Those are the same values the save system stores in `fInternalSave`, and they
-  are plain strings, so no game-derived GUID constant is shipped. The bare
+  Those are the same values the save system stores in `fInternalSave`. The bare
   `Game/Checkpoints/Checkpoint` autosave (no chapter segment) is ignored.
 
 The implemented surface is deliberately small:
@@ -217,13 +216,83 @@ Events delivered to `OnEvent` are tables:
 the default mask `0xBF` has both. With CppCall disabled the read-only core has no
 source and returns empty state.
 
+### 4.1 `DBH.Game.Vars` (0.12.0)
+
+GUID-keyed access to `GC_VARIABLE_CONTAINER`, the service the game's own scripts
+use for relationship and deviance values. This is a different store from
+`GS_GLOBAL_VARIABLES` (`DBH.GlobalVariable` / `DBH.SetGlobalVariable`): that one
+is keyed by human-readable names and only has int/bool setters, while
+`GC_VARIABLE_CONTAINER` is keyed by `(GUID, object)` and supports float, int,
+bool and string.
+
+The GUIDs and holder-object names are identifiers taken from the shipped
+relation/deviance scripts. They are facts needed for interoperability, not
+script source, so DBHook ships them as constants instead of discovering them at
+runtime. No extracted script bodies or assets are part of the repository.
+
+Generic surface. Typed getters are preferred; `Get` tries float, int, bool,
+string in that order:
+
+```lua
+DBH.Game.Vars.GetFloat(guid, obj)
+DBH.Game.Vars.GetInt(guid, obj)
+DBH.Game.Vars.GetBool(guid, obj)
+DBH.Game.Vars.GetString(guid, obj)
+DBH.Game.Vars.Get(guid, obj)
+
+DBH.Game.Vars.SetFloat(guid, obj, value)
+DBH.Game.Vars.SetInt(guid, obj, value)
+DBH.Game.Vars.SetBool(guid, obj, value)
+DBH.Game.Vars.SetString(guid, obj, value)
+DBH.Game.Vars.Set(guid, obj, value)   -- integral numbers become Int; use SetFloat for scores
+```
+
+`obj` is a holder handle (`QDScript.GO_<hash>[""]`), a `QDScript` global name
+such as `"GO_c368f8ca69bd9565"`, or a raw handle. At the engine boundary getters
+take `(guid, obj)` while setters take `(guid, value, obj)`; the wrappers keep the
+`(guid, obj, value)` order shown above.
+
+Named relationships, backed by the eight-script registry:
+
+```lua
+DBH.Game.Vars.RelationIds()          -- sorted ids
+DBH.Game.Vars.GetRelation(id)        -- score float
+DBH.Game.Vars.SetRelation(id, value) -- score + previous-score threshold
+DBH.Game.Vars.AddRelation(id, delta) -- read-modify-write
+DBH.Game.Vars.GetRelationInfo(id)    -- { id, score, threshold, tier, flag }
+DBH.Game.Vars.GetEntry(id)           -- raw GUID/object entry
+```
+
+Ids: `connor_hank`, `connor_amanda`, `connor_deviance`, `kara_alice`,
+`kara_luther`, `markus_josh`, `markus_north`, `markus_simon`; short aliases
+`hank`, `amanda`, `deviance`, `alice`, `luther`, `josh`, `north`, `simon`.
+
+Every relationship score lives on `GO_15d77ed32e94a855`. The per-character
+threshold/tier holder and the shared bool holder are recorded in
+`DBH.Game.Vars.Entries`. `SetRelation` also writes the threshold variable that
+the scripts use for their UI delta. The dynamic `game_object` mirror
+(`d30194a5-ba08-4495-a382-890c6c04378a`) and the shared bookkeeping ints and
+strings are not writable through this surface because their object is not
+statically addressable.
+
+Writes are verified live (score round-trip `25 → -1 → 25`, threshold mirrored).
+They are safe during gameplay and from the pause menu, but should not be issued
+while a chapter or scene is loading: the engine rebuilds the variable container
+during that transition, and a write that lands inside it can fault. Reads are
+safe at any time after the first frame.
+
+`DBH.Game.Vars` resolves the container and holder globals lazily on each call,
+so the first call works as soon as the `QDScript.GO_*` globals exist. It must be
+called from `DBH.OnFrame` / `DBH.Game.OnEvent`, **not from a mod's top-level
+chunk**: mods load during DBH bootstrap (or a hot reload), both of which run
+inside a DBHook detour, and issuing a `CppCall` from there wedges the Lua thread
+(the game keeps rendering but never ticks). During mod load the wrappers refuse — getters return
+`nil`, setters return `false, 'not available during mod load'` — and log one
+warning.
+
 The remaining modules are **design notes, not shipped**:
 
 ```lua
-DBH.Game.Vars             -- named game/script variables
-DBH.Game.Vars.Get("SoftwareInstability")
-DBH.Game.Vars.Set("HankRelationship", 50)
-
 DBH.Game.Choices          -- active choices and timers
 DBH.Game.Choices.GetActive()
 DBH.Game.Choices.SetTimer(seconds)
@@ -247,22 +316,22 @@ DBH.Game.Flow.LoadChapter(id)
 
 Layering:
 
-1. **Read-only first.** Done in 0.11.0 for chapter/checkpoint/scene/scan/pause.
-   The remaining read-only pieces (choice/QTE state) need the native user-action
-   and Mpar objects, not a new `CppCall` getter.
+1. **Read-only first.** Done in 0.11.0 for chapter/checkpoint/scene/scan/pause;
+   `DBH.Game.Vars` added GUID-keyed reads and writes in 0.12.0. The remaining
+   read-only pieces (choice/QTE state) need the native user-action and Mpar
+   objects, not a new `CppCall` getter.
 2. **Typed actions.** One documented function per operation, with validation
    and a clear failure return.
 3. **Experimental native layer.** Keep risky or unrecovered operations behind
    `DBH.Dev` or plugin-only APIs, not in the public `DBH.Game` surface.
 
 `DBH.SetGlobalVariable(name, value)` (0.10.0) remains the owner-less global
-store writer and is the first building block for `DBH.Game.Vars`. It only
-supports int/bool because `GS_GLOBAL_VARIABLES` has no float/string setter.
+store writer (`GS_GLOBAL_VARIABLES`, int/bool only). It is separate from
+`DBH.Game.Vars`, which targets `GC_VARIABLE_CONTAINER` by GUID.
 
-`SetSoftwareInstability` and `SetHankRelationship` belong under
-`DBH.Game.Vars` or a future relationship module, not at the top level. Camera,
-noclip, and teleport belong under `Camera` / `Actors`. Choice timers and QTEs
-belong under `Choices` / `QTE`. Chapters and checkpoints belong under `Flow`.
+`DBH.Game.Vars.SetRelation` is the relationship writer. Camera, noclip and
+teleport belong under `Camera` / `Actors`. Choice timers and QTEs belong under
+`Choices` / `QTE`. Chapters and checkpoints belong under `Flow`.
 
 Do not add a generic `DBH.Native` or arbitrary native-call escape hatch yet.
 

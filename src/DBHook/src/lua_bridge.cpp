@@ -677,10 +677,10 @@ const char* const kBootSrc =
     "  return false, tostring(e)\n"
     "end\n"
     // --- DBH.Game ------------------------------------------------------------
-    // Read-only. Lifecycle events are queued by the CppCall detour (hook bit
-    // 32). Chapter/checkpoint identity is taken from the engine's own save-path
-    // strings ("Game/Chapters/..." and "Game/Checkpoints/..."), never from a
-    // shipped game-derived GUID.
+    // Read-only lifecycle state plus GUID-keyed variable access. Lifecycle
+    // events are queued by the CppCall detour (hook bit 32); chapter/checkpoint
+    // identity comes from the engine's own save-path strings
+    // ("Game/Chapters/..." and "Game/Checkpoints/...").
     "DBH.Game = DBH.Game or {}\n"
     "local G = DBH.Game\n"
     "G._subs = G._subs or {}\n"
@@ -726,6 +726,196 @@ const char* const kBootSrc =
     "  m[#m + 1] = fn\n"
     "  interest()\n"
     "  return #m\n"
+    "end\n"
+    // --- DBH.Game.Vars -------------------------------------------------------
+    // GUID-keyed access to GC_VARIABLE_CONTAINER, the service the game scripts
+    // use for relationship scores. The GUIDs and holder-object names are
+    // identifiers copied from the shipped relation/deviance scripts; no script
+    // bodies are shipped. The container is resolved at call time because the
+    // QDScript.GO_* globals do not exist yet when mods load.
+    "G.Vars = G.Vars or {}\n"
+    "local V = G.Vars\n"
+    "V.Entries = V.Entries or {\n"
+    "  ['connor_hank'] = { score='173686f9-8215-45ac-8300-3e9881b1e0f9',\n"
+    "    threshold='190aa841-1a3c-4462-b0b2-73c9d554c817',\n"
+    "    tier='c5624f11-7b95-4d77-ab5a-2bdf7607801a',\n"
+    "    flag='f1469e5d-bc54-42db-8d8f-0cef322d98f1', holder='GO_c368f8ca69bd9565' },\n"
+    "  ['connor_amanda'] = { score='33d02dc6-63e1-4df5-a43c-e3d953e01aef',\n"
+    "    threshold='50cc4957-876e-44c1-80a7-c3e02a80f273',\n"
+    "    tier='3178722d-d49c-46fc-aec5-7ebb7d38e299',\n"
+    "    flag='cf4c1412-efc6-4b07-9046-d1d51f9eb34b', holder='GO_86de058a9b2d12c5' },\n"
+    "  ['connor_deviance'] = { score='07695043-4041-4776-9e8b-150918b91ce9',\n"
+    "    threshold='b0df1e8c-96f4-47c8-9cf0-2adb7c342382',\n"
+    "    tier='2600c217-6bc3-4388-b36a-1f6bedda2d2c',\n"
+    "    flag='60ff2629-522e-426c-9cbc-829a0263fbab', holder='GO_c44205f6fd2c91af' },\n"
+    "  ['kara_alice'] = { score='87ecdb48-f64b-4f18-a90a-9e6d97e33fce',\n"
+    "    threshold='fb8c83b8-2652-4bd7-ae6b-39f7552b68a5',\n"
+    "    tier='569db1e3-ff95-4dd7-96df-6ea012ebd8bb',\n"
+    "    flag='c7083f8c-5347-4ea2-aab6-fc6a837bc4cd', holder='GO_155349ad80e9b79f' },\n"
+    "  ['kara_luther'] = { score='8633732f-b728-423f-8366-d963d14aa284',\n"
+    "    threshold='ce006906-f55a-4dd7-8d42-f4a37c4bbc26',\n"
+    "    tier='6bc940b5-71bc-4756-906b-0a048cd6cccc',\n"
+    "    flag='35466112-2b56-4e0a-9bf3-1b8ef9620cb6', holder='GO_33accccf113d52ff' },\n"
+    "  ['markus_josh'] = { score='838c1ed9-a75c-46b0-a735-120a9ca4ca92',\n"
+    "    threshold='c83ddc6f-b42c-4f32-b212-744f6fec8c39',\n"
+    "    tier='236c730d-aa87-4101-b7f0-1964aca5ca78',\n"
+    "    flag='afea1040-3097-4ca6-b63b-8e5237104e8b', holder='GO_b6f235d10252856a' },\n"
+    "  ['markus_north'] = { score='0a361a3d-4cfb-4cbd-abb1-950d8d724b0e',\n"
+    "    threshold='4b6a812f-9dee-42b6-ba0b-74ce1f3d89d6',\n"
+    "    tier='e15bdb40-b70b-4ffd-8453-0060f08e8fc3',\n"
+    "    flag='c572baf6-b289-41fd-8ff2-9ec3450f626b', holder='GO_c342b3f33affdfd5' },\n"
+    "  ['markus_simon'] = { score='eb49d44e-43ef-46be-a2e8-accff3b29528',\n"
+    "    threshold='441a7c90-5791-4df9-a882-f5361e99f4fb',\n"
+    "    tier='13b678b7-8fe5-4942-b444-7738f6235e41',\n"
+    "    flag='d3172bce-906e-49c7-acd3-0b8b1011889e', holder='GO_cdf9039ae99e5882' },\n"
+    "}\n"
+    "local rel_aliases = { hank='connor_hank', amanda='connor_amanda',\n"
+    "  deviance='connor_deviance', alice='kara_alice', luther='kara_luther',\n"
+    "  josh='markus_josh', north='markus_north', simon='markus_simon' }\n"
+    "local score_obj = 'GO_15d77ed32e94a855'\n"
+    "local flag_obj = 'GO_9494ac0ff3da2456'\n"
+    "local function vars_svc()\n"
+    "  if type(QDScript) ~= 'table' then return nil end\n"
+    "  local c = QDScript.GC_VARIABLE_CONTAINER\n"
+    "  if type(c) ~= 'table' then return nil end\n"
+    "  return c['']\n"
+    "end\n"
+    "local function vars_obj(ref)\n"
+    "  if ref == nil then return nil end\n"
+    "  if type(ref) ~= 'string' then return ref end\n"
+    "  if type(QDScript) ~= 'table' then return nil end\n"
+    "  local go = QDScript[ref]\n"
+    "  if type(go) ~= 'table' then return nil end\n"
+    "  return go['']\n"
+    "end\n"
+    "local function vars_ready()\n"
+    // Engine CppCall is not safe while mods are still loading: the bridge is
+    // bootstrapping inside the CppCall detour, and a mod top-level chunk that
+    // calls CppCall there wedges the Lua thread (observed live: the log stops
+    // and the game keeps rendering but never ticks). Fail cleanly instead.
+    "  if DBH._booting then\n"
+    "    if not DBH._boot_warn then\n"
+    "      DBH._boot_warn = true\n"
+    "      DBH.Log('DBH.Game.Vars: not available during mod load; call it from ' ..\n"
+    "        'DBH.OnFrame/DBH.Game.OnEvent instead')\n"
+    "    end\n"
+    "    return false\n"
+    "  end\n"
+    "  return true\n"
+    "end\n"
+    "local function vars_get(guid, obj, method)\n"
+    "  if not vars_ready() then return nil end\n"
+    "  local svc = vars_svc()\n"
+    "  if not svc or type(guid) ~= 'string' then return nil end\n"
+    "  local o = vars_obj(obj)\n"
+    "  if o == nil then return nil end\n"
+    "  local ok, v = pcall(CppCall, svc, method, guid, o)\n"
+    "  if ok then return v end\n"
+    "  return nil\n"
+    "end\n"
+    // Setters take (guid, value, obj) while getters take (guid, obj); the
+    // engine's own scripts are the reference for that asymmetry.
+    "local function vars_set(guid, obj, method, value)\n"
+    "  if not vars_ready() then return false, 'not available during mod load' end\n"
+    "  local svc = vars_svc()\n"
+    "  if not svc then return false, 'variable container unavailable' end\n"
+    "  if type(guid) ~= 'string' then return false, 'guid must be a string' end\n"
+    "  local o = vars_obj(obj)\n"
+    "  if o == nil then return false, 'holder object unavailable' end\n"
+    "  local ok, e = pcall(CppCall, svc, method, guid, value, o)\n"
+    "  if ok then return true end\n"
+    "  return false, tostring(e)\n"
+    "end\n"
+    "function V.GetFloat(guid, obj) return vars_get(guid, obj, 'GetVariableFloat') end\n"
+    "function V.GetInt(guid, obj) return vars_get(guid, obj, 'GetVariableInt') end\n"
+    "function V.GetBool(guid, obj) return vars_get(guid, obj, 'GetVariableBool') end\n"
+    "function V.GetString(guid, obj) return vars_get(guid, obj, 'GetVariableString') end\n"
+    "function V.SetFloat(guid, obj, value)\n"
+    "  if type(value) ~= 'number' then return false, 'value must be a number' end\n"
+    "  return vars_set(guid, obj, 'SetVariableFloat', value)\n"
+    "end\n"
+    "function V.SetInt(guid, obj, value)\n"
+    "  if type(value) ~= 'number' then return false, 'value must be a number' end\n"
+    "  return vars_set(guid, obj, 'SetVariableInt', math.floor(value))\n"
+    "end\n"
+    "function V.SetBool(guid, obj, value)\n"
+    "  if type(value) ~= 'boolean' then return false, 'value must be a boolean' end\n"
+    "  return vars_set(guid, obj, 'SetVariableBool', value)\n"
+    "end\n"
+    "function V.SetString(guid, obj, value)\n"
+    "  if type(value) ~= 'string' then return false, 'value must be a string' end\n"
+    "  return vars_set(guid, obj, 'SetVariableString', value)\n"
+    "end\n"
+    // Untyped convenience: typed getters are unambiguous; Get tries each type in
+    // turn. A number is written as Int when it is integral, so use SetFloat for
+    // relationship scores.
+    "function V.Get(guid, obj)\n"
+    "  local v = V.GetFloat(guid, obj)\n"
+    "  if v ~= nil then return v end\n"
+    "  v = V.GetInt(guid, obj)\n"
+    "  if v ~= nil then return v end\n"
+    "  v = V.GetBool(guid, obj)\n"
+    "  if v ~= nil then return v end\n"
+    "  return V.GetString(guid, obj)\n"
+    "end\n"
+    "function V.Set(guid, obj, value)\n"
+    "  local t = type(value)\n"
+    "  if t == 'boolean' then return V.SetBool(guid, obj, value) end\n"
+    "  if t == 'string' then return V.SetString(guid, obj, value) end\n"
+    "  if t ~= 'number' then return false, 'unsupported value type: ' .. t end\n"
+    "  if value ~= value or value == math.huge or value == -math.huge then\n"
+    "    return false, 'value must be finite'\n"
+    "  end\n"
+    "  if value == math.floor(value) then return V.SetInt(guid, obj, value) end\n"
+    "  return V.SetFloat(guid, obj, value)\n"
+    "end\n"
+    "local function rel_entry(id)\n"
+    "  if type(id) ~= 'string' then return nil end\n"
+    "  return V.Entries[rel_aliases[id] or id]\n"
+    "end\n"
+    "function V.RelationIds()\n"
+    "  local out = {}\n"
+    "  for id in pairs(V.Entries) do out[#out + 1] = id end\n"
+    "  table.sort(out)\n"
+    "  return out\n"
+    "end\n"
+    "function V.GetEntry(id)\n"
+    "  local e = rel_entry(id)\n"
+    "  if not e then return nil end\n"
+    "  local t = {}\n"
+    "  for k, v in pairs(e) do t[k] = v end\n"
+    "  t.id = rel_aliases[id] or id\n"
+    "  return t\n"
+    "end\n"
+    "function V.GetRelation(id)\n"
+    "  local e = rel_entry(id)\n"
+    "  if not e then return nil end\n"
+    "  return V.GetFloat(e.score, score_obj)\n"
+    "end\n"
+    "function V.SetRelation(id, value)\n"
+    "  local e = rel_entry(id)\n"
+    "  if not e then return false, 'unknown relation' end\n"
+    "  if type(value) ~= 'number' then return false, 'value must be a number' end\n"
+    "  local ok, err = V.SetFloat(e.score, score_obj, value)\n"
+    "  if not ok then return false, err end\n"
+    // The engine keeps the previous score in the threshold variable for its UI
+    // delta; mirror that so the next script read sees a consistent pair.
+    "  V.SetFloat(e.threshold, e.holder, value)\n"
+    "  return true\n"
+    "end\n"
+    "function V.AddRelation(id, delta)\n"
+    "  local cur = V.GetRelation(id)\n"
+    "  if cur == nil then return false, 'relation unavailable' end\n"
+    "  return V.SetRelation(id, cur + (tonumber(delta) or 0))\n"
+    "end\n"
+    "function V.GetRelationInfo(id)\n"
+    "  local e = rel_entry(id)\n"
+    "  if not e then return nil end\n"
+    "  return { id = rel_aliases[id] or id,\n"
+    "    score = V.GetFloat(e.score, score_obj),\n"
+    "    threshold = V.GetFloat(e.threshold, e.holder),\n"
+    "    tier = V.GetInt(e.tier, e.holder),\n"
+    "    flag = V.GetBool(e.flag, flag_obj) }\n"
     "end\n"
     // Frame dispatch. Defined once here rather than rebuilt per frame: the tick
     // chunk then only has to say `DBH._tick(<frame>)`, so the loop is parsed
@@ -810,6 +1000,10 @@ const char* const kBootSrc =
     "    end\n"
     "  end\n"
     "end\n"
+    // Mods are loaded next, still inside this bootstrap. Keep the flag set
+    // until LoadMods finishes so DBH.Game.Vars cannot issue a CppCall from a
+    // mod's top-level chunk.
+    "DBH._booting = true\n"
     "return true\n";
 
 bool Bootstrap(void* L) {
@@ -1093,6 +1287,12 @@ bool RunOneMod(void* L, const std::wstring& full, const std::string& name) {
   }
   const int top0 = LuaGetTop(L);
   bool ok = true;
+  // A mod's top-level chunk must not issue a CppCall: it runs inside DBH's own
+  // dispatch (bootstrap or frame tick), and the engine's Lua call wedges the
+  // thread there. DBH.Game.Vars checks this flag; direct `CppCall` in a
+  // top-level chunk is still the mod author's risk.
+  RunLuaSource(L, "DBH._booting = true\n", std::strlen("DBH._booting = true\n"),
+               "=dbh_mod_boot");
   const std::size_t env_len = std::strlen(kModEnvSrc);
   if (LoadChunk(L, kModEnvSrc, env_len, "=dbh_mod_env") != 0) {
     LogError("lua_bridge: mod env wrapper failed to load: %s", TopError(L));
@@ -1118,6 +1318,8 @@ bool RunOneMod(void* L, const std::wstring& full, const std::string& name) {
     }
   }
   LuaSetTop(L, top0);
+  RunLuaSource(L, "DBH._booting = nil\n", std::strlen("DBH._booting = nil\n"),
+               "=dbh_mod_boot");
   ClearLoadingMod(L);
   return ok;
 }
@@ -1420,6 +1622,8 @@ void LuaBridgeOnCppCall(void* L) {
               static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(L)),
               static_cast<unsigned long>(g_lua_thread));
       LoadMods(L);
+      const char* boot_done = "DBH._booting = nil\n";
+      RunLuaSource(L, boot_done, std::strlen(boot_done), "=dbh_boot_done");
       g_last_tick_frame = HookFrameCount();
     }
     return;

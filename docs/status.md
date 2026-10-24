@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.11.0`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.12.0`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -135,14 +135,35 @@ the code wins — and `tools/check_docs.py` will flag it.
   is no longer shipped. Release checklist: extract both archives into the game
   folder with **Replace** on `DXGI Helper.dll`, verify `mods\ps_buttons.lua` exists,
   and confirm `DBHook.log` reports `scanned mods folder: 1 loaded`.
+- **0.11.0** — **`DBH.Game` read-only core.** New `game_state.cpp` turns CppCall
+  traffic into lifecycle state: `SceneStart/End`, `SubSceneStart/End`,
+  `PauseStart/End`, `MindPalaceStart/End`, `Analyze`, `Reconstruct`. Chapter and
+  checkpoint identity come from the engine's own save-path strings
+  (`Game/Chapters/...`, `Game/Checkpoints/...`), not from native getters.
+  Surface: `GetChapterId`, `GetCheckpoint`, `GetSceneName`, `IsSceneActive`,
+  `IsScanMode`, `IsPaused`, `GetState`, `OnEvent`. Live-verified in
+  `05C START SHELTER`: `chapter=0501C The Nest`,
+  `checkpoint=05C LAST RECONSTRUCT DONE`.
+- **0.12.0** — **`DBH.Game.Vars`.** GUID-keyed read/write access to
+  `GC_VARIABLE_CONTAINER` (float/int/bool/string), plus a built-in registry of
+  the eight relationship/deviance entries taken from the shipped scripts:
+  `GetRelation`, `SetRelation`, `AddRelation`, `GetRelationInfo`, `GetEntry`,
+  `RelationIds`. `SetRelation` also writes the previous-score threshold so the
+  game's UI delta stays consistent. Constants are identifiers (GUIDs and holder
+  object names), not script source; `docs/DetroitSDK-Plan.md` S6 now says so
+  explicitly. Writes are verified live (score round-trip `25 → -1 → 25`, threshold
+  mirrored). Vars calls are refused during mod load — bootstrap and hot reload
+  both run inside a DBHook detour, and a `CppCall` from there wedges the Lua
+  thread — so mods must call them from `DBH.OnFrame` / `DBH.Game.OnEvent`.
 
 ## Open work
 
 1. **Map the `CppCall` surface** and validate DBH's read path against the engine
    (Phase 4 goal). `GetCI` (the hottest call, 60,061 static sites) remains
    unresolved — no single statically-readable handler.
-2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)`, `DBH.Settings`, and
-   a live-state helper are **planned, not implemented**.
+2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
+   remain **planned**. The live-state helper is shipped as `DBH.Game` (0.11.0)
+   with `DBH.Game.Vars` (0.12.0).
 3. **Plugin-module fault guard** — extend `InSelf` to registered plugin image
    ranges so a plugin that faults in its own code is recovered (audit D4).
 4. **Script override question** — **answered and done** (M2 + M5): shipped

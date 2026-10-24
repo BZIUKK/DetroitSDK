@@ -158,6 +158,8 @@ Phase-by-phase state, evidence, and open work: **`docs/status.md`**.
 - Keep tooling free/open; credit prior art (`QD.BIG.Tool`, the randomizer, deadray catalog).
 - **MIT-licensed** repository. Keep third-party notices (`third_party/minhook` is
   BSD-2); do not bundle GPL/copyleft tooling.
-- **Never commit game-derived data** — the game's scripts and assets are Quantic
-  Dream's copyrighted content; extracted/decompiled output stays under gitignored
-  paths (`game/`, `out/`).
+- **No game assets or script bodies in the repository.** Extracted/decompiled
+  output stays under gitignored paths (`game/`, `out/`). Identifiers needed for
+  interoperability (GUIDs, variable names, object hashes, labels) are facts, not
+  expressive content: ship them as constants in our own code rather than
+  reverse-engineering them at runtime.
