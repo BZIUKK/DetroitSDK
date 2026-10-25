@@ -22,14 +22,14 @@ surfaces look like. This is the **current** reference; the chronological history
 |---|---|---|
 | AOB scanner | `src/DBHSDK/src/aob.cpp`, `include/dbhsdk/aob.h` | IDA-style pattern parse/scan over a mapped module image |
 | Version DB | `src/DBHSDK/src/version_db.cpp`, `include/dbhsdk/version_db.h` | `exe sha256 -> {rva, aob, aob_offset}` anchors; RVA-verify then scan fallback |
-| Runtime resolver | `src/DBHook/src/runtime.{h,cpp}` | resolves every anchor once; reads the live scheduler |
-| Hook engine | `src/DBHook/src/hook_engine.{h,cpp}` | MinHook wrapper; CFG-aware; tracks installed hooks |
-| Detours | `src/DBHook/src/hooks.{h,cpp}` | the hook set (section 3) |
-| Audio filter | `src/DBHook/src/audio.{h,cpp}`, `src/DBHook/src/audio_events.h` | native post blocklist, `DBH.Audio` state, lock-free post ring |
-| Assembly thunks | `src/DBHook/src/thunks.S` | mid-function / arity-agnostic detours |
-| Event bus | `src/DBHook/src/event_bus.{h,cpp}` | allocation-free typed pub/sub |
-| Crash guard | `src/DBHook/src/guard.{h,cpp}` | first-chance VEH scoped to `DBHook.dll` |
-| Plugin ABI + host | `src/DBHook/include/dbh/plugin_api.h`, `src/DBHook/src/plugin_host.{h,cpp}` | C ABI; loads `plugins\*.dll` next to `DBHook.dll` |
+| Runtime resolver | `src/DBHook/src/runtime/runtime.{h,cpp}` | resolves every anchor once; reads the live scheduler |
+| Hook engine | `src/DBHook/src/core/hook_engine.{h,cpp}` | MinHook wrapper; CFG-aware; tracks installed hooks |
+| Detours | `src/DBHook/src/core/hooks.{h,cpp}` | the hook set (section 3) |
+| Audio filter | `src/DBHook/src/audio/audio.{h,cpp}`, `src/DBHook/src/audio/audio_events.h` | native post blocklist, `DBH.Audio` state, lock-free post ring |
+| Assembly thunks | `src/DBHook/src/asm/thunks.S` | mid-function / arity-agnostic detours |
+| Event bus | `src/DBHook/src/event/event_bus.{h,cpp}` | allocation-free typed pub/sub |
+| Crash guard | `src/DBHook/src/guard/guard.{h,cpp}` | first-chance VEH scoped to `DBHook.dll` |
+| Plugin ABI + host | `src/DBHook/include/dbh/plugin_api.h`, `src/DBHook/src/plugin/plugin_host.{h,cpp}` | C ABI; loads `plugins\*.dll` next to `DBHook.dll` |
 | Sample plugin | `src/DBHPluginSample/` | consumes frame + script events |
 | Anchor verifier | `tools/verify_anchors.cpp` | offline version-DB validation |
 | Vendor | `third_party/minhook` | MinHook (BSD-2) built as static lib `minhook` |

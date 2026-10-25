@@ -10,6 +10,7 @@ the code wins — and `tools/check_docs.py` will flag it.
   retail, x64, offline single-player.
 - **Version key (SHA-256):**
   `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`.
+- **Source structure:** DBHook `src/` reorganized into domain subfolders (`core/`, `guard/`, `audio/`, `lua/`, `event/`, `plugin/`, `runtime/`, `asm/`) — flat layout eliminated.
 - **Toolchain:** MinGW-w64 UCRT (gcc/g++ 16.1.0) verified; the MSVC path is
   retained but unverified.
 - **License:** MIT (the target for the public release; the root `LICENSE` file is

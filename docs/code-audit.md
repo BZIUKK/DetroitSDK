@@ -1,6 +1,6 @@
 # Code audit — DetroitSDK
 
-Status: **complete** (findings applied; build + anchor verification green)
+Status: **complete** (findings applied; build + anchor verification green; restructuring complete; version 0.12.2)
 Date: 2026-10-16 (corrected 2026-10-25: rows 4-5 re-marked kept; new defect #4 added)
 Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
 Scope: the whole repository — `src/` (DBHook, DBHSDK, DBHLauncher, DBHProxy,
