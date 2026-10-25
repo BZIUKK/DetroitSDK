@@ -1,4 +1,5 @@
 #include "lua_bridge.h"
+#include "perf.h"
 
 #include <windows.h>
 
@@ -22,27 +23,6 @@
 
 namespace dbh {
 namespace {
-
-LONGLONG PerfFreq() {
-  static LONGLONG freq = [] {
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    return f.QuadPart;
-  }();
-  return freq;
-}
-
-LONGLONG PerfNow() {
-  LARGE_INTEGER c;
-  QueryPerformanceCounter(&c);
-  return c.QuadPart;
-}
-
-std::uint64_t PerfUs(LONGLONG a, LONGLONG b) {
-  const LONGLONG f = PerfFreq();
-  if (b <= a || f <= 0) return 0;
-  return static_cast<std::uint64_t>(((b - a) * 1000000) / f);
-}
 
 // Lua 5.1 C API, resolved from the version DB (see version_db.h).
 using LuaTolStringFn = const char* (*)(void* L, int idx, std::size_t* len);

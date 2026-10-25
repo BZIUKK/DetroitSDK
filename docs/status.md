@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.12.1`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.12.2`** (`src/DBHook/src/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -273,7 +273,7 @@ filter is inert until a mod enables it.
 | `docs/qdlua-tool.md` | QDLuaTool plan: extract / decompile / recompile / inject |
 | `docs/phase0-baseline.md` | toolchain + version key baseline |
 | `docs/phase2-injection.md` | injection paths + bootstrap |
-| `docs/code-audit.md` | the repository audit (archived record) |
+| `docs/code-audit.md` | the repository audit; corrections applied (rows 4/5 re-marked kept) |
 | `docs/archive/phase3-journal.md` | chronological engineering journal (provenance only) |
 
 ## Doc conventions

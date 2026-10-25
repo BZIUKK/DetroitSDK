@@ -8,28 +8,42 @@
 set(DBHOOK_ASM_SOURCES)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   enable_language(ASM)
-  set(DBHOOK_ASM_SOURCES src/thunks.S)
+  set(DBHOOK_ASM_SOURCES src/asm/thunks.S)
 endif()
 
 add_library(DBHook SHARED
-  src/dllmain.cpp
-  src/config.cpp
-  src/log.cpp
-  src/process_util.cpp
-  src/frame_watch.cpp
-  src/runtime.cpp
-  src/event_bus.cpp
-  src/guard.cpp
-  src/hook_engine.cpp
-  src/hooks.cpp
-  src/cppcall_diag.cpp
-  src/game_state.cpp
-  src/script_trace.cpp
-  src/audio.cpp
-  src/lua_bridge.cpp
-  src/plugin_host.cpp
-  src/bootstrap.cpp
+  src/core/dllmain.cpp
+  src/core/config.cpp
+  src/core/log.cpp
+  src/core/process_util.cpp
+  src/core/frame_watch.cpp
+  src/runtime/runtime.cpp
+  src/event/event_bus.cpp
+  src/guard/guard.cpp
+  src/core/hook_engine.cpp
+  src/core/hooks.cpp
+  src/core/cppcall_diag.cpp
+  src/core/game_state.cpp
+  src/event/script_trace.cpp
+  src/audio/audio.cpp
+  src/lua/lua_bridge.cpp
+  src/lua/perf.cpp
+  src/plugin/plugin_host.cpp
+  src/runtime/bootstrap.cpp
   ${DBHOOK_ASM_SOURCES}
+)
+
+target_include_directories(DBHook PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  src
+  src/core
+  src/guard
+  src/audio
+  src/lua
+  src/event
+  src/plugin
+  src/runtime
+  src/asm
 )
 
 target_include_directories(DBHook PRIVATE

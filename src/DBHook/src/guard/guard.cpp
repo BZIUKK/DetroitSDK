@@ -154,6 +154,19 @@ bool IsStackGrowth(const EXCEPTION_RECORD* er, std::uintptr_t rsp) {
   return addr != 0 && addr < rsp && addr + 0x2000 >= rsp;
 }
 
+// A fault is recoverable (counted by the guard) only if it is a genuine access
+// violation and not the kernel's stack-growth retry. MSVC's __except catches
+// every exception in scope, so this filter keeps non-faults - C++ exceptions the
+// engine raises on purpose, debug breaks, DBG_PRINTEXCEPTION_* - out of the
+// counter so it agrees with the VEH path (see VehHandler).
+bool IsRecoverableFault(EXCEPTION_POINTERS* ep) {
+  const EXCEPTION_RECORD* er = ep ? ep->ExceptionRecord : nullptr;
+  if (er == nullptr || er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return false;
+  if (er->NumberParameters < 2) return false;
+  const std::uintptr_t rsp = static_cast<std::uintptr_t>(ep->ContextRecord ? ep->ContextRecord->Rsp : 0);
+  return !IsStackGrowth(er, rsp);
+}
+
 // A fault outside DBHook is worth recovering for an opted-in frame only when it
 // is an access violation that is not stack growth; anything else (a C++
 // exception the engine raises and catches on purpose, a debug break) must keep
@@ -311,6 +324,8 @@ LONG CALLBACK VehHandler(EXCEPTION_POINTERS* ep) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
 
+  // Find an armed recovery frame on this thread. Only recover genuine AVs.
+  if (!IsRecoverableFault(ep)) return EXCEPTION_CONTINUE_SEARCH;
   // Find an armed recovery frame on this thread. The innermost frame wins.
   // Count only faults we actually recover, so a fault without an armed frame
   // (which propagates) is not double-counted by the SEH fallback.
@@ -483,10 +498,15 @@ bool GuardRun(void (*body)(void*), void* ctx) {
   t_frame = f.prev;
   return true;
 #else
+  // MSVC's __except catches *everything* in scope, not just access violations:
+  // a stack-growth AV (the kernel commits and retries) and a C++ exception the
+  // engine raises on purpose both land here. The VEH path filters them out
+  // (see VehHandler) so they never reach the recovery logic, and the fault
+  // counter must agree: count only a genuine, recoverable AV.
   __try {
     body(ctx);
     return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } __except (IsRecoverableFault(GetExceptionInformation())) {
     g_faults.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
@@ -529,7 +549,7 @@ bool GuardRunRecoveringForeign(void (*body)(void*), void* ctx, bool allow_foreig
   __try {
     body(ctx);
     return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } __except (IsRecoverableFault(GetExceptionInformation())) {
     g_faults.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
