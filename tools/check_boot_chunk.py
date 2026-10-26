@@ -7,7 +7,7 @@ Not a Lua parser - a tripwire for a mistyped literal.
 import re
 import sys
 
-SRC = r"src\DBHook\src\lua_bridge.cpp"
+SRC = r"src\DBHook\src\lua\lua_bridge.cpp"
 
 if len(sys.argv) > 1:
     # Check a plain .lua file directly instead of extracting an embedded chunk.

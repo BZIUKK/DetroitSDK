@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-VERSION_HEADER = REPO / "src" / "DBHook" / "src" / "dbh_version.h"
+VERSION_HEADER = REPO / "src" / "DBHook" / "src" / "core" / "dbh_version.h"
 STATUS_DOC = REPO / "docs" / "status.md"
 
 # Top-level directories whose relative paths a doc may cite.

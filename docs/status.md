@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.12.2`** (`src/DBHook/src/dbh_version.h`, macro
+- **Current build: DBH `0.12.4`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -62,11 +62,11 @@ the code wins — and `tools/check_docs.py` will flag it.
 - **0.7.7** — **`DBHook.ini`**: the startup settings (`trace_scripts`,
   `trace_script_filter`, `script_subst`, `no_mods`) can now come from a config
   file next to the game executable instead of exported `DBH_*` environment
-  variables, which still override it per-launch (`src/DBHook/src/config.cpp`,
+  variables, which still override it per-launch (`src/DBHook/src/core/config.cpp`,
   `ConfigGet`/`ConfigGetBool`). Lets a mod user keep substitution/trace settings
   without a shell wrapper.
 - **0.7.8** — **`DBHook.log` is truncated at startup** (one file per run) instead
-  of being appended to forever (`src/DBHook/src/log.cpp`, `LogInit`); the
+  of being appended to forever (`src/DBHook/src/core/log.cpp`, `LogInit`); the
   append-only file made successive sessions pile up in one log.
 - **0.8.0** — **native audio filter and `DBH.Audio`**. A GNU entry thunk detours
   the engine's shared post wrapper `FUN_1406aeca0` (RVA `0x6AECA0`, engine vtable
@@ -75,7 +75,7 @@ the code wins — and `tools/check_docs.py` will flag it.
   a mod opts in with `AddBlockedEvent` + `SetNativeFilter(true)`, or uses
   `SetMusicMuted(true)` (the native filter plus the generated `music-play`
   policy, with the script filter as fallback).
-  `src/DBHook/src/audio_events.h` is generated from `BigFile` metadata (656
+  `src/DBHook/src/audio/audio_events.h` is generated from `BigFile` metadata (656
   music-ish events, 66 music-play). The audio-thread path uses only atomics, a
   seqlock blocklist and a 256-slot ring; Lua drains it in `DBH._tick`. Script
   posts remain covered by the existing filter, now independently gated and
@@ -156,6 +156,34 @@ the code wins — and `tools/check_docs.py` will flag it.
   mirrored). Vars calls are refused during mod load — bootstrap and hot reload
   both run inside a DBHook detour, and a `CppCall` from there wedges the Lua
   thread — so mods must call them from `DBH.OnFrame` / `DBH.Game.OnEvent`.
+- **0.12.3** — **camera plumbing + `DBH.Input`.** `DBH.Game.Camera` now resolves
+  the 4003 viewport and the 4204 director separately through the shipped
+  `opts:GetCameraDirector(1)` call, exposes `IsReady`, `GetViewportInfo`,
+  `GetDirectorInfo`, `GetBehavior`, `SwitchNext`, `SwitchPrev`, `GetCamFOV`,
+  `GetCameraPosition`, `GetCameraBehavior`, `SetBehavior`, `SetFreeCam` and
+  `IsFreeCam`, and gates every viewport call on the null-checked director lookup.
+  The undefined `com` helper and the wrong-receiver director calls are gone.
+  `DBH.Input` adds `IsKeyDown`, `WasPressed` and `WasReleased` backed by Win32
+  `GetAsyncKeyState` (poll-only; no input hook), and `DBH.LogFlush` exposes the
+  logger's synchronous drain for crash breadcrumbs. `mods/freecam.lua` now uses
+  a C-key edge toggle through the new API. See `docs/dbh-namespace.md` and
+  `docs/hooks.md` S8.
+- **0.12.4** — **camera readiness is identity-validated.** The 0.12.3 gate
+  accepted any non-nil `GetCameraDirector(1)` result. A live probe at a chapter
+  load showed the engine returning a non-nil wrapper for the `GM Display`
+  viewport (`view name='GM Display', type=4003, id=-5`; director identity
+  `nil/nil/nil`), so `IsReady()` returned true and `ViewportGetCamFOV` faulted at
+  `exe+0x857de5` (read `0x19c`). `cam_state()` now validates the gameplay pair
+  (`view` type 4003 / id -1, `dir` type 4204 / non-empty name) and caches the
+  result per frame; `IsReady()` and every viewport method require it. A
+  transition line logs the raw identities on change. The three 24.10 dumps
+  confirm the separate `ViewportMakeFreeCam` fault at `exe+0x84130d` (read
+  `0x1f0`), which is why the viewport methods stay behind the gate.
+  A follow-up live experiment supplied `GetCameraBehavior()` as the second
+  argument to `ViewportMakeFreeCam` (15 calls): every call was fault-free but
+  behavior, FOV and the rendered camera were unchanged. The path is parked as
+  photo/debug-context-specific; keep `mods\freecam.lua` disabled. The read-only
+  camera API and `DBH.Input` remain supported.
 
 ## Open work
 
@@ -227,7 +255,7 @@ the code wins — and `tools/check_docs.py` will flag it.
    public artifact** is the standalone Unlock Frame Rate mod (DBHook bundled),
    distributed outside the repo; the repo/SDK itself is not public yet.
 9. **Native audio score filter** — **integrated in 0.8.0** as a version-keyed
-   hook plus a separate native-hash list (`src/DBHook/src/audio.cpp`,
+   hook plus a separate native-hash list (`src/DBHook/src/audio/audio.cpp`,
    `audio_events.h`). The custom list is empty by default, so no chapter-1 hash
    ships as a global mute. A live chapter-1 run blocked 25 native posts end to
    end. Remaining: per-chapter discovery and testing (chapters 2+), and a full
@@ -251,10 +279,11 @@ the legal/ethical scope; `docs/archive/phase3-journal.md` for the full history.
 ## Known limitations
 
 The authoritative list is `docs/hooks.md` section 10. In brief: `SendEvent` never
-fires in normal play; the guard does not catch faults inside plugin modules; the
-per-thread read cache assumes long-lived regions; `thunks.S` is GNU-as only (the
-MSVC build skips the task, registrar and audio thunk hooks); the native audio
-filter is inert until a mod enables it.
+fires in normal play; the guard does not catch faults inside plugin modules or
+native userdata method calls (only `CppCall` traffic is covered); the per-thread
+read cache assumes long-lived regions; `thunks.S` is GNU-as only (the MSVC build
+skips the task, registrar and audio thunk hooks); the native audio filter is
+inert until a mod enables it.
 
 ---
 

@@ -236,6 +236,28 @@ int LuaDbhLog(void* L) {
   return 0;
 }
 
+// Synchronous drain for crash breadcrumbs: a mod logs the line it is about to
+// attempt, flushes, and only then issues the engine call. Normal logging stays
+// async; this is only for the risky path.
+int LuaDbhLogFlush(void* /*L*/) {
+  LogFlush();
+  return 0;
+}
+
+// DBH.Input.IsKeyDown's native half. The Lua key map turns names into Win32
+// virtual-key numbers, which arrive here as a number (lua_tolstring formats it)
+// or as a raw "0x41"/"65" string. GetAsyncKeyState only observes state; it does
+// not hook, consume, or alter the engine's input.
+int LuaInputKeyDown(void* L) {
+  const char* s = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
+  if (s == nullptr) return LuaPushBool(L, false) ? 1 : 0;
+  char* end = nullptr;
+  const long vk = std::strtol(s, &end, 0);
+  if (end == s || vk <= 0 || vk > 0xFF) return LuaPushBool(L, false) ? 1 : 0;
+  const SHORT state = GetAsyncKeyState(static_cast<int>(vk));
+  return LuaPushBool(L, (state & 0x8000) != 0) ? 1 : 0;
+}
+
 // --- DBH.Handle(hex) / DBH.OwnerFor(serviceHex, name) -----------------------
 // The engine's Lua holds its service and object references as *lightuserdata*,
 // and the CppCall bridge expects exactly that, so a mod cannot pass a number or
@@ -406,9 +428,11 @@ int LuaDbhOwnerNeed(void* /*L*/) {
 const char* const kBootSrc =
     "local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,\n"
     "  astats, arecent, adrain, aconfig, ahash, interest, ownerneed,\n"
-    "  gamestate, gamedrain = ...\n"
+    "  gamestate, gamedrain, keydown, logflush = ...\n"
     "DBH = DBH or {}\n"
     "DBH.Log = log\n"
+    "DBH.LogFlush = logflush\n"
+    "DBH._keydown = keydown\n"
     "DBH.Handle = handle\n"
     "DBH.OwnerFor = ownerfor\n"
     "DBH._owner_need = ownerneed\n"
@@ -420,6 +444,65 @@ const char* const kBootSrc =
     "DBH._mods = DBH._mods or {}\n"
     "DBH._owners = DBH._owners or {}\n"
     "DBH._loading = nil\n"
+    // --- DBH.Input ------------------------------------------------------------
+    // Poll-only keyboard/mouse state, read with GetAsyncKeyState on the Lua
+    // thread. Names are mapped here so the C side accepts a virtual-key number.
+    // Press/release edges are sampled once per frame, so several mods can ask
+    // about the same key without consuming each other's edge.
+    "DBH.Input = DBH.Input or {}\n"
+    "local I = DBH.Input\n"
+    "local input_vk = {\n"
+    "  ['BACKSPACE']=0x08, ['TAB']=0x09, ['ENTER']=0x0D, ['RETURN']=0x0D,\n"
+    "  ['SHIFT']=0x10, ['CTRL']=0x11, ['CONTROL']=0x11, ['ALT']=0x12,\n"
+    "  ['PAUSE']=0x13, ['CAPSLOCK']=0x14, ['ESC']=0x1B, ['ESCAPE']=0x1B,\n"
+    "  ['SPACE']=0x20, ['PAGEUP']=0x21, ['PAGEDOWN']=0x22, ['END']=0x23,\n"
+    "  ['HOME']=0x24, ['LEFT']=0x25, ['UP']=0x26, ['RIGHT']=0x27,\n"
+    "  ['DOWN']=0x28, ['INSERT']=0x2D, ['DELETE']=0x2E,\n"
+    "  ['LSHIFT']=0xA0, ['RSHIFT']=0xA1, ['LCTRL']=0xA2, ['RCTRL']=0xA3,\n"
+    "  ['LALT']=0xA4, ['RALT']=0xA5, ['MOUSE1']=0x01, ['MOUSE2']=0x02,\n"
+    "  ['MOUSE3']=0x04, ['MOUSE4']=0x05, ['MOUSE5']=0x06,\n"
+    "}\n"
+    "for i = 1, 12 do input_vk['F' .. i] = 0x6F + i end\n"
+    "for i = 0, 9 do input_vk['NUMPAD' .. i] = 0x60 + i end\n"
+    "local function input_vk_of(name)\n"
+    "  if type(name) == 'number' then return name end\n"
+    "  if type(name) ~= 'string' then return nil end\n"
+    "  local u = name:upper()\n"
+    "  if input_vk[u] then return input_vk[u] end\n"
+    "  if #u == 1 then\n"
+    "    local b = u:byte()\n"
+    "    if (b >= 48 and b <= 57) or (b >= 65 and b <= 90) then return b end\n"
+    "  end\n"
+    "  return tonumber(u)\n"
+    "end\n"
+    "function I.IsKeyDown(name)\n"
+    "  local v = input_vk_of(name)\n"
+    "  if not v then return false end\n"
+    "  return keydown(v) == true\n"
+    "end\n"
+    "local input_prev, input_cur, input_edge_frame = {}, {}, nil\n"
+    "local function input_edge(v)\n"
+    "  local f = DBH._frame or -1\n"
+    "  if input_edge_frame ~= f then\n"
+    "    input_prev = input_cur\n"
+    "    input_cur = {}\n"
+    "    input_edge_frame = f\n"
+    "  end\n"
+    "  if input_cur[v] == nil then input_cur[v] = keydown(v) == true end\n"
+    "  return input_cur[v], input_prev[v] == true\n"
+    "end\n"
+    "function I.WasPressed(name)\n"
+    "  local v = input_vk_of(name)\n"
+    "  if not v then return false end\n"
+    "  local cur, prev = input_edge(v)\n"
+    "  return cur and not prev\n"
+    "end\n"
+    "function I.WasReleased(name)\n"
+    "  local v = input_vk_of(name)\n"
+    "  if not v then return false end\n"
+    "  local cur, prev = input_edge(v)\n"
+    "  return (not cur) and prev\n"
+    "end\n"
     // --- DBH.Audio -----------------------------------------------------------
     // C returns newline/tab separated text because the version DB carries no
     // lua_createtable/setfield; parsing here keeps the ABI to pushlstring only.
@@ -898,12 +981,16 @@ const char* const kBootSrc =
     "    flag = V.GetBool(e.flag, flag_obj) }\n"
     "end\n"
     // --- DBH.Game.Camera -------------------------------------------------------
-    // Thin wrapper around the CameraDirector ComInstance (nType 4204) and the
-    // viewport/options root (nType 4003). Both are reachable via the same
-    // variable container the engine uses for options (GO_4d4a19cbbd3d106e).
-    // Only read-safe or single-arg methods from the metatable are exposed.
+    // Two distinct objects share the options variable container:
+    //   * viewport/options root (nType 4003) - the Viewport* methods;
+    //   * camera director (nType 4204)      - the behavior/switch methods,
+    //     reached through the shipped `opts:GetCameraDirector(1)` call.
+    // The director accessor null-checks its viewport lookup; the Viewport*
+    // methods do not (a missing viewport faults at +0x1F0 or +0x520). So every
+    // viewport call is gated on a successful director resolve.
     "G.Camera = G.Camera or {}\n"
     "local C = G.Camera\n"
+    "local CAM_VIEW_GUID = '3980c151-6b07-4f42-b70e-70c1e167a021'\n"
     "local function cam_svc()\n"
     "  if type(QDScript) ~= 'table' then return nil end\n"
     "  local c = QDScript.GC_VARIABLE_CONTAINER\n"
@@ -916,16 +1003,7 @@ const char* const kBootSrc =
     "  if type(t) ~= 'table' then return nil end\n"
     "  return t['']\n"
     "end\n"
-    "local function cam_dir()\n"
-    "  local svc = cam_svc()\n"
-    "  local root = cam_root()\n"
-    "  if not svc or not root then return nil end\n"
-    "  local ok, ci = pcall(CppCall, svc, 'GetVariableComInstance',\n"
-    "    '3980c151-6b07-4f42-b70e-70c1e167a021', root)\n"
-    "  if not ok then return nil end\n"
-    "  return ci\n"
-    "end\n"
-    "local function cam_ready()\n"
+    "local function cam_boot_guard()\n"
     "  if DBH._booting then\n"
     "    if not DBH._boot_warn then\n"
     "      DBH._boot_warn = true\n"
@@ -936,82 +1014,191 @@ const char* const kBootSrc =
     "  end\n"
     "  return true\n"
     "end\n"
-    "function C.GetBehavior()\n"
-    "  if not cam_ready() then return nil end\n"
-    "  local ci = cam_dir()\n"
+    "local function cam_view()\n"
+    "  local svc, root = cam_svc(), cam_root()\n"
+    "  if not svc or not root then return nil end\n"
+    "  local ok, ci = pcall(CppCall, svc, 'GetVariableComInstance', CAM_VIEW_GUID, root)\n"
+    "  if not ok then return nil end\n"
+    "  return ci\n"
+    "end\n"
+    "local function cam_method(ci, name)\n"
     "  if not ci then return nil end\n"
-    "  local ok, v = pcall(ci.SwitchBehaviorGetIndex, ci)\n"
+    "  local mt = getmetatable(ci)\n"
+    "  if type(mt) ~= 'table' then return nil end\n"
+    "  local fn = mt[name]\n"
+    "  if type(fn) ~= 'function' then return nil end\n"
+    "  return fn\n"
+    "end\n"
+    "local function cam_info(ci)\n"
+    "  if not ci then return nil end\n"
+    "  local out = {}\n"
+    "  local keys = { 'GetName', 'GetType', 'GetID' }\n"
+    "  for i = 1, #keys do\n"
+    "    local fn = cam_method(ci, keys[i])\n"
+    "    if fn then\n"
+    "      local ok, v = pcall(fn, ci)\n"
+    "      if ok then out[keys[i]] = v end\n"
+    "    end\n"
+    "  end\n"
+    "  return out\n"
+    "end\n"
+    // A valid gameplay state is an identity pair, not just two non-nil
+    // userdata. GetCameraDirector(1) returns a wrapper for whatever 4003
+    // component is current; on the chapter-load 'GM Display' viewport that
+    // wrapper has no usable name/type/id and the Viewport* handlers fault.
+    "local function cam_valid(view, dir, vi, di)\n"
+    "  if not view or not dir or not vi or not di then return false end\n"
+    "  if vi.GetType ~= 4003 or vi.GetID ~= -1 then return false end\n"
+    "  if di.GetType ~= 4204 then return false end\n"
+    "  if type(di.GetName) ~= 'string' or #di.GetName == 0 then return false end\n"
+    "  return true\n"
+    "end\n"
+    "local function cam_id(t)\n"
+    "  if not t then return 'nil' end\n"
+    "  return tostring(t.GetName) .. '/' .. tostring(t.GetType) .. '/' .. tostring(t.GetID)\n"
+    "end\n"
+    "local cam_last_sig = nil\n"
+    "local function cam_log_state(view, dir, valid, vi, di)\n"
+    "  local sig = type(view) .. ':' .. cam_id(vi) .. '|' .. type(dir) .. ':' ..\n"
+    "    cam_id(di) .. '|' .. tostring(valid)\n"
+    "  if sig == cam_last_sig then return end\n"
+    "  cam_last_sig = sig\n"
+    "  DBH.Log('DBH.Game.Camera: state view=' .. type(view) .. '/' .. cam_id(vi) ..\n"
+    "    ' dir=' .. type(dir) .. '/' .. cam_id(di) .. ' valid=' .. tostring(valid) ..\n"
+    "    ' (want view 4003/-1, dir 4204/named)')\n"
+    "  if DBH.LogFlush then DBH.LogFlush() end\n"
+    "end\n"
+    // One resolve per frame. The cache holds the validated pair and the raw
+    // identities, so IsReady() and every viewport method see the same answer.
+    "local cam_frame, cam_view_ci, cam_dir_ci = nil, nil, nil\n"
+    "local cam_valid_flag, cam_view_info, cam_dir_info = false, nil, nil\n"
+    "local function cam_state()\n"
+    "  local f = DBH._frame\n"
+    "  if f ~= nil and cam_frame == f then\n"
+    "    return cam_view_ci, cam_dir_ci, cam_valid_flag, cam_view_info, cam_dir_info\n"
+    "  end\n"
+    "  local view = cam_view()\n"
+    "  local dir = nil\n"
+    "  local vi, di, valid = nil, nil, false\n"
+    "  if view then\n"
+    "    local ok, d = pcall(function() return view:GetCameraDirector(1) end)\n"
+    "    if ok then dir = d end\n"
+    "    vi = cam_info(view)\n"
+    "    if dir then di = cam_info(dir) end\n"
+    "    valid = cam_valid(view, dir, vi, di)\n"
+    "  end\n"
+    "  cam_log_state(view, dir, valid, vi, di)\n"
+    "  if f ~= nil then\n"
+    "    cam_frame, cam_view_ci, cam_dir_ci = f, view, dir\n"
+    "    cam_valid_flag, cam_view_info, cam_dir_info = valid, vi, di\n"
+    "  end\n"
+    "  return view, dir, valid, vi, di\n"
+    "end\n"
+    "function C.IsReady()\n"
+    "  if not cam_boot_guard() then return false end\n"
+    "  local _, _, valid = cam_state()\n"
+    "  return valid\n"
+    "end\n"
+    "function C.GetViewportInfo()\n"
+    "  if not cam_boot_guard() then return nil end\n"
+    "  local _, _, _, vi = cam_state()\n"
+    "  return vi\n"
+    "end\n"
+    "function C.GetDirectorInfo()\n"
+    "  if not cam_boot_guard() then return nil end\n"
+    "  local _, _, _, _, di = cam_state()\n"
+    "  return di\n"
+    "end\n"
+    // Director methods (4204), not viewport methods.
+    "function C.GetBehavior()\n"
+    "  if not cam_boot_guard() then return nil end\n"
+    "  local _, dir, valid = cam_state()\n"
+    "  if not valid then return nil end\n"
+    "  local fn = cam_method(dir, 'SwitchBehaviorGetIndex')\n"
+    "  if not fn then return nil end\n"
+    "  local ok, v = pcall(fn, dir)\n"
     "  if ok then return v end\n"
     "  return nil\n"
     "end\n"
     "function C.SwitchNext()\n"
-    "  if not cam_ready() then return false end\n"
-    "  local ci = cam_dir()\n"
-    "  if not ci then return false end\n"
-    "  local ok, e = pcall(ci.SwitchNextBehavior, ci)\n"
-    "  return ok\n"
+    "  if not cam_boot_guard() then return false end\n"
+    "  local _, dir, valid = cam_state()\n"
+    "  if not valid then return false end\n"
+    "  local fn = cam_method(dir, 'SwitchNextBehavior')\n"
+    "  if not fn then return false end\n"
+    "  return pcall(fn, dir)\n"
     "end\n"
     "function C.SwitchPrev()\n"
-    "  if not cam_ready() then return false end\n"
-    "  local ci = cam_dir()\n"
-    "  if not ci then return false end\n"
-    "  local ok, e = pcall(ci.SwitchPrevBehavior, ci)\n"
-    "  return ok\n"
+    "  if not cam_boot_guard() then return false end\n"
+    "  local _, dir, valid = cam_state()\n"
+    "  if not valid then return false end\n"
+    "  local fn = cam_method(dir, 'SwitchPrevBehavior')\n"
+    "  if not fn then return false end\n"
+    "  return pcall(fn, dir)\n"
     "end\n"
-    // Read-only viewport reads (index 1 — same shape as GetCameraDirector(1)).
+    // Viewport reads/writes use index 1 (same shape as GetCameraDirector(1)).
     "function C.GetCamFOV()\n"
-    "  if not cam_ready() then return nil end\n"
-    "  local opts = cam_root()\n"
-    "  if not opts then return nil end\n"
-    "  local ci = com('3980c151-6b07-4f42-b70e-70c1e167a021', opts)\n"
-    "  if not ci then return nil end\n"
-    "  local mt = getmetatable(ci)\n"
-    "  if type(mt) == 'table' and type(mt.ViewportGetCamFOV) == 'function' then\n"
-    "    local ok, v = pcall(ci.ViewportGetCamFOV, ci, 1)\n"
-    "    if ok then return v end\n"
-    "  end\n"
+    "  if not cam_boot_guard() then return nil end\n"
+    "  local view, _, valid = cam_state()\n"
+    "  if not valid then return nil end\n"
+    "  local fn = cam_method(view, 'ViewportGetCamFOV')\n"
+    "  if not fn then return nil end\n"
+    "  local ok, v = pcall(fn, view, 1)\n"
+    "  if ok then return v end\n"
     "  return nil\n"
     "end\n"
     "function C.GetCameraPosition()\n"
-    "  if not cam_ready() then return nil end\n"
-    "  local opts = cam_root()\n"
-    "  if not opts then return nil end\n"
-    "  local ci = com('3980c151-6b07-4f42-b70e-70c1e167a021', opts)\n"
-    "  if not ci then return nil end\n"
-    "  local mt = getmetatable(ci)\n"
-    "  if type(mt) == 'table' and type(mt.ViewportGetCameraPosition) == 'function' then\n"
-    "    local ok, v = pcall(ci.ViewportGetCameraPosition, ci, 1)\n"
-    "    if ok then return v end\n"
-    "  end\n"
+    "  if not cam_boot_guard() then return nil end\n"
+    "  local view, _, valid = cam_state()\n"
+    "  if not valid then return nil end\n"
+    "  local fn = cam_method(view, 'ViewportGetCameraPosition')\n"
+    "  if not fn then return nil end\n"
+    "  local ok, v = pcall(fn, view, 1)\n"
+    "  if ok then return v end\n"
     "  return nil\n"
     "end\n"
     "function C.GetCameraBehavior()\n"
-    "  if not cam_ready() then return nil end\n"
-    "  local opts = cam_root()\n"
-    "  if not opts then return nil end\n"
-    "  local ci = com('3980c151-6b07-4f42-b70e-70c1e167a021', opts)\n"
-    "  if not ci then return nil end\n"
-    "  local mt = getmetatable(ci)\n"
-    "  if type(mt) == 'table' and type(mt.ViewportGetCameraBehavior) == 'function' then\n"
-    "    local ok, v = pcall(ci.ViewportGetCameraBehavior, ci, 1)\n"
+    "  if not cam_boot_guard() then return nil end\n"
+    "  local view, _, valid = cam_state()\n"
+    "  if not valid then return nil end\n"
+    "  local fn = cam_method(view, 'ViewportGetCameraBehavior')\n"
+    "  if not fn then return nil end\n"
+    "  local ok, v = pcall(fn, view, 1)\n"
     "  if ok then return v end\n"
-    "  end\n"
     "  return nil\n"
     "end\n"
-    // Safe write: switch behavior via viewport handle (matches SetBehaviorSetIndex metatable entry).
     "function C.SetBehavior(index)\n"
-    "  if not cam_ready() then return false end\n"
+    "  if not cam_boot_guard() then return false, 'not available during mod load' end\n"
     "  if type(index) ~= 'number' then return false, 'index must be number' end\n"
-    "  local opts = cam_root()\n"
-    "  if not opts then return false end\n"
-    "  local ci = com('3980c151-6b07-4f42-b70e-70c1e167a021', opts)\n"
-    "  if not ci then return false end\n"
-    "  local mt = getmetatable(ci)\n"
-    "  if type(mt) == 'table' and type(mt.ViewportSetCameraBehavior) == 'function' then\n"
-    "    local ok, e = pcall(ci.ViewportSetCameraBehavior, ci, 1, index)\n"
-    "    return ok\n"
-    "  end\n"
-    "  return false\n"
+    "  local view, _, valid = cam_state()\n"
+    "  if not valid then return false, 'camera not ready' end\n"
+    "  local fn = cam_method(view, 'ViewportSetCameraBehavior')\n"
+    "  if not fn then return false, 'ViewportSetCameraBehavior unavailable' end\n"
+    "  local ok, e = pcall(fn, view, 1, index)\n"
+    "  if not ok then return false, tostring(e) end\n"
+    "  return true\n"
+    "end\n"
+    // Freecam is a viewport method. It is the call that crashed the timer mod at
+    // exe+0x84130d when viewport 1 was absent, so it gets the same cam_state()
+    // gate. IsFreeCam() reports the last successful command; IsReady() says
+    // whether that report is meaningful right now. There is deliberately no
+    // automatic disable on scene transitions - the mod owns that policy.
+    "local freecam_on = false\n"
+    "function C.IsFreeCam()\n"
+    "  return freecam_on\n"
+    "end\n"
+    "function C.SetFreeCam(enabled)\n"
+    "  if not cam_boot_guard() then return false, 'not available during mod load' end\n"
+    "  if type(enabled) ~= 'boolean' then return false, 'enabled must be boolean' end\n"
+    "  local view, _, valid = cam_state()\n"
+    "  if not valid then return false, 'camera not ready' end\n"
+    "  local method = enabled and 'ViewportMakeFreeCam' or 'ViewportDisableFreeCam'\n"
+    "  local fn = cam_method(view, method)\n"
+    "  if not fn then return false, method .. ' unavailable' end\n"
+    "  local ok, e = pcall(fn, view, 1)\n"
+    "  if not ok then return false, tostring(e) end\n"
+    "  freecam_on = enabled\n"
+    "  return true\n"
     "end\n"
     // Frame dispatch. Defined once here rather than rebuilt per frame: the tick
     // chunk then only has to say `DBH._tick(<frame>)`, so the loop is parsed
@@ -1022,6 +1209,7 @@ const char* const kBootSrc =
     // reported once per session, not once per frame.
     "function DBH._tick(f)\n"
     "  if not DBH._mods then return end\n"
+    "  DBH._frame = f\n"
     "  DBH._errs = DBH._errs or {}\n"
     // Drain native audio posts before OnFrame, but only when someone subscribed:
     // the ring cursor is advanced by the drain, so an idle session pays nothing.
@@ -1126,7 +1314,9 @@ bool Bootstrap(void* L) {
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhOwnerNeed), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaGameState), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaGameDrain), 0);
-  if (g_pcall(L, 16, 0, 0) != 0) {
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaInputKeyDown), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhLogFlush), 0);
+  if (g_pcall(L, 18, 0, 0) != 0) {
     LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;

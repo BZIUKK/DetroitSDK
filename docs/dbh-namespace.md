@@ -1,7 +1,8 @@
-# DBH namespace: Audio, Perf, Game
+# DBH namespace: Audio, Input, Perf, Game
 
 **Status: `DBH.Audio` is implemented in DBH 0.8.0; `DBH.SetGlobalVariable` was
-added in 0.10.0; `DBH.Perf` and `DBH.Game` remain design notes.** The native
+added in 0.10.0; `DBH.Game.Camera` and `DBH.Input` are implemented in 0.12.4;
+`DBH.Perf` and the rest of `DBH.Game` remain planned.** The native
 audio proof and the shipped filter are in `docs/audio-hooks.md`. This note
 records what was built and the API shape agreed for the remaining namespaces.
 The current shipped surface is tracked in `docs/status.md`.
@@ -40,8 +41,8 @@ Address convention: image base `0x140000000`; runtime address is
 - If the anchor does not resolve on an unknown build, do not install the hook;
   `DBH.Audio.IsAvailable()` returns false. Mods can still enable the script
   filter explicitly with `DBH.Audio.SetScriptFilter(true)`.
-- Implementation: `dbh_audio_thunk` in `src/DBHook/src/thunks.S`,
-  `dbh_audio_on_post` and the policy in `src/DBHook/src/audio.cpp`, anchor
+- Implementation: `dbh_audio_thunk` in `src/DBHook/src/asm/thunks.S`,
+  `dbh_audio_on_post` and the policy in `src/DBHook/src/audio/audio.cpp`, anchor
   `audio_post` RVA `0x6AECA0`.
 
 The block set is native. Lua supplies names or hashes; DBHook computes the
@@ -168,6 +169,29 @@ DBH.Perf.GetModPollTimeMs()
 
 Keep this namespace read-only. Do not add frame-control or timing mutations
 here.
+
+---
+
+## 3.5. `DBH.Input` (0.12.3)
+
+Poll-only keyboard/mouse state. It does not hook or consume the engine's input;
+the native half calls Win32 `GetAsyncKeyState` on the Lua thread.
+
+```lua
+DBH.Input.IsKeyDown("C")       -- held
+DBH.Input.WasPressed("C")      -- edge, sampled once per frame
+DBH.Input.WasReleased("C")
+```
+
+Names are case-insensitive: single letters/digits, `F1`-`F12`, `NUMPAD0`-`NUMPAD9`,
+arrows, `SPACE`, `ENTER`, `ESC`, `TAB`, `SHIFT`, `CTRL`, `ALT`, `MOUSE1`-`MOUSE5`,
+and the other common keys in the boot map. `WasPressed`/`WasReleased` keep one
+edge state per frame, so several mods can observe the same key without consuming
+each other's press. Sample from `DBH.OnFrame` (or a `DBH.Game.OnEvent` callback),
+not from a mod's top-level chunk.
+
+`DBH.LogFlush()` drains the async logger synchronously. Use it before a native
+call that can hard-fault, so the breadcrumb is on disk if the game dies.
 
 ---
 
@@ -301,20 +325,51 @@ DBH.Game.QTE              -- QTE state and timing
 DBH.Game.QTE.GetActive()
 DBH.Game.QTE.SetWindow(seconds)
 
-DBH.Game.Camera           -- camera mode/control (0.12.1 inventory verified live)
-  -- Read-only inventory completed (Phase A): viewport handle 4003/213 methods,
-  -- camera director 4204/48 methods (nType, getmetatable enumerable, __index
-  -- is generic dispatcher — name-probing is meaningless; only metatable keys
-  -- are real). Only safe calls: GetCameraDirector(1) (from GM_fGestionOptions),
-  -- GetName/GetType/GetID. ViewportMakeFreeCam(1)/ViewportDisableFreeCam(1)
-  -- are confirmed UNSTABLE: native fault (read at 0x1f0, rip=exe+0x84130d)
-  -- at timer-transition frames (f=1260 / n/180 %2); pcall does NOT catch it.
-  -- FREECAM timer disabled; mod preserved for retry when viewport component
-  -- stability is verified across scene transitions. Motion-graph (char
-  -- GO_324c749547e32c6c / bd6d6568) requires loaded character (nil at menu);
-  -- graph asset GO_1e268dfa02a943cd / fba33d0f also nil until gameplay.
-DBH.Game.Camera.GetMode()
-DBH.Game.Camera.SetMode(...)
+DBH.Game.Camera           -- implemented in 0.12.4
+DBH.Game.Camera.IsReady()             -- validated 4003/-1 viewport + 4204 director
+DBH.Game.Camera.GetViewportInfo()     -- { GetName, GetType, GetID } or nil
+DBH.Game.Camera.GetDirectorInfo()
+DBH.Game.Camera.GetBehavior()
+DBH.Game.Camera.SwitchNext()
+DBH.Game.Camera.SwitchPrev()
+DBH.Game.Camera.GetCamFOV()
+DBH.Game.Camera.GetCameraPosition()
+DBH.Game.Camera.GetCameraBehavior()
+DBH.Game.Camera.SetBehavior(index)
+DBH.Game.Camera.SetFreeCam(enabled)   -- experimental; no-op (parked 2026-10-26)
+DBH.Game.Camera.IsFreeCam()           -- last successful command
+```
+
+The 4003 viewport and the 4204 director are separate objects. The shipped
+options script resolves the director with `opts:GetCameraDirector(1)`, but a
+non-nil result is **not** enough: at a chapter load the engine returned a
+non-nil wrapper for the `GM Display` viewport (`view name='GM Display', type=4003,
+id=-5`; director identity `nil/nil/nil`). The 0.12.3 gate accepted it and
+`ViewportGetCamFOV` faulted at `exe+0x857de5` (read `0x19c`). `cam_state()` now
+validates the gameplay identity pair and caches it per frame: `view` must be
+type 4003 / id -1, and `dir` must be type 4204 with a non-empty name
+(`CameraDirector_1`). `IsReady()` returns that validated result, and every
+viewport method and `SetFreeCam` require it. The viewport methods are **not**
+covered by the `CppCall` fault guard: a missing camera context faults at
+`exe+0x84130d` (freecam, read `0x1f0`) or `exe+0x857de5` (FOV, read `0x19c`),
+and `pcall` cannot catch it. Do not call them directly; use the
+`DBH.Game.Camera` methods, which resolve and validate the pair first.
+`IsFreeCam()` reports the last successful command, not a live engine read, and
+there is no automatic disable on scene changes.
+
+**Parked (2026-10-26).** A bounded live experiment called
+`ViewportMakeFreeCam(1, GetCameraBehavior())` directly 15 times on the validated
+gameplay pair. Every call returned without a Lua error and without a fault, but
+`GetBehavior` and `GetCamFOV` were unchanged before/after and there was no visual
+change. The second argument bypasses the handler's null-argument early-out; it
+does not activate a free camera. The path appears to be a photo/debug-camera
+context (`CreateContext`/`Attach`/`ViewportStartFreeCamAttach`/
+`ViewportMakeSpecificFreeCam`), not a gameplay toggle. Freecam is parked and
+inert: keep `mods\freecam.lua` disabled in the game folder. The read-only camera
+API and `DBH.Input` remain supported; `SetFreeCam`/`IsFreeCam` are not a working
+free-camera feature.
+
+```lua
 
 DBH.Game.Actors           -- local player/NPCs, noclip, teleport
 DBH.Game.Actors.GetLocal()
@@ -353,7 +408,7 @@ Do not add a generic `DBH.Native` or arbitrary native-call escape hatch yet.
 Two different problems were found:
 
 - **Mod-loader timing:** `kModPollIntervalFrames = 120`
-  (`src/DBHook/src/lua_bridge.cpp:754`) is frame-based. At high FPS the loader
+  (`src/DBHook/src/lua/lua_bridge.cpp:754`) is frame-based. At high FPS the loader
   scans `mods\*.lua` and runs changed mods synchronously many times per second.
   This is a real mod-loader hitch, documented in `docs/audio-hooks.md` S10.
 - **In-game scan mode:** entering the game's scan/investigation mode can be
@@ -408,13 +463,13 @@ assumed to fix scan mode.
 ## 8. Provenance
 
 - Native path, verified block and shipped filter: `docs/audio-hooks.md`.
-- Implementation: `src/DBHook/src/audio.{h,cpp}`,
-  `src/DBHook/src/audio_events.h`, `src/DBHook/src/thunks.S`,
-  `src/DBHook/src/hooks.cpp` (`InstallHooks`, `FilterPostComSoundEvent`).
+- Implementation: `src/DBHook/src/audio/audio.{h,cpp}`,
+  `src/DBHook/src/audio/audio_events.h`, `src/DBHook/src/asm/thunks.S`,
+  `src/DBHook/src/core/hooks.cpp` (`InstallHooks`, `FilterPostComSoundEvent`).
 - Generator: `tools/gen_audio_events.py` (BigFile `COM_SOUND_EVENT` metadata).
-- Lua surface: `src/DBHook/src/lua_bridge.cpp` (`kBootSrc`, audio closures).
-- Script filter: `src/DBHook/src/hooks.cpp:1329`,
-  `src/DBHook/src/music_events.h:12`.
-- Mod loader timing: `src/DBHook/src/lua_bridge.cpp:754`,
-  `src/DBHook/src/lua_bridge.cpp:1081`.
+- Lua surface: `src/DBHook/src/lua/lua_bridge.cpp` (`kBootSrc`, audio closures).
+- Script filter: `src/DBHook/src/core/hooks.cpp:1329`,
+  `src/DBHook/src/audio/music_events.h:12`.
+- Mod loader timing: `src/DBHook/src/lua/lua_bridge.cpp:754`,
+  `src/DBHook/src/lua/lua_bridge.cpp:1081`.
 - Working read path for future `DBH.Game`: `mods/gamestate.lua`.

@@ -77,9 +77,9 @@ four `.data` globals are RVA-only by nature).
 | 6 | native audio post `FUN_1406aeca0` | `0x6AECA0` | function entry (GNU thunk) | `DBH.Audio` post ring + native-drop counter; no event-bus event |
 
 The `CppCall` detour also carries the **script-path music filter**
-(`FilterPostComSoundEvent`, `src/DBHook/src/audio.cpp`): it drops
+(`FilterPostComSoundEvent`, `src/DBHook/src/audio/audio.cpp`): it drops
 `PostComSoundEvent` calls whose `ComSoundEvent` ID is in `kMusicEventIds[]`
-(`src/DBHook/src/music_events.h:12`) unless the name is a stop/mute/fade-out
+(`src/DBHook/src/audio/music_events.h:12`) unless the name is a stop/mute/fade-out
 transition. The script filter is a **mod-only opt-in** (`DBH.Audio.SetScriptFilter`)
 independently gated by `AudioScriptFilterEnabled()`, and its drops are counted
 separately; there is no startup config key for it. Native Wwise posts (including
@@ -108,7 +108,7 @@ native audio filter. Bit `64` is **opt-in** (`trace_scripts=1`, or
 `--hookmask` with bit 64): the script-load trace is the primary way a mod author
 discovers the name of a shipped script to edit, but it detours a very hot loader
 and is not needed to play, so it is off by default
-(`src/DBHook/src/script_trace.cpp`, `TraceScriptsEnabled`). It is also installed
+(`src/DBHook/src/event/script_trace.cpp`, `TraceScriptsEnabled`). It is also installed
 automatically when `script_subst` is set.
 
 The same detour can also **substitute** a chunk (M5). Set
@@ -155,7 +155,7 @@ keys are case-insensitive, and a boolean is false when its first character is
 `0/f/F/n/N` and true otherwise. An empty value counts as unset. The file is read
 once, lazily, at startup; the loader logs
 `cfg: loaded N setting(s) from <path>` (or `cfg: no DBHook.ini ...; defaults in
-effect`) (`src/DBHook/src/config.cpp`, `ConfigGet` / `ConfigGetBool` /
+effect`) (`src/DBHook/src/core/config.cpp`, `ConfigGet` / `ConfigGetBool` /
 `ConfigGetInt`). `docs/DBHook.ini.example` is the commented reference file to
 ship next to the game executable.
 
@@ -324,11 +324,24 @@ real globals via `__index = _G`), so a mod's globals cannot clobber another mod'
 or the engine's. That environment also carries the `CppCall` wrapper used by
 section 6.
 
-Public surface (implemented): `DBH.Log`, `DBH.OnFrame`, `DBH.version`,
-`DBH.GetVariable`, `DBH.SetVariable`, `DBH.HasVariable`, `DBH.GlobalVariable`,
-`DBH.SetGlobalVariable`, `DBH.Handle`, `DBH.OwnerFor`, `DBH.OwnerOf`. Internal
-plumbing:
+Public surface (implemented): `DBH.Log`, `DBH.LogFlush`, `DBH.OnFrame`,
+`DBH.version`, `DBH.Input`, `DBH.GetVariable`, `DBH.SetVariable`,
+`DBH.HasVariable`, `DBH.GlobalVariable`, `DBH.SetGlobalVariable`, `DBH.Handle`,
+`DBH.OwnerFor`, `DBH.OwnerOf`. Internal plumbing:
 `DBH._cpp_clear`, `DBH._cpp_faulted`, `DBH._enter_mod`, `DBH._leave_mod`.
+
+`DBH.Input` (0.12.3) is poll-only: `IsKeyDown`, `WasPressed`, `WasReleased`
+backed by `GetAsyncKeyState`; it neither hooks nor consumes the engine's input.
+`DBH.LogFlush` drains the async logger for crash breadcrumbs. `DBH.Game.Camera`
+(0.12.4) wraps the 4003 viewport and the 4204 director; `IsReady` validates the
+identity pair (viewport type 4003 / id -1, director type 4204 / named) before any
+viewport call. A non-nil `GetCameraDirector(1)` is not sufficient: at a chapter
+load the engine returns a non-nil wrapper for the `GM Display` viewport, and the
+viewport handlers fault natively (`0x84130d` / `0x857de5`) when no camera context
+exists. `pcall` cannot recover those faults. A follow-up live experiment supplied
+`GetCameraBehavior()` as `ViewportMakeFreeCam`'s second argument (15 calls): every
+call was fault-free but behavior, FOV and the rendered camera were unchanged, so
+the path is parked as photo/debug-context-specific.
 
 `DBH.Audio` (implemented in 0.8.0) exposes the native post filter and a
 read-only post feed:
@@ -415,6 +428,11 @@ type DBHook.log                 # look for "DBHook: online." and "plugin: sample
   even at frame 0, so `kEventScriptSystemReady` needs an earlier capture point.
 - **The guard does not cover plugin-module faults** — extending `InSelf` to
   registered plugin image ranges is open work.
+- **Direct ComInstance method calls bypass the guard.** The guard arms only in
+  `DetourCppCall` (`src/DBHook/src/core/hooks.cpp`), so a userdata method that
+  faults natively cannot be recovered by `pcall`. `DBH.Game.Camera` validates the
+  viewport/director identity pair before the viewport methods for this reason;
+  other direct engine-object calls need the same kind of state validation.
 - **The read cache assumes long-lived regions.** A validated region stays cached
   (8 entries per thread) until evicted, so a region the engine frees and reuses
   could in principle be mis-read. The scheduler lives for the process lifetime, so
@@ -435,7 +453,7 @@ type DBHook.log                 # look for "DBHook: online." and "plugin: sample
   regression testing. See `docs/audio-hooks.md`.
 - **Mod reload is wall-clock timed.** `mod_poll_ms` (default `1500`, `0`
   disables polling) is checked against `GetTickCount64` in
-  `LuaBridgeOnFrame` (`src/DBHook/src/lua_bridge.cpp`), so an uncapped frame rate
+  `LuaBridgeOnFrame` (`src/DBHook/src/lua/lua_bridge.cpp`), so an uncapped frame rate
   no longer turns the directory scan into a per-frame cost. A changed mod is
   still run synchronously on the game thread. This is not the in-game scan-mode
   hitch. See `docs/audio-hooks.md` S10.

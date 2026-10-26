@@ -207,6 +207,6 @@ UI substitution tooling in `tools/comui` remains for actual menu/layout mods.
 - Global store: `QDScript.GS_GLOBAL_VARIABLES` (`0x83B95CA0` in the target
   image), owner-less `GetVariableInt` / `SetVariableInt` path documented in
   `docs/lua-api-surface.md` and journal S25.
-- Implementation: `src/DBHook/src/lua_bridge.cpp` (`DBH.GlobalVariable`,
+- Implementation: `src/DBHook/src/lua/lua_bridge.cpp` (`DBH.GlobalVariable`,
   `DBH.SetGlobalVariable`), `mods/ps_buttons.lua`,
   `mods/archive/ps_buttons_probe.lua`.

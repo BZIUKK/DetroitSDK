@@ -48,7 +48,7 @@ summary.
 | Runtime resolver | `src/DBHook/src/runtime.{h,cpp}` | resolves every anchor once; reads the live scheduler |
 | Hook engine | `src/DBHook/src/hook_engine.{h,cpp}` | MinHook wrapper; CFG-aware; tracks installed hooks |
 | Detours | `src/DBHook/src/hooks.{h,cpp}` | the Phase 3 hook set (below) |
-| Assembly thunks | `src/DBHook/src/thunks.S` | mid-function / arity-agnostic detours |
+| Assembly thunks | `src/DBHook/src/asm/thunks.S` | mid-function / arity-agnostic detours |
 | Event bus | `src/DBHook/src/event_bus.{h,cpp}` | allocation-free typed pub/sub |
 | Crash guard | `src/DBHook/src/guard.{h,cpp}` | first-chance VEH scoped to DBHook.dll |
 | Plugin ABI + host | `src/DBHook/include/dbh/plugin_api.h`, `src/plugin_host.{h,cpp}` | C ABI; loads `plugins\*.dll` next to DBHook.dll |
@@ -702,10 +702,10 @@ is caught by the `lua_pcall` and logged — it never reaches the game. The sampl
   S3.5).
 * New export `DBHook_LuaBridgeReady()` -> 1 once `DBH` is injected.
 * The DBHook version is a single constant
-  (`src/DBHook/src/dbh_version.h`, `DBHOOK_VERSION_STRING`) read by both the
+  (`src/DBHook/src/core/dbh_version.h`, `DBHOOK_VERSION_STRING`) read by both the
   startup banner (`DBHook loaded. version=... sdk=... target=...`) and
   `DBH.version`, so the log and the script-visible version cannot drift apart.
-* Lua ABI constants factored into `src/DBHook/src/lua_abi.h` (shared with the
+* Lua ABI constants factored into `src/DBHook/src/lua/lua_abi.h` (shared with the
   `CppCall` probe).
 
 ### 14.6 Live verification (2026-10-16)

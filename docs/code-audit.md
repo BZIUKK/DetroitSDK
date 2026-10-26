@@ -1,6 +1,6 @@
 # Code audit — DetroitSDK
 
-Status: **complete** (findings applied; build + anchor verification green; restructuring complete; version 0.12.2)
+Status: **complete** (findings applied; build + anchor verification green; restructuring complete; version 0.12.4)
 Date: 2026-10-16 (corrected 2026-10-25: rows 4-5 re-marked kept; new defect #4 added)
 Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
 Scope: the whole repository — `src/` (DBHook, DBHSDK, DBHLauncher, DBHProxy,
@@ -38,10 +38,10 @@ polish. ✅ = fixed in this pass, ⏸ = deferred with a recommendation.
 
 | # | Sev | Location | Finding | Status |
 |---|---|---|---|---|
-| 1 | H | `src/DBHook/src/guard.cpp` (`VehHandler`) | `g_faults` was incremented for **every** in-DBHook fault *before* searching for an armed `GuardRun` frame. Under MSVC the GNU recovery frame is never armed, so the VEH incremented, returned `CONTINUE_SEARCH`, and the SEH `__except` incremented again — **double-counting** every recovered fault. | ✅ increment moved inside the frame-found branch (counts only genuinely recovered faults) |
-| 2 | H | `src/DBHook/src/hooks.cpp` (`InstallHooks`) | The per-task and registrar detours are assembly thunks (`thunks.S`, GNU-as only). On MSVC the whole install block is `#if defined(__GNUC__)` with no `#else`, so those two hooks were **silently skipped** while the log still printed `N hook(s) installed` — a misleading capability claim. | ✅ explicit `#else` warning added |
+| 1 | H | `src/DBHook/src/guard/guard.cpp` (`VehHandler`) | `g_faults` was incremented for **every** in-DBHook fault *before* searching for an armed `GuardRun` frame. Under MSVC the GNU recovery frame is never armed, so the VEH incremented, returned `CONTINUE_SEARCH`, and the SEH `__except` incremented again — **double-counting** every recovered fault. | ✅ increment moved inside the frame-found branch (counts only genuinely recovered faults) |
+| 2 | H | `src/DBHook/src/core/hooks.cpp` (`InstallHooks`) | The per-task and registrar detours are assembly thunks (`thunks.S`, GNU-as only). On MSVC the whole install block is `#if defined(__GNUC__)` with no `#else`, so those two hooks were **silently skipped** while the log still printed `N hook(s) installed` — a misleading capability claim. | ✅ explicit `#else` warning added |
 | 3 | H | `src/DBHSDK/src/aob.cpp` (`ModuleImageSize`) | After reading `e_lfanew` the code dereferenced up to `e_lfanew + 0x54` (optional-header `SizeOfImage`) while only proving `e_lfanew <= RegionSize - 0x40`. A header placed near a region boundary could read ~0x14 bytes past it. | ✅ window tightened to `e_lfanew + 0x60 <= RegionSize` |
-| 4 | H | `src/DBHook/src/guard.cpp` (`__except`) | MSVC `__except(EXCEPTION_EXECUTE_HANDLER)` in `GuardRun` and `GuardRunRecoveringForeign` counted **every** exception (stack-growth AV, C++ exceptions the engine raises, debug breaks) — not just recoverable AVs, so `g_faults` inflated on MSVC. Filter `IsRecoverableFault()` added to match VEH path. | ✅ filter applied; only recoverable AVs counted |
+| 4 | H | `src/DBHook/src/guard/guard.cpp` (`__except`) | MSVC `__except(EXCEPTION_EXECUTE_HANDLER)` in `GuardRun` and `GuardRunRecoveringForeign` counted **every** exception (stack-growth AV, C++ exceptions the engine raises, debug breaks) — not just recoverable AVs, so `g_faults` inflated on MSVC. Filter `IsRecoverableFault()` added to match VEH path. | ✅ filter applied; only recoverable AVs counted |
 
 ### 2.2 Dead code removed
 
@@ -52,10 +52,10 @@ polish. ✅ = fixed in this pass, ⏸ = deferred with a recommendation.
 | 6 | L | `log.{h,cpp}` | `LogPath()` declared, defined, never called. | ✅ removed |
 | 7 | L | `dbhsdk/version.h` | `kPreferredImageBase` constant never used — every address in the codebase is already stored as an RVA. | ✅ removed |
 | 8 | L | `dbhsdk/sha256.{h,cpp}` | `Sha256Hex()` convenience wrapper never called; redundant with `Sha256()` + hex. | ✅ removed (`Sha256()` kept as the primitive) |
-| 9 | L | `src/DBHook/src/guard.cpp` | Duplicated PE `SizeOfImage` parsing (byte-for-byte the same logic as `dbhsdk::ModuleImageSize`). | ✅ now calls `dbhsdk::ModuleImageSize` (DBHook already links DBHSDK) |
+| 9 | L | `src/DBHook/src/guard/guard.cpp` | Duplicated PE `SizeOfImage` parsing (byte-for-byte the same logic as `dbhsdk::ModuleImageSize`). | ✅ now calls `dbhsdk::ModuleImageSize` (DBHook already links DBHSDK) |
 | 10 | L | `analysis/logs/` (9 files) | One-off ad-hoc scan scripts (`scan.py`…`scan5.py`, `guard.py`, `pe_exports.py`), a duplicate of `tools/frida_recon_phase2.js` (byte-identical), and a binary `analyze.log`. Superseded by `tools/pe_report.py` and the Ghidra snapshot; the directory is gitignored. | ✅ directory removed |
 | 11 | L | `vcpkg.json` | Declared `minhook` (already vendored under `third_party/` → a package manager would pull a **conflicting second copy**) and `spdlog` (used nowhere). vcpkg is not installed and CMake never references it. | ✅ removed |
-| 12 | H | `src/DBHook/src/guard.cpp` (`__except`) | MSVC `__except(EXCEPTION_EXECUTE_HANDLER)` in `GuardRun` and `GuardRunRecoveringForeign` counted **every** exception (stack-growth AV, C++ exceptions the engine raises, debug breaks) — not just recoverable AVs, so `g_faults` inflated on MSVC. | ✅ filter applied; only recoverable AVs counted |
+| 12 | H | `src/DBHook/src/guard/guard.cpp` (`__except`) | MSVC `__except(EXCEPTION_EXECUTE_HANDLER)` in `GuardRun` and `GuardRunRecoveringForeign` counted **every** exception (stack-growth AV, C++ exceptions the engine raises, debug breaks) — not just recoverable AVs, so `g_faults` inflated on MSVC. | ✅ filter applied; only recoverable AVs counted |
 
 ### 2.3 Configuration / documentation drift
 

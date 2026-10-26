@@ -227,7 +227,7 @@ under the crash guard, so a fault while reading engine memory is trapped, not
 fatal. **The trace is opt-in since 0.9.0** (`trace_scripts=1` in `DBHook.ini`, or
 `DBH_TRACE_SCRIPTS=1`): it detours a very hot loader and is not needed to play.
 When enabled it is part of the hook mask (bit 64)
-(`src/DBHook/src/script_trace.cpp`, `TraceScriptsEnabled`).
+(`src/DBHook/src/event/script_trace.cpp`, `TraceScriptsEnabled`).
 
 **Read it.** Enable the trace, launch the game and read `DBHook.log` (it lives in
 the game directory):
@@ -406,8 +406,8 @@ edited script is compiled from source rather than re-derived from bytecode.
 ### 13.5 Using it
 
 ```
-py -3 tools/lua51_decomp.py <chunk.luac> --lines
-py -3 tools/lua51_decomp.py --scan <binary> <file_offset_hex>
+py -3 tools/qdlua/lua51_decomp.py <chunk.luac> --lines
+py -3 tools/qdlua/lua51_decomp.py --scan <binary> <file_offset_hex>
 ```
 
 Add `--offset 0x...` when the chunk does not start at the beginning of the file.

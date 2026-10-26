@@ -8,7 +8,7 @@ found while testing the native path.
 
 - **Status:** both filters ship in DBHook 0.8.0. The native filter is an entry
   thunk on `FUN_1406aeca0` plus a separate native-hash list
-  (`src/DBHook/src/audio.{h,cpp}`, generated `audio_events.h`). Its custom list
+  (`src/DBHook/src/audio/audio.{h,cpp}`, generated `audio_events.h`). Its custom list
   is **empty by default**, so no chapter-1 hash ships as a global mute; a mod
   opts in through `DBH.Audio`. Treat every native address here as target-keyed,
   not a stable API.
@@ -46,8 +46,8 @@ investigation:
 ## 2. Script path: `CppCall` -> `PostComSoundEvent`
 
 The shipped filter is `FilterPostComSoundEvent` in
-`src/DBHook/src/hooks.cpp:1329`. It is called from `DetourCppCall` at
-`src/DBHook/src/hooks.cpp:1404`, before the trampoline runs the engine call.
+`src/DBHook/src/core/hooks.cpp:1329`. It is called from `DetourCppCall` at
+`src/DBHook/src/core/hooks.cpp:1404`, before the trampoline runs the engine call.
 
 It only acts when all of these are true:
 
@@ -67,18 +67,18 @@ The event layout used by the filter is:
 | `event + 0x08` | `ComSoundEvent` ID (`u32`) |
 
 `IsMusicEventId` binary-searches the sorted `kMusicEventIds[]` array in
-`src/DBHook/src/music_events.h:12`. The array currently holds 595 IDs generated
+`src/DBHook/src/audio/music_events.h:12`. The array currently holds 595 IDs generated
 from the `COM_SOUND_EVENT` metadata in BigFile. It deliberately excludes
 stop/mute/silence/none/fade-out/pause events; those must still reach the engine
 so a track that is already playing can be ended.
 
 The name policy lives next to the filter:
 
-- `IsMusicEventName` (`src/DBHook/src/hooks.cpp:1274`) matches `music`, `song`,
+- `IsMusicEventName` (`src/DBHook/src/core/hooks.cpp:1274`) matches `music`, `song`,
   `soundtrack`, or `menu_pgw_background`, case-insensitively.
-- `IsMusicStopName` (`src/DBHook/src/hooks.cpp:1283`) matches `stop`, `mute`,
+- `IsMusicStopName` (`src/DBHook/src/core/hooks.cpp:1283`) matches `stop`, `mute`,
   `silence`, `none`, `fadeout`, `fade_out`, or `pause`.
-- `ShouldDropSoundEvent` (`src/DBHook/src/hooks.cpp:1290`) drops only a music
+- `ShouldDropSoundEvent` (`src/DBHook/src/core/hooks.cpp:1290`) drops only a music
   name that is not also a stop name.
 
 This is the path that fixed the menu loop. It is also the reason the filter is
@@ -338,7 +338,7 @@ The implementation stores native hashes separately from `kMusicEventIds[]` in
 
 - Version anchors: `audio_post` RVA `0x6AECA0` (27-byte unique signature) and
   `lua_pushlstring` RVA `0x6B3440`; both resolve in `verify_anchors`.
-- `dbh_audio_thunk` (`src/DBHook/src/thunks.S`) saves `rcx/rdx/r8/r9`, calls
+- `dbh_audio_thunk` (`src/DBHook/src/asm/thunks.S`) saves `rcx/rdx/r8/r9`, calls
   `dbh_audio_on_post(EDX)`, restores the registers and stack arguments, and
   either returns 0 or jumps through `g_audio_trampoline`. It tests `AL` (the
   `bool` return), not all of `EAX`.
@@ -462,7 +462,7 @@ This is unrelated to audio, and it is **not** the in-game scan-mode hitch. It is
 a real mod-loader issue found while testing the native hook.
 
 The mod loader is polled from `LuaBridgeOnFrame`
-(`src/DBHook/src/lua_bridge.cpp:1039`):
+(`src/DBHook/src/lua/lua_bridge.cpp:1039`):
 
 ```cpp
 // Hot reload: every mod_poll_ms of wall-clock time, pick up mods added,
@@ -473,7 +473,7 @@ if (poll_ms != 0 && GetTickCount64() >= g_last_mod_poll_ms + poll_ms) {
 }
 ```
 
-`mod_poll_ms` defaults to `1500` (`src/DBHook/src/lua_bridge.cpp`,
+`mod_poll_ms` defaults to `1500` (`src/DBHook/src/lua/lua_bridge.cpp`,
 `ModPollMs`), so a change on disk is picked up within roughly 1.5 s regardless of
 frame rate, and `mod_poll_ms=0` disables polling. Before 0.9.0 the interval was
 `120` frames, which at the 133-1286 fps of a live run meant a scan every
