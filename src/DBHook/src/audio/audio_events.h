@@ -514,7 +514,7 @@ constexpr AudioEventInfo kAudioEvents[] = {
     {0xC01DF2DDu, 9846u, "Set_Volume_Music_Apartment_Out__Captain_Dial"},
     {0xC09DA993u, 20786u, "A04_Music_Aftermath_Markus_Speech_Loop"},
     {0xC0B5275Bu, 1817u, "Stop_C02_INGAME_MUSIC"},
-    {0xC0D140ADu, 702u, "Music_Set_State_sOutBadEngingRemake_mBADENDINGFAIL"},
+    {0xC0D140ADu, 702u, "Music_Set_State_OutBadEndingRemake_BADENDINGFAIL"},
     {0xC0DBDBAFu, 16417u, "K07_Music_Set_State_Zombies_No_Fear"},
     {0xC0FA6FC4u, 20379u, "A02_Music_SetState_Connor_Meet_Markus_Doubts_Questions"},
     {0xC11AE3C9u, 18007u, "K04_Music_Set_State_High_Chase_Connor"},

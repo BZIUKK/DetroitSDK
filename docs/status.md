@@ -185,21 +185,6 @@ the code wins — and `tools/check_docs.py` will flag it.
   photo/debug-context-specific. The read-only camera API and `DBH.Input` remain
   supported.
 - **0.12.5** — **`mods/freecam.lua` cleaned up** (default `calibrate = false`, no per-frame table allocation), `DBH.Perf` added `GetFrameTimeMs()/GetFps()`, `mods/ps_buttons.lua` removed its `ps_buttons.cfg` — settings are now hardcoded (target=0 PS4, poll interval 250ms, wall-clock). `DBH.Config` primitives (`Load`/`Save`/`Template`) now available for mods that keep a cfg (`freecam.cfg`); `DBH.OnUnload` dispatches teardown before reload/removal drops the chunk.
-  camera**, and `DBH.Perf` gained `GetFrameTimeMs()`/`GetFps()`. Mechanism,
-  validated frame by frame in the log: patch the constant-zero dev flag at
-  `moduleBase+0x2A192B0`, enable the director's FreeCam node (`+0x1F0`, child of
-  the Production node `+0x1E8`; `+0x300=1.0`, `+0x321=1`, `+0x304=1`), then
-  author the 0x70-byte camera state at `node+0x198`. That state is a
-  **row-vector affine matrix**: rows 0-2 are the camera axes and **row 3
-  (floats 13-15) is the position**. `FUN_1409c41d0` clears the 4th column
-  (floats 4, 8, 12) and re-orthonormalizes only rows 0-2 every frame, which is
-  why translation writes into column 4 silently never rendered. The controller
-  at `node+0x80` must stay intact: its `vtable+0x220` is the renderer submit
-  bridge. Player-editable binds live in `mods/freecam.cfg`; movement is scaled
-  by the measured frame delta, and numpad binds accept their navigation twins
-  because Windows remaps the NumLock pad while Shift is held.
-  `calibrate = false` by default (no verbose self-test); `DBH.Config` still
-  creates/reads `freecam.cfg` on first run.
 - **0.12.6 (workshop)** - **namespace primitives that mods were writing by
   hand.** `DBH.Perf.GetTimeMs()` (monotonic, frame-rate independent),
   `DBH.LogRate(key, ms, fmt, ...)`, `DBH.Mem.Valid/At/ReadU64At/ReadF32At/

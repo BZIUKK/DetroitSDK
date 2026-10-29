@@ -1,9 +1,10 @@
-# DBH namespace: Audio, Input, Perf, Game
+# DBH namespace: Audio, Input, Perf, Mem, File, Game
 
 **Status: `DBH.Audio` is implemented in DBH 0.8.0; `DBH.SetGlobalVariable` was
 added in 0.10.0; `DBH.Game.Camera` and `DBH.Input` are implemented in 0.12.4;
-`DBH.Perf` and the rest of `DBH.Game` remain planned.** The native
-audio proof and the shipped filter are in `docs/audio-hooks.md`. This note
+`DBH.Perf` is implemented (planned pieces: `GetCppCallCount`, `GetModPollTimeMs`);
+`DBH.Game.Vars` and `DBH.Config` shipped in 0.12.0 / 0.12.6; the rest of `DBH.Game`
+remains planned.** The native audio proof and the shipped filter are in `docs/audio-hooks.md`. This note
 records what was built and the API shape agreed for the remaining namespaces.
 The current shipped surface is tracked in `docs/status.md`.
 
@@ -161,10 +162,29 @@ Small read-only helpers, useful for the scan-mode investigation and for mod
 authors who need timing without touching engine internals:
 
 ```lua
-DBH.Perf.GetFrameTimeMs()
-DBH.Perf.GetFps()
-DBH.Perf.GetCppCallCount()
-DBH.Perf.GetModPollTimeMs()
+DBH.Perf.GetFrameTimeMs()   -- implemented: last frame length, from QPC
+DBH.Perf.GetFps()           -- implemented: 1000 / GetFrameTimeMs()
+DBH.Perf.GetTimeMs()        -- implemented: monotonic ms since bridge init
+DBH.Perf.GetCppCallCount()  -- planned
+DBH.Perf.GetModPollTimeMs() -- planned
+```
+
+`GetFrameTimeMs()` is measured at the top of the frame tick, before mods run, so
+a mod that scales movement by it is frame-rate independent. It is clamped to
+[1, 250] ms: a loading hitch or a debugger break must not teleport the camera.
+
+`GetTimeMs()` is the clock for anything expressed in seconds rather than frames —
+poll intervals, timed sequences, throttled logging. It is monotonic and does not
+follow the frame rate, so `frame % 120` (two seconds at 60 fps, 0.8 s at 144 fps)
+can be replaced by an interval. `lua_Number` is a 4-byte float here, so past
+~4.6 hours of uptime it advances in 2 ms steps: fine for pacing, not for
+measurement.
+
+`DBH.LogRate(key, ms, fmt, ...)` logs through `DBH.Log` at most once per
+interval. `key` separates call sites so two mods can throttle independently:
+
+```lua
+DBH.LogRate('freecam', 2000, 'pos=(%.2f,%.2f,%.2f)', x, y, z)
 ```
 
 Keep this namespace read-only. Do not add frame-control or timing mutations
@@ -181,6 +201,9 @@ the native half calls Win32 `GetAsyncKeyState` on the Lua thread.
 DBH.Input.IsKeyDown("C")       -- held
 DBH.Input.WasPressed("C")      -- edge, sampled once per frame
 DBH.Input.WasReleased("C")
+DBH.Input.Held("NUMPAD8")      -- held, also accepts the NumLock/Shift twin
+DBH.Input.Twin("NUMPAD8")      -- "UP" (and NUMPAD2/4/6, 9/3, 7/1, both ways)
+DBH.Input.NumLock()            -- true when the NumLock toggle is on
 ```
 
 Names are case-insensitive: single letters/digits, `F1`-`F12`, `NUMPAD0`-`NUMPAD9`,
@@ -190,8 +213,118 @@ edge state per frame, so several mods can observe the same key without consuming
 each other's press. Sample from `DBH.OnFrame` (or a `DBH.Game.OnEvent` callback),
 not from a mod's top-level chunk.
 
+Windows quirk worth knowing: **with NumLock ON**, holding Shift makes the pad
+report as `UP`/`DOWN`/`LEFT`/`RIGHT` (and `HOME`/`END`/`PAGEUP`/`PAGEDOWN`)
+instead of `NUMPAD8`/`2`/`4`/`6` (and `7`/`1`/`9`/`3`). Polling `NUMPAD8` then
+reads false. `Twin(name)` names the other half and `Held(name)` accepts either;
+`NumLock()` exposes the toggle (the low bit of `GetAsyncKeyState(VK_NUMLOCK)`,
+which works from any thread, unlike the per-thread `GetKeyState` copy). A mod
+that binds both halves to different actions keeps its own guard — freecam.lua
+ignores a twin whose own bind belongs to another action, so one key never fires
+two of them. Users who fly with the pad under Shift should keep NumLock off; the
+pad then always reports the navigation keys, which `Held` resolves the same way.
+
 `DBH.LogFlush()` drains the async logger synchronously. Use it before a native
 call that can hard-fault, so the breadcrumb is on disk if the game dies.
+
+---
+
+## 3.6. `DBH.Mem` (0.12.6)
+
+Read/write primitives for mods that follow engine pointers. Addresses are
+lightuserdata (the engine's `lua_Number` is a 4-byte float, so a 64-bit pointer
+would lose bits); offsets and floats are numbers.
+
+```lua
+DBH.Mem.Base()                 -- module base
+DBH.Mem.At(rva)                -- Base() + rva
+DBH.Mem.Ptr(userdata)          -- wrapper/userdata address
+DBH.Mem.Add(ptr, off)          -- ptr + off (negative allowed)
+DBH.Mem.Diff(a, b)             -- a - b (small values only)
+DBH.Mem.InModule(ptr)          -- inside the exe image
+DBH.Mem.Valid(ptr[, len])      -- committed, readable range
+DBH.Mem.ReadU8/U32/U64/F32(ptr)
+DBH.Mem.ReadU64At(ptr, off)    -- read with an offset, one call per field
+DBH.Mem.ReadF32At(ptr, off)
+DBH.Mem.ReadF32s(ptr, n)       -- up to 16 floats, multiple returns
+DBH.Mem.ScanQword(start, len, value[, step])
+DBH.Mem.FindVtable(addr, max[, hint, radius])
+DBH.Mem.WriteU8/U32/F32(ptr, v)
+DBH.Mem.WriteF32s(ptr, v1..v16)
+DBH.Mem.WriteMat4(ptr, t)      -- t[1..16] in one write
+```
+
+- `Valid` is a `VirtualQuery` walk over the range: committed, not `PAGE_NOACCESS`,
+  not `PAGE_GUARD`. Discovery code should use it instead of inferring liveness
+  from a read that happened to fail, and re-check cached pointers with it after a
+  scene change.
+- `ScanQword` searches a **caller-bounded** range (capped at 64 MB, unmapped holes
+  skipped) and returns the first address holding `value`. This is the bounded
+  counterpart to `FindVtable`, which walks the whole private heap: a discovery
+  pass should say how far it is willing to look.
+- Every read re-checks the range, and every write re-checks it and restores the
+  original page protection, so a stale pointer fails instead of faulting.
+- `WriteMat4` exists for the per-frame case: with a persistent 16-float table it
+  writes a matrix with no allocation and no `unpack` in the hot path.
+- Numbers are 4-byte floats, so they are exact only up to 2^24 and, above that,
+  only at the step the exponent allows (2 at 16-24 MB, 4 at 32-64 MB). Every RVA
+  used in this repository is a multiple of 4, which is why `At(rva)` is safe;
+  for arbitrary addresses use `Base()` plus `Add` with a lightuserdata operand.
+
+---
+
+## 3.7. `DBH.File` and `DBH.Config` (0.12.6)
+
+Mods run in a bare environment with no `io`, so file access is native and limited
+to flat names inside `<game>\mods` (separators, drive letters and `..` rejected,
+64 KB read cap).
+
+```lua
+DBH.File.Read(name)            -- string|nil
+DBH.File.Write(name, text)     -- true|false
+DBH.File.Exists(name)
+DBH.File.Delete(name)
+```
+
+`DBH.Config` is the shared implementation of what every mod was writing by hand:
+
+```lua
+local cfg, existed, used, seen = DBH.Config.Load('thing.cfg', DEFAULTS, HEADER)
+DBH.Config.Save('thing.cfg', cfg, HEADER)
+DBH.Config.Template(t)         -- sorted "key = value" text
+```
+
+`Load` starts from the defaults, parses `key = value` lines (comments and blanks
+ignored), coerces each value to the **type of the default** (number, boolean,
+string), and drops unknown keys, so a typo cannot silently change behaviour:
+
+- number: `tonumber(v)`, default kept when unparseable
+- boolean: `yes`/`true`/`1`/`on` are true, anything else false
+- string: trimmed, default kept when empty
+
+A missing file is written as `HEADER .. Template(defaults)`, which is what makes
+a mod's config self-documenting and player-editable on first run. `existed`,
+`used` (keys applied) and `seen` (keys found) are returned for logging.
+
+---
+
+## 3.8. `DBH.OnUnload` (0.12.6)
+
+```lua
+DBH.OnUnload(fn)
+```
+
+Registers teardown for the current mod, run when the file is edited, renamed to
+`*.lua.off`, deleted, or all mods are disabled. This is the only safe place to
+undo a patch: a reload drops the mod chunk and every function it defined, so an
+undo written as top-level code would never run again.
+
+Callbacks run in the mod environment with the usual CppCall fault recovery, while
+`DBH._loading` still names the mod (so audio ownership and diagnostics are
+attributed correctly). A failing callback is logged as
+`DBH.OnUnload[<mod>] callback <n> error: ...` and does not stop the others.
+`DBH._unload[<mod>]` is removed before the callbacks run, so a reload starts with
+a clean list.
 
 ---
 
@@ -473,3 +606,6 @@ assumed to fix scan mode.
 - Mod loader timing: `src/DBHook/src/lua/lua_bridge.cpp:754`,
   `src/DBHook/src/lua/lua_bridge.cpp:1081`.
 - Working read path for future `DBH.Game`: `mods/gamestate.lua`.
+
+---
+Update 2026-10-29: audio_events.h garbled event name corrected; docs/status.md formatting corruption removed; DBH.Perf marked implemented (only GetCppCallCount/GetModPollTimeMs remain planned); audit extended to audio + docs; HookEnabledBits/GuardEnabled/HookMask preserved.

@@ -138,3 +138,5 @@ These were reviewed and found sound; they are noted so future passes do not
 - **Thunk stack discipline** in `thunks.S` (alignment, shadow space, jump-not-call
   into the trampoline) — matches the Phase 3 live evidence (`tasks ≈ 144/pass`,
   0 faults).
+N o t e   ( p o s t - f i x   2 0 2 6 - 1 0 - 2 9 ) :   a u d i t   c o v e r a g e   e x t e n d e d   t o   a u d i o _ e v e n t s . h   d a t a   i n t e g r i t y   ( g a r b l e d   e v e n t   n a m e   c o r r e c t e d )   a n d   d o c s / s t a t u s . m d   f o r m a t t i n g   c o r r u p t i o n   ( c l e a n e d ) ;   n o   l i v e   s m o k e   t e s t   p e r f o r m e d   f o r   t h e s e   d a t a - o n l y   f i x e s ;   h o o k   b e h a v i o u r   u n c h a n g e d ;   H o o k E n a b l e d B i t s / G u a r d E n a b l e d / H o o k M a s k   p r e s e r v e d .  
+ 
