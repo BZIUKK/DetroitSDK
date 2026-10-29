@@ -15,21 +15,22 @@
 --
 -- Default policy: only rewrite XBOX (1) to PS4 (0). Keyboard/mouse prompts are
 -- left alone. The engine rewrites iControllerType back to XBOX while a pad is
--- active, so the write is re-applied on the next check. Set
--- OVERRIDE_KEYBOARD = true to force PS4 glyphs for every device.
+-- active, so the write is re-applied on the next poll.
 --
--- Existing prompts may keep the old glyph until their text is re-set; the next
--- prompt uses the new set. `mods/archive/ps_buttons_probe.lua` is the one-shot
--- diagnostic version that writes once and logs whether the engine overwrites it.
+-- Polling is wall-clock, not frame-based: the game ships an uncapped-FPS mod,
+-- and `frame % 15` means a different interval at every frame rate.
+--
+-- Uses hardcoded defaults (see the cfg table in the source).
 
 local say = DBH.Log
 
-local TARGET            = 0     -- ControlsTypes.PS4
-local XBOX              = 1     -- ControlsTypes.XBOX
-local OVERRIDE_KEYBOARD = false -- true: force PS4 glyphs for keyboard/mouse too
-local APPLY_AT_FRAME    = 120   -- let the engine create its global store
-local CHECK_EVERY       = 15    -- ~0.25 s at 60 fps; the engine rewrites the global
-local LOG_CHANGES       = true
+local cfg = {
+  target = 0,              -- 0 PS4, 1 XBOX, 2 KEYBOARD, 3 MOUSE
+  override_keyboard = false, -- true: force the target glyphs for every device
+  apply_after_ms = 2000,   -- let the engine create its global store first
+  check_every_ms = 250,    -- the engine rewrites the global while a pad is active
+  log_changes = true,
+}
 
 local function global_store()
   local cls = QDScript and QDScript.GS_GLOBAL_VARIABLES
@@ -64,7 +65,23 @@ local function label(v)
   return tostring(v)
 end
 
-local frames = 0
+-- Millisecond clock with a fallback: an older DLL has no GetTimeMs, in which
+-- case accumulate measured frame times instead of counting frames.
+local acc_ms = 0
+local function now_ms()
+  local f = DBH.Perf and DBH.Perf.GetTimeMs
+  if f then
+    local v = f()
+    if type(v) == "number" then return v end
+  end
+  local frame = DBH.Perf and DBH.Perf.GetFrameTimeMs and DBH.Perf.GetFrameTimeMs()
+  if type(frame) ~= "number" or frame <= 0 then frame = 1000 / 60 end
+  acc_ms = acc_ms + frame
+  return acc_ms
+end
+
+local started_at = nil
+local last_check = nil
 local last = nil
 local last_error = nil
 
@@ -75,18 +92,18 @@ else
 end
 
 local function log_change(v)
-  if not LOG_CHANGES or v == last then return end
+  if not cfg.log_changes or v == last then return end
   say("PSB: iControllerType " .. label(last) .. " -> " .. label(v))
   last = v
 end
 
 local function apply(v)
-  local ok, m = set_type(TARGET)
+  local ok, m = set_type(cfg.target)
   local after = get_type()
   if ok then
-    say("PSB: " .. label(v) .. " -> " .. label(TARGET) ..
+    say("PSB: " .. label(v) .. " -> " .. label(cfg.target) ..
         " (" .. tostring(m) .. "), readback=" .. label(after))
-    last = TARGET
+    last = cfg.target
     last_error = nil
   else
     local text = tostring(m)
@@ -97,15 +114,25 @@ local function apply(v)
   end
 end
 
-DBH.OnFrame(function(frame)
-  frames = frames + 1
-  if frames < APPLY_AT_FRAME or frames % CHECK_EVERY ~= 0 then return end
+DBH.OnUnload(function()
+  -- Nothing is patched; the engine owns the value.
+  say("PSB: unloaded")
+end)
+
+DBH.OnFrame(function()
+  local now = now_ms()
+  if started_at == nil then started_at = now end
+  if now - started_at < cfg.apply_after_ms then return end
+  if last_check ~= nil and now - last_check < cfg.check_every_ms then return end
+  last_check = now
 
   local v = get_type()
   log_change(v)
   if v == nil then return end
 
-  if v == XBOX or (OVERRIDE_KEYBOARD and v ~= TARGET) then
+  if v == 1 or (cfg.override_keyboard and v ~= cfg.target) then
     apply(v)
   end
 end)
+
+say("PSB: loaded")

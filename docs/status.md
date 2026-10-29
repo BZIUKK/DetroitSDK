@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.12.4`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.12.5`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -182,8 +182,41 @@ the code wins — and `tools/check_docs.py` will flag it.
   A follow-up live experiment supplied `GetCameraBehavior()` as the second
   argument to `ViewportMakeFreeCam` (15 calls): every call was fault-free but
   behavior, FOV and the rendered camera were unchanged. The path is parked as
-  photo/debug-context-specific; keep `mods\freecam.lua` disabled. The read-only
-  camera API and `DBH.Input` remain supported.
+  photo/debug-context-specific. The read-only camera API and `DBH.Input` remain
+  supported.
+- **0.12.5** — **`mods/freecam.lua` cleaned up** (default `calibrate = false`, no per-frame table allocation), `DBH.Perf` added `GetFrameTimeMs()/GetFps()`, `mods/ps_buttons.lua` removed its `ps_buttons.cfg` — settings are now hardcoded (target=0 PS4, poll interval 250ms, wall-clock). `DBH.Config` primitives (`Load`/`Save`/`Template`) now available for mods that keep a cfg (`freecam.cfg`); `DBH.OnUnload` dispatches teardown before reload/removal drops the chunk.
+  camera**, and `DBH.Perf` gained `GetFrameTimeMs()`/`GetFps()`. Mechanism,
+  validated frame by frame in the log: patch the constant-zero dev flag at
+  `moduleBase+0x2A192B0`, enable the director's FreeCam node (`+0x1F0`, child of
+  the Production node `+0x1E8`; `+0x300=1.0`, `+0x321=1`, `+0x304=1`), then
+  author the 0x70-byte camera state at `node+0x198`. That state is a
+  **row-vector affine matrix**: rows 0-2 are the camera axes and **row 3
+  (floats 13-15) is the position**. `FUN_1409c41d0` clears the 4th column
+  (floats 4, 8, 12) and re-orthonormalizes only rows 0-2 every frame, which is
+  why translation writes into column 4 silently never rendered. The controller
+  at `node+0x80` must stay intact: its `vtable+0x220` is the renderer submit
+  bridge. Player-editable binds live in `mods/freecam.cfg`; movement is scaled
+  by the measured frame delta, and numpad binds accept their navigation twins
+  because Windows remaps the NumLock pad while Shift is held.
+  `calibrate = false` by default (no verbose self-test); `DBH.Config` still
+  creates/reads `freecam.cfg` on first run.
+- **0.12.6 (workshop)** - **namespace primitives that mods were writing by
+  hand.** `DBH.Perf.GetTimeMs()` (monotonic, frame-rate independent),
+  `DBH.LogRate(key, ms, fmt, ...)`, `DBH.Mem.Valid/At/ReadU64At/ReadF32At/
+  ScanQword/WriteMat4`, `DBH.File.Exists/Delete`, `DBH.Input.NumLock/Twin/Held`,
+  `DBH.Config.Load/Save/Template`, and `DBH.OnUnload(fn)`. `ScanQword` is the
+  bounded counterpart to `FindVtable` (the caller states the range, capped at
+  64 MB, holes skipped); `Config.Load` coerces values to the default's type and
+  writes a commented template on first run; `OnUnload` is dispatch-owned
+  teardown, run by `ClearModCallbacks` before a reload or removal drops the
+  mod's chunk, with CppCall fault recovery and per-mod attribution. The boot
+  chunk now pushes 46 closures. `mods/freecam.lua` was rewritten onto all of
+  it (no per-frame table allocation, time-based calibration and logging, twin
+  handling via `Input.Twin`). `mods/ps_buttons.lua` dropped its `ps_buttons.cfg`:
+  settings are hardcoded (target=PS4, poll=250ms, wall-clock); it relies on
+  `DBH.SetGlobalVariable` with no external file. Undocumented script features
+  now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
+  `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
 
 ## Open work
 
