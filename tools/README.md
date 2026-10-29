@@ -44,14 +44,7 @@ Offline helper tools:
   longer has, mention a DBH version older than the code, or use the non-ASCII
   section-sign glyph. Run `python tools/check_docs.py` (see `docs/status.md`,
   "Doc conventions").
-- `bigfile/` — read-only `QUANTICDREAMTABINDEX` (`BigFile_PC.idx`) reader scoped
-  to **extracting the game's Luna scripts**. `bigfile.py` parses the index and
-  reads/by-type-lists/scans resources; `extract_lua.py` walks the script
-  containers, finds every embedded Lua 5.1 chunk and dumps or writes it;
-  `script_api.py` builds the name index and decodes the static `CppCall`
-  surface (method, arity, argument shape) for correlation against the live
-  census. A full asset pipeline is out of scope. See `tools/bigfile/README.md`
-  and `docs/bigfile-scripts.md`.
+- `qdlua/` — unified script toolchain (parser `lua51_lundump.py`, disassembler `lua51_disasm.py`, decompiler `lua51_decomp.py`, BigFile reader `bigfile.py`, script extractor `extract_lua.py`, static `CppCall` decoder `script_api.py`). `tools/qdlua.py` is the CLI entry point that imports from `qdlua/`. The old `tools/bigfile/` duplicate directory has been removed; all script extraction lives under `qdlua/`. A full asset pipeline (audio/models/textures/motion) is out of scope.
 
 Planned:
 
