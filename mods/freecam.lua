@@ -59,6 +59,7 @@ local DEFAULTS = {
   turn_speed = 90.0,
   calibrate = false,
   mode = 'world',
+  freeze = 'F4',
 }
 
 local HEADER = [[
@@ -130,7 +131,8 @@ local function valid_director(cand)
   local parent = M.ReadU64At(node, 0x70)
   local prod = M.ReadU64At(cand, 0x1E8)
   if not parent or not prod or M.Diff(parent, prod) ~= 0 then return nil end
-  if u32(cand, 0x1B0) ~= 1 then return nil end
+  local b1 = u32(cand, 0x1B0)
+  if b1 ~= 1 and b1 ~= 0 then return nil end
   return node
 end
 
@@ -207,6 +209,7 @@ local R0 = {} -- captured 16 floats from node+0x198
 local yaw, pitch = 0, 0
 local t = { 0, 0, 0 }
 local calib_next, calib_phase = 0, 99
+local frozen = false
 
 -- Persistent scratch: no table is allocated per frame.
 local ROW = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } }
@@ -224,6 +227,7 @@ end
 -- Frame length measured by the bridge (DBH.Perf), fallback 1/60, clamped so a
 -- loading hitch cannot teleport the camera.
 local function frame_dt()
+  if frozen then return 1 / 60 end
   local ms = DBH.Perf and DBH.Perf.GetFrameTimeMs and DBH.Perf.GetFrameTimeMs()
   if type(ms) ~= 'number' or ms <= 0 then return 1 / 60 end
   if ms < 1 then ms = 1 elseif ms > 250 then ms = 250 end
@@ -434,6 +438,28 @@ DBH.OnFrame(function()
   end
   if I.WasPressed(cfg.toggle) then
     if active then disable('toggle') else enable() end
+  end
+  if I.WasPressed(cfg.freeze) then
+    frozen = not frozen
+    local ok, res = pcall(function()
+      local GO_PAUSE = QDScript and QDScript.GO_b31ecf7d661f93b0 and QDScript.GO_b31ecf7d661f93b0['']
+      if not GO_PAUSE then return nil end
+      local ci = CppCall(GO_PAUSE, 'GetCI')
+      if not ci then return nil end
+      if frozen then
+        ci:PauseGame()
+        local tel = (QDScript and QDScript.GS_TELEMETRY and QDScript.GS_TELEMETRY['']) or nil
+        if tel then CppCall(tel, 'PauseStart') end
+        return 'pause'
+      else
+        ci:ResumeGame()
+        local tel = (QDScript and QDScript.GS_TELEMETRY and QDScript.GS_TELEMETRY['']) or nil
+        if tel then CppCall(tel, 'PauseEnd') end
+        return 'resume'
+      end
+    end)
+    log(string.format('%s freeze=%s ok=%s res=%s', TAG, tostring(frozen), tostring(ok), tostring(res)))
+    if flush then flush() end
   end
   if active then update() end
 end)

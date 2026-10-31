@@ -19,18 +19,21 @@
 --
 -- Polling is wall-clock, not frame-based: the game ships an uncapped-FPS mod,
 -- and `frame % 15` means a different interval at every frame rate.
---
--- Uses hardcoded defaults (see the cfg table in the source).
 
 local say = DBH.Log
 
-local cfg = {
-  target = 0,              -- 0 PS4, 1 XBOX, 2 KEYBOARD, 3 MOUSE
-  override_keyboard = false, -- true: force the target glyphs for every device
-  apply_after_ms = 2000,   -- let the engine create its global store first
-  check_every_ms = 250,    -- the engine rewrites the global while a pad is active
-  log_changes = true,
-}
+-- Hardcoded settings (no config file).
+local TARGET = 0              -- 0 PS4, 1 XBOX, 2 KEYBOARD, 3 MOUSE
+local OVERRIDE_KB = false     -- true: force the target glyphs for every device
+local APPLY_AFTER_MS = 2000  -- let the engine create its global store first
+local CHECK_EVERY_MS = 250   -- the engine rewrites the global while a pad is active
+
+local SET_GLOBAL_OK = type(DBH.SetGlobalVariable) == "function"
+if SET_GLOBAL_OK then
+  say("PSB: using DBH.SetGlobalVariable (DBH " .. tostring(DBH.version) .. ")")
+else
+  say("PSB: using raw CppCall fallback")
+end
 
 local function global_store()
   local cls = QDScript and QDScript.GS_GLOBAL_VARIABLES
@@ -44,9 +47,7 @@ local function get_type()
 end
 
 local function set_type(v)
-  -- 0.10.0 adds DBH.SetGlobalVariable; the raw call keeps this mod usable on
-  -- 0.9.x while the new DLL is being tested.
-  if type(DBH.SetGlobalVariable) == "function" then
+  if SET_GLOBAL_OK then
     return DBH.SetGlobalVariable("iControllerType", v)
   end
   local svc = global_store()
@@ -85,25 +86,13 @@ local last_check = nil
 local last = nil
 local last_error = nil
 
-if type(DBH.SetGlobalVariable) == "function" then
-  say("PSB: using DBH.SetGlobalVariable (DBH " .. tostring(DBH.version) .. ")")
-else
-  say("PSB: using raw CppCall fallback")
-end
-
-local function log_change(v)
-  if not cfg.log_changes or v == last then return end
-  say("PSB: iControllerType " .. label(last) .. " -> " .. label(v))
-  last = v
-end
-
 local function apply(v)
-  local ok, m = set_type(cfg.target)
+  local ok, m = set_type(TARGET)
   local after = get_type()
   if ok then
-    say("PSB: " .. label(v) .. " -> " .. label(cfg.target) ..
+    say("PSB: " .. label(v) .. " -> " .. label(TARGET) ..
         " (" .. tostring(m) .. "), readback=" .. label(after))
-    last = cfg.target
+    last = TARGET
     last_error = nil
   else
     local text = tostring(m)
@@ -122,15 +111,17 @@ end)
 DBH.OnFrame(function()
   local now = now_ms()
   if started_at == nil then started_at = now end
-  if now - started_at < cfg.apply_after_ms then return end
-  if last_check ~= nil and now - last_check < cfg.check_every_ms then return end
+  if now - started_at < APPLY_AFTER_MS then return end
+  if last_check ~= nil and now - last_check < CHECK_EVERY_MS then return end
   last_check = now
 
   local v = get_type()
-  log_change(v)
+  if v == last then return end
+  say("PSB: iControllerType " .. label(last) .. " -> " .. label(v))
+  last = v
   if v == nil then return end
 
-  if v == 1 or (cfg.override_keyboard and v ~= cfg.target) then
+  if v == 1 or (OVERRIDE_KB and v ~= TARGET) then
     apply(v)
   end
 end)
