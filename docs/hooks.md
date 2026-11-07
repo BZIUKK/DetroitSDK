@@ -75,6 +75,7 @@ four `.data` globals are RVA-only by nature).
 | 4 | Luna `CppCall` `0x140549e90` | `0x549E90` | function entry | counted only (`HookCppCallCount`) |
 | 5 | `lua_load` chunk loader | `0x6B4750` | function entry | script-load trace — logs each named shipped script (`docs/qdlua-tool.md` S11) |
 | 6 | native audio post `FUN_1406aeca0` | `0x6AECA0` | function entry (GNU thunk) | `DBH.Audio` post ring + native-drop counter; no event-bus event |
+| 7 | SEQUENCE detours: read primitive `FUN_1405A8040` + `SEQ_CHK` handler `FUN_14071BA10` | `0x5A8040` / `0x71BA10` | function entry | mod-owned `DBH.Sequence` rules; both share hook bit 256 (`docs/sequence-patch.md`) |
 
 The `CppCall` detour also carries the **script-path music filter**
 (`FilterPostComSoundEvent`, `src/DBHook/src/audio/audio.cpp`): it drops
@@ -102,21 +103,26 @@ Facts that shaped the design:
 
 Hook bits (used by `DBHook_SetHookMask` / `--hookmask`):
 `1` dispatcher, `2` task, `4` send, `8` registrar, `16` guard, `32` cpp-call,
-`64` script-load trace, `128` native audio post. Bit `128` is installed by
-default when the anchor resolves but stays **inert** until a mod enables the
-native audio filter. Bit `64` is **opt-in** (`trace_scripts=1`, or
-`--hookmask` with bit 64): the script-load trace is the primary way a mod author
-discovers the name of a shipped script to edit, but it detours a very hot loader
-and is not needed to play, so it is off by default
-(`src/DBHook/src/event/script_trace.cpp`, `TraceScriptsEnabled`). It is also installed
-automatically when `script_subst` is set.
+`64` script-load trace, `128` native audio post, `256` SEQUENCE detours. Bit
+`256` is installed by default when the anchors resolve; with no rules it is just
+a trampoline call, and mods can register `DBH.Sequence` rules later. Bit `128` is
+installed by default when the anchor resolves but stays **inert** until a mod
+enables the native audio filter. Bit `64` is installed by default while mods are
+enabled (a mod may call `DBH.Scripts.Replace` after hooks install); the trace
+itself stays opt-in (`trace_scripts=1`), and with `no_mods=1` and no substitution
+rules the detour is not installed at all. The script-load trace is the primary
+way a mod author discovers the name of a shipped script to edit
+(`src/DBHook/src/event/script_trace.cpp`, `TraceScriptsEnabled`).
 
 The same detour can also **substitute** a chunk (M5). Set
 `DBH_SCRIPT_SUBST=<substring>=<path>[;<substring>=<path>]` to replace the bytes
-the engine is about to load: at most four rules, files up to 64 MiB, each must
-be a Lua binary chunk (`\x1bLua`). The substring is matched case-insensitively
-against the chunk's embedded source name (`{tag}Human Name`), the first match
-wins, and substitution works with the trace switched off. Each applied rule logs
+the engine is about to load: at most 16 rules (including mod-owned ones), files
+up to 64 MiB, each must be a Lua binary chunk (`\x1bLua`). Mods can register the
+same kind of rule at run time with `DBH.Scripts.Replace(match, path)`; the path
+is relative to `<game>\mods` and the rule is released when the mod unloads. The
+substring is matched case-insensitively against the chunk's embedded source name
+(`{tag}Human Name`), the first match wins, and substitution works with the trace
+switched off. Each applied rule logs
 `subst: "<name>" bytes=<orig> -> <repl> (<path>)`; each loaded file logs
 `subst: loaded "<path>" (<n> bytes) for pattern "<pat>".`; startup reports
 `hooks: lua_load detour enabled (trace=..., subst=...)`.
@@ -145,6 +151,8 @@ both are set, so a one-off run can override the file without editing it.
 | `trace_scripts` | `DBH_TRACE_SCRIPTS` | `0` | script-load trace on/off |
 | `trace_script_filter` | `DBH_TRACE_SCRIPT_FILTER` | *(empty)* | trace only names containing this substring |
 | `script_subst` | `DBH_SCRIPT_SUBST` | *(empty)* | substitution rules, `;`-separated `match=path` |
+| `seq_patch` | `DBH_SEQ_PATCH` | `1` | SEQUENCE detour kill switch (`0` = no detours at all) |
+| `seq_subst` | `DBH_SEQ_SUBST` | *(empty)* | extra SEQUENCE pattern rules, `;`-separated `from=to` hex |
 | `no_mods` | `DBH_NO_MODS` | `0` | disable every mod (same as the `mods\disabled` file) |
 | `mod_poll_ms` | `DBH_MOD_POLL_MS` | `1500` | mod-reload scan interval in ms (`0` disables polling) |
 | `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off |
@@ -311,13 +319,21 @@ throttled summary, e.g. `sample: frames=600 tasks=86400 scriptEvents=12 ...`.
 
 ## 8. Mod loader and the `DBH` Lua surface
 
-Mods are loaded from `<game>\mods\*.lua` at bootstrap and hot-reloaded while the
-game runs (polled every `mod_poll_ms`, default 1500 ms of wall-clock time, keyed
-on each file's mtime+size): added -> load, changed -> drop + reload, removed ->
-drop. The scan is wall-clock timed, so an uncapped frame rate no longer turns it
-into a per-frame cost, and `mod_poll_ms=0` disables polling. This is separate
-from the in-game scan-mode hitch. `DBH.OnFrame` files callbacks under the name of
-the loading mod (`DBH._mods[name]`), so a reload drops exactly one mod.
+Mods are loaded from `<game>\mods\*.lua` (one file = one mod, identified by the
+file name) and `<game>\mods\<Folder>\*.lua` (a folder = one mod named after the
+folder; every `.lua` inside runs in lexical order under that one identity, up to
+three levels deep). Each file is an independent entry point with its own Lua
+environment, exactly like a loose mod; files share the mod identity (ownership
+and callback grouping), not Lua globals. Enumeration is sorted, so load order is
+deterministic even though `FindFirstFileW` order is not. Hot reload polls every
+`mod_poll_ms` (default 1500 ms of wall-clock time): a loose file is keyed on its
+mtime+size, a folder on the aggregate (newest mtime, total size), so
+adding/removing/editing any file reloads the whole folder mod. Added -> load, changed -> drop + reload,
+removed -> drop. The scan is wall-clock timed, so an uncapped frame rate no
+longer turns it into a per-frame cost, and `mod_poll_ms=0` disables polling.
+This is separate from the in-game scan-mode hitch. `DBH.OnFrame` files callbacks
+under the name of the loading mod (`DBH._mods[name]`), so a reload drops exactly
+one mod.
 
 Each mod runs in its **own environment** (`setfenv`, reads falling through to the
 real globals via `__index = _G`), so a mod's globals cannot clobber another mod's
@@ -327,7 +343,7 @@ section 6.
 Public surface (implemented): `DBH.Log`, `DBH.LogFlush`, `DBH.OnFrame`,
 `DBH.version`, `DBH.Input`, `DBH.GetVariable`, `DBH.SetVariable`,
 `DBH.HasVariable`, `DBH.GlobalVariable`, `DBH.SetGlobalVariable`, `DBH.Handle`,
-`DBH.OwnerFor`, `DBH.OwnerOf`. Internal plumbing:
+`DBH.OwnerFor`, `DBH.OwnerOf`, `DBH.Sequence`, `DBH.Scripts`. Internal plumbing:
 `DBH._cpp_clear`, `DBH._cpp_faulted`, `DBH._enter_mod`, `DBH._leave_mod`.
 
 `DBH.Input` (0.12.3) is poll-only: `IsKeyDown`, `WasPressed`, `WasReleased`
@@ -374,8 +390,9 @@ yet** (planned — see `docs/status.md`). `DBH.Audio` is implemented; the planne
 `DBH.Perf` / `DBH.Game` surfaces and implementation order are in
 `docs/dbh-namespace.md`.
 Kill switches: `mods\disabled` file or
-the `DBH_NO_MODS` env var (all mods); `mods\<name>.lua.off` (one mod);
-`mods\.dbh_state` (boot-crash quarantine stamp).
+the `DBH_NO_MODS` env var (all mods); renaming a loose mod to `<name>.lua.off`, or
+a sibling `mods\<Folder>.off` for a folder mod (one mod); `mods\.dbh_state` (boot-crash
+quarantine stamp, keyed on the mod name/folder aggregate).
 
 ---
 

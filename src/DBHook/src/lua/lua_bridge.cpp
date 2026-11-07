@@ -3,11 +3,13 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "audio.h"
@@ -20,6 +22,8 @@
 #include "lua_abi.h"
 #include "process_util.h"
 #include "runtime.h"
+#include "script_trace.h"
+#include "seq_patch.h"
 
 namespace dbh {
 namespace {
@@ -952,9 +956,11 @@ int LuaMemFindVtable(void* L) {
 // --- DBH.File (mods directory only) -----------------------------------------
 
 // Mods run in a bare environment with no io library, so a player-editable
-// config needs a native door. Only flat file names inside `<game>\mods` are
-// reachable: separators, drive letters and ".." are rejected, so a mod cannot
-// read or write anywhere else in the install.
+// config needs a native door. Only paths inside `<game>\mods` are reachable:
+// a mod may use subdirectories (`MyMod/thing.cfg`), but every component is
+// validated (no `..`, no absolute path, no drive letter, no separators inside a
+// component beyond the path separators themselves), so a mod cannot read or
+// write anywhere else in the install.
 std::wstring ModsDirPath() {
   wchar_t exe[MAX_PATH] = {0};
   const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -967,22 +973,42 @@ std::wstring ModsDirPath() {
   return p;
 }
 
+// Converts a mods-relative path to UTF-16 with '\' separators.
 bool ModFileName(const char* name, std::wstring& out) {
   if (name == nullptr) return false;
   const std::size_t len = std::strlen(name);
-  if (len == 0 || len > 96) return false;
-  for (std::size_t i = 0; i < len; ++i) {
-    const char c = name[i];
-    if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' ||
-        c == '<' || c == '>' || c == '|') {
-      return false;
+  if (len == 0 || len > 160) return false;
+  if (name[0] == '/' || name[0] == '\\') return false;             // absolute
+  if (len >= 2 && name[1] == ':') return false;                    // drive letter
+  std::string norm;
+  norm.reserve(len);
+  std::size_t comp_start = 0;
+  for (std::size_t i = 0; i <= len; ++i) {
+    const char c = (i < len) ? name[i] : '\0';
+    if (i == len || c == '/' || c == '\\') {
+      const std::size_t comp_len = i - comp_start;
+      if (comp_len == 0 || comp_len > 64) return false;
+      if (comp_len == 1 && name[comp_start] == '.') return false;
+      if (comp_len == 2 && name[comp_start] == '.' && name[comp_start + 1] == '.') return false;
+      if (!norm.empty()) norm.push_back('\\');
+      for (std::size_t k = comp_start; k < i; ++k) {
+        const char ch = name[k];
+        if (ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' ||
+            ch == '|') {
+          return false;
+        }
+        if (static_cast<unsigned char>(ch) < 0x20) return false;
+        norm.push_back(ch);
+      }
+      comp_start = i + 1;
     }
   }
-  if (std::strstr(name, "..") != nullptr) return false;
-  const int wlen = MultiByteToWideChar(CP_UTF8, 0, name, static_cast<int>(len), nullptr, 0);
+  if (norm.empty()) return false;
+  const int wlen = MultiByteToWideChar(CP_UTF8, 0, norm.data(), static_cast<int>(norm.size()),
+                                       nullptr, 0);
   if (wlen <= 0) return false;
   out.assign(static_cast<std::size_t>(wlen), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, name, static_cast<int>(len), &out[0], wlen);
+  MultiByteToWideChar(CP_UTF8, 0, norm.data(), static_cast<int>(norm.size()), &out[0], wlen);
   return true;
 }
 
@@ -1061,6 +1087,118 @@ int LuaInputNumLock(void* L) {
   return LuaPushBool(L, (s & 1) != 0) ? 1 : 0;
 }
 
+// --- DBH.Sequence / DBH.Scripts native halves -------------------------------
+
+// NarrowUtf8 is defined below (mod loading); the Scripts closure needs it here.
+std::string NarrowUtf8(const std::wstring& w);
+
+const char* LuaArgText(void* L, int idx) {
+  return (g_tolstring != nullptr) ? g_tolstring(L, idx, nullptr) : nullptr;
+}
+
+// Parses a hex byte string, the same syntax `seq_subst` accepts (spaces and
+// tabs allowed). Returns false for a malformed or oversized rule.
+bool ParseHexArg(const char* text, std::vector<std::uint8_t>& out) {
+  out.clear();
+  if (text == nullptr) return false;
+  int hi = -1;
+  for (const char* p = text; *p != '\0'; ++p) {
+    int v = -1;
+    if (*p >= '0' && *p <= '9') v = *p - '0';
+    else if (*p >= 'a' && *p <= 'f') v = *p - 'a' + 10;
+    else if (*p >= 'A' && *p <= 'F') v = *p - 'A' + 10;
+    else if (*p == ' ' || *p == '\t') continue;
+    else return false;
+    if (hi < 0) {
+      hi = v;
+    } else {
+      out.push_back(static_cast<std::uint8_t>((hi << 4) | v));
+      hi = -1;
+      if (out.size() > kMaxSequenceRuleBytes) return false;
+    }
+  }
+  return !out.empty() && hi < 0;
+}
+
+// Lua numbers are 4-byte floats, so sizes above 2^24 lose precision. Hex
+// strings ("0x54C5") are the exact fallback; plain decimals work below 2^24.
+bool LuaArgU32(void* L, int idx, std::uint32_t& out) {
+  const char* text = LuaArgText(L, idx);
+  if (text == nullptr) return false;
+  const char* p = text;
+  while (*p == ' ' || *p == '\t') ++p;
+  if (*p == '-') return false;
+  char* end = nullptr;
+  const unsigned long long v = std::strtoull(p, &end, 0);
+  if (end == p) return false;
+  while (*end == ' ' || *end == '\t') ++end;
+  if (*end != '\0' || v > 0xFFFFFFFFull) return false;
+  out = static_cast<std::uint32_t>(v);
+  return true;
+}
+
+// DBH.Sequence.Subst(fromHex, toHex) -> true|false.
+int LuaSequenceSubst(void* L) {
+  const char* owner = LuaArgText(L, 1);
+  std::vector<std::uint8_t> from;
+  std::vector<std::uint8_t> to;
+  if (!ParseHexArg(LuaArgText(L, 2), from) || !ParseHexArg(LuaArgText(L, 3), to) ||
+      from.size() != to.size()) {
+    return LuaPushBool(L, false) ? 1 : 0;
+  }
+  return LuaPushBool(L, SequenceAddPattern(from.data(), to.data(), from.size(), owner)) ? 1 : 0;
+}
+
+// DBH.Sequence.Patch(size, offset, fromHex, toHex) -> true|false.
+int LuaSequencePatch(void* L) {
+  const char* owner = LuaArgText(L, 1);
+  std::uint32_t size = 0;
+  std::uint32_t offset = 0;
+  std::vector<std::uint8_t> from;
+  std::vector<std::uint8_t> to;
+  if (!LuaArgU32(L, 2, size) || !LuaArgU32(L, 3, offset) ||
+      !ParseHexArg(LuaArgText(L, 4), from) || !ParseHexArg(LuaArgText(L, 5), to) ||
+      from.size() != to.size()) {
+    return LuaPushBool(L, false) ? 1 : 0;
+  }
+  return LuaPushBool(L, SequenceAddOffset(size, offset, from.data(), to.data(), from.size(),
+                                          owner))
+             ? 1
+             : 0;
+}
+
+// DBH.Sequence.Clear() -> true|false (releases the calling mod's rules).
+int LuaSequenceClear(void* L) {
+  const char* owner = LuaArgText(L, 1);
+  if (owner == nullptr || owner[0] == '\0') return LuaPushBool(L, false) ? 1 : 0;
+  SequenceReleaseOwner(owner);
+  return LuaPushBool(L, true) ? 1 : 0;
+}
+
+int LuaSequenceRules(void* L) {
+  return LuaPushNumber(L, static_cast<float>(SeqPatchRuleCount())) ? 1 : 0;
+}
+
+int LuaSequenceApplied(void* L) {
+  return LuaPushNumber(L, static_cast<float>(SeqPatchAppliedCount())) ? 1 : 0;
+}
+
+// DBH.Scripts.Replace(match, path) -> true|false. The path is relative to
+// <game>\mods; the native side receives its absolute form so the lazy loader
+// does not depend on the process working directory.
+int LuaScriptsReplace(void* L) {
+  const char* owner = LuaArgText(L, 1);
+  const char* match = LuaArgText(L, 2);
+  const std::wstring dir = ModsDirPath();
+  std::wstring leaf;
+  if (owner == nullptr || match == nullptr || match[0] == '\0' || dir.empty() ||
+      !ModFileName(LuaArgText(L, 3), leaf)) {
+    return LuaPushBool(L, false) ? 1 : 0;
+  }
+  const std::string path = NarrowUtf8(dir + leaf);
+  return LuaPushBool(L, ScriptsAddReplace(owner, match, path.c_str())) ? 1 : 0;
+}
+
 // --- Bootstrap / tick -------------------------------------------------------
 
 // Defines the DBH namespace in Lua. The pushed C functions arrive as `...`
@@ -1074,7 +1212,8 @@ const char* const kBootSrc =
     "  memw8, memw32, memwf32, memwf32s,\n"
     "  fileread, filewrite, frametimems, fps,\n"
     "  memvalid, memscan, memat, memu64at, memf32at,\n"
-    "  fileexists, filedelete, numlock, timems = ...\n"
+    "  fileexists, filedelete, numlock, timems,\n"
+    "  seqsubst, seqpatch, seqclear, seqrules, seqapplied, scriptreplace = ...\n"
     "DBH = DBH or {}\n"
     "DBH.Log = log\n"
     "DBH.LogFlush = logflush\n"
@@ -1120,6 +1259,32 @@ const char* const kBootSrc =
     "DBH.File = DBH.File or {}\n"
     "DBH.File.Read, DBH.File.Write = fileread, filewrite\n"
     "DBH.File.Exists, DBH.File.Delete = fileexists, filedelete\n"
+    // DBH.Sequence: mod-owned SEQUENCE load-path rules. Subst() matches a byte
+    // pattern in any stream; Patch() is anchored to a logical offset inside a
+    // stream identified by its total size. Both verify the old bytes before
+    // writing, and Clear() drops every rule the calling mod owns. Stats() is a
+    // snapshot for diagnostics, not a hot path.
+    "DBH.Sequence = DBH.Sequence or {}\n"
+    "local Seq = DBH.Sequence\n"
+    "function Seq.Subst(from, to)\n"
+    "  return seqsubst(DBH._loading or '', from, to)\n"
+    "end\n"
+    "function Seq.Patch(size, offset, from, to)\n"
+    "  return seqpatch(DBH._loading or '', size, offset, from, to)\n"
+    "end\n"
+    "function Seq.Clear()\n"
+    "  return seqclear(DBH._loading or '')\n"
+    "end\n"
+    "function Seq.Stats()\n"
+    "  return { rules = seqrules(), applied = seqapplied() }\n"
+    "end\n"
+    // DBH.Scripts: replace a named chunk at load time. The path is relative to
+    // <game>\mods, so a folder mod keeps its .luac next to its .lua files. The
+    // rule is owned by the calling mod and released when it unloads.
+    "DBH.Scripts = DBH.Scripts or {}\n"
+    "function DBH.Scripts.Replace(match, path)\n"
+    "  return scriptreplace(DBH._loading or '', match, path)\n"
+    "end\n"
     // DBH.Perf: read-only timing for the frame being dispatched. OnFrame runs
     // before the engine's camera/actor update, so a mod can scale movement by
     // GetFrameTimeMs()/1000 and stay frame-rate independent. GetTimeMs() is the
@@ -2159,7 +2324,13 @@ bool Bootstrap(void* L) {
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaFileDelete), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaInputNumLock), 0);
   g_pushcclosure(L, reinterpret_cast<void*>(&LuaPerfTimeMs), 0);
-  if (g_pcall(L, 46, 0, 0) != 0) {
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequenceSubst), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequencePatch), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequenceClear), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequenceRules), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequenceApplied), 0);
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaScriptsReplace), 0);
+  if (g_pcall(L, 52, 0, 0) != 0) {
     LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;
@@ -2421,6 +2592,10 @@ bool ClearModCallbacks(void* L, const std::string& name) {
   // Side effects a mod applied are not callbacks: release any audio
   // configuration it owned so unloading cannot leave the session muted.
   AudioReleaseOwner(name.c_str());
+  // Likewise drop its SEQUENCE rules and script replacements, so a reload does
+  // not leave stale patches behind (and a removed mod stops patching).
+  SequenceReleaseOwner(name.c_str());
+  ScriptsReleaseOwner(name.c_str());
   const std::string key = name + "#";
   std::string src = "if DBH then\n";
   src += "if DBH._mods then DBH._mods['";
@@ -2441,12 +2616,15 @@ bool ClearModCallbacks(void* L, const std::string& name) {
   return RunLuaSource(L, src.data(), src.size(), "=dbh_unload");
 }
 
-// Compile and run one mod under its own environment. The caller is responsible
-// for dropping any previous callbacks and for the crash stamp.
-bool RunOneMod(void* L, const std::wstring& full, const std::string& name) {
+// Compile and run one mod file under its own environment. `name` is the mod
+// identity (callbacks, ownership); `chunk_name` is the file's display name
+// relative to mods\ ("Folder/init.lua"), used in the chunk name and the log.
+// A folder mod calls this once per .lua file with the same `name`.
+bool RunOneMod(void* L, const std::wstring& full, const std::string& name,
+               const std::string& chunk_name) {
   FILE* f = _wfopen(full.c_str(), L"rb");
   if (f == nullptr) {
-    LogWarn("lua_bridge: cannot open mod '%s'", name.c_str());
+    LogWarn("lua_bridge: cannot open mod '%s'", chunk_name.c_str());
     return false;
   }
   std::fseek(f, 0, SEEK_END);
@@ -2454,7 +2632,7 @@ bool RunOneMod(void* L, const std::wstring& full, const std::string& name) {
   std::fseek(f, 0, SEEK_SET);
   if (sz <= 0) {
     std::fclose(f);
-    LogWarn("lua_bridge: mod '%s' is empty", name.c_str());
+    LogWarn("lua_bridge: mod '%s' is empty", chunk_name.c_str());
     return false;
   }
   std::string buf(static_cast<std::size_t>(sz), '\0');
@@ -2480,9 +2658,9 @@ bool RunOneMod(void* L, const std::wstring& full, const std::string& name) {
     LogError("lua_bridge: mod env wrapper failed to load: %s", TopError(L));
     ok = false;
   } else {
-    const std::string chunk = "@" + name;
+    const std::string chunk = "@" + chunk_name;
     if (LoadChunk(L, buf.data(), buf.size(), chunk.c_str()) != 0) {
-      LogError("lua_bridge: mod '%s' load error: %s", name.c_str(), TopError(L));
+      LogError("lua_bridge: mod '%s' load error: %s", chunk_name.c_str(), TopError(L));
       ok = false;
     } else {
       // Stack is [env-wrapper, chunk]; run the wrapper with the chunk as arg.
@@ -2492,10 +2670,10 @@ bool RunOneMod(void* L, const std::wstring& full, const std::string& name) {
       const int rc = g_pcall(L, 1, 0, 0);
       --g_mod_depth;
       if (rc != 0) {
-        LogError("lua_bridge: mod '%s' run error: %s", name.c_str(), TopError(L));
+        LogError("lua_bridge: mod '%s' run error: %s", chunk_name.c_str(), TopError(L));
         ok = false;
       } else {
-        LogInfo("lua_bridge: mod '%s' loaded (%zu bytes)", name.c_str(), buf.size());
+        LogInfo("lua_bridge: mod '%s' loaded (%zu bytes)", chunk_name.c_str(), buf.size());
       }
     }
   }
@@ -2571,12 +2749,86 @@ bool ResolveModDir() {
 }
 
 // Kill switches. mods\disabled, DBH_NO_MODS, or no_mods=1 in DBHook.ini turns
-// every mod off without touching the folder; renaming a mod to *.lua.off
-// disables just that one.
+// every mod off without touching the folder. Renaming a loose mod to *.lua.off,
+// or adding a sibling <Folder>.off for a folder mod, disables just that one.
 bool ModsDisabled() {
   const std::wstring disabled = g_mod_dir + L"\\disabled";
   if (GetFileAttributesW(disabled.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
   return ConfigGetBool("no_mods", "DBH_NO_MODS", false);
+}
+
+// --- mod enumeration --------------------------------------------------------
+//
+// A loose `mods\*.lua` file is one mod, identified by its file name (exactly as
+// before). A folder directly under mods\ is one mod named after the folder;
+// every .lua inside it runs in lexical order under that one identity. This
+// lets a mod ship helpers and data next to its entry chunk without listing them
+// as separate mods.
+
+bool EndsWithLua(const std::wstring& name) {
+  if (name.size() < 4) return false;
+  return _wcsicmp(name.c_str() + (name.size() - 4), L".lua") == 0;
+}
+
+std::uint64_t FileTimeToU64(const FILETIME& ft) {
+  ULARGE_INTEGER v;
+  v.LowPart = ft.dwLowDateTime;
+  v.HighPart = ft.dwHighDateTime;
+  return v.QuadPart;
+}
+
+struct ModFile {
+  std::wstring full;
+  std::string chunk_name;  // relative to mods\, '/' separated
+};
+
+struct Found {
+  std::string name;
+  std::vector<ModFile> files;
+  std::uint64_t mtime = 0;
+  std::uint64_t size = 0;
+  bool skip = false;
+};
+
+void CollectLuaFiles(const std::wstring& dir, const std::string& rel, int depth, Found& f) {
+  if (depth > 3) return;
+  WIN32_FIND_DATAW fd;
+  const std::wstring pattern = dir + L"\\*";
+  HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    std::wstring wname(fd.cFileName);
+    if (wname == L"." || wname == L"..") continue;
+    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      if (depth < 3) {
+        const std::string name8 = NarrowUtf8(wname);
+        if (name8.empty()) continue;
+        CollectLuaFiles(dir + L"\\" + wname, rel.empty() ? name8 : rel + "/" + name8,
+                        depth + 1, f);
+      }
+      continue;
+    }
+    if (!EndsWithLua(wname)) continue;
+    ModFile mf;
+    mf.full = dir + L"\\" + wname;
+    const std::string file8 = NarrowUtf8(wname);
+    if (file8.empty()) continue;
+    mf.chunk_name = rel.empty() ? file8 : rel + "/" + file8;
+    f.files.push_back(std::move(mf));
+    const std::uint64_t mt = FileTimeToU64(fd.ftLastWriteTime);
+    if (mt > f.mtime) f.mtime = mt;
+    ULARGE_INTEGER sz;
+    sz.LowPart = fd.nFileSizeLow;
+    sz.HighPart = fd.nFileSizeHigh;
+    f.size += sz.QuadPart;
+  } while (FindNextFileW(h, &fd) != 0);
+  FindClose(h);
+}
+
+void CollectModFolder(const std::wstring& dir, Found& f) {
+  CollectLuaFiles(dir, "", 1, f);
+  std::sort(f.files.begin(), f.files.end(),
+            [](const ModFile& a, const ModFile& b) { return a.chunk_name < b.chunk_name; });
 }
 
 // `initial` is the bootstrap scan (quarantine stamp applies, nothing loaded
@@ -2602,7 +2854,6 @@ void ScanMods(void* L, bool initial) {
     return;
   }
 
-  const std::wstring pattern = g_mod_dir + L"\\*.lua";
   const std::wstring state_path = g_mod_dir + kStateFile;
   if (initial) {
     std::string stamp = ReadStateFile(state_path);
@@ -2616,40 +2867,53 @@ void ScanMods(void* L, bool initial) {
     g_quarantine_stamped = false;
   }
 
-  struct Found {
-    std::string name;
-    std::wstring full;
-    std::uint64_t mtime;
-    std::uint64_t size;
-    bool skip;
-  };
   std::vector<Found> found;
   WIN32_FIND_DATAW fd;
+  const std::wstring pattern = g_mod_dir + L"\\*";
   HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE) {
     if (initial) {
-      LogInfo("lua_bridge: no mods folder (%ls); none loaded.", pattern.c_str());
+      LogInfo("lua_bridge: no mods folder (%ls); none loaded.", g_mod_dir.c_str());
     }
   } else {
     do {
-      if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
       std::wstring wname(fd.cFileName);
+      if (wname == L"." || wname == L"..") continue;
       Found fo;
-      fo.name = NarrowUtf8(wname);
-      fo.full = g_mod_dir + L"\\" + wname;
-      ULARGE_INTEGER t;
-      ULARGE_INTEGER s;
-      t.LowPart = fd.ftLastWriteTime.dwLowDateTime;
-      t.HighPart = fd.ftLastWriteTime.dwHighDateTime;
-      s.LowPart = fd.nFileSizeLow;
-      s.HighPart = fd.nFileSizeHigh;
-      fo.mtime = t.QuadPart;
-      fo.size = s.QuadPart;
+      if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        // A folder is one mod named after the folder. `disabled` and a
+        // sibling `<name>.off` keep the existing one-mod kill switch.
+        if (wname == L"disabled") continue;
+        const std::wstring off = g_mod_dir + L"\\" + wname + L".off";
+        if (GetFileAttributesW(off.c_str()) != INVALID_FILE_ATTRIBUTES) continue;
+        fo.name = NarrowUtf8(wname);
+        if (fo.name.empty()) continue;
+        CollectModFolder(g_mod_dir + L"\\" + wname, fo);
+        if (fo.files.empty()) continue;  // no .lua inside: not a mod
+      } else {
+        // Loose file: unchanged identity, the file name including ".lua".
+        if (!EndsWithLua(wname)) continue;
+        fo.name = NarrowUtf8(wname);
+        if (fo.name.empty()) continue;
+        ModFile mf;
+        mf.full = g_mod_dir + L"\\" + wname;
+        mf.chunk_name = fo.name;
+        fo.files.push_back(std::move(mf));
+        fo.mtime = FileTimeToU64(fd.ftLastWriteTime);
+        ULARGE_INTEGER sz;
+        sz.LowPart = fd.nFileSizeLow;
+        sz.HighPart = fd.nFileSizeHigh;
+        fo.size = sz.QuadPart;
+      }
       fo.skip = QuarantineMatches(fo.name, fo.mtime, fo.size);
-      found.push_back(fo);
+      found.push_back(std::move(fo));
     } while (FindNextFileW(h, &fd) != 0);
     FindClose(h);
   }
+  // FindFirstFileW order is unspecified; sorting makes load order (and so the
+  // order mods register rules/callbacks) deterministic across runs.
+  std::sort(found.begin(), found.end(),
+            [](const Found& a, const Found& b) { return a.name < b.name; });
 
   int loaded = 0;
   int reloaded = 0;
@@ -2686,7 +2950,12 @@ void ScanMods(void* L, bool initial) {
     if (was_loaded) ClearModCallbacks(L, fo.name);  // drop the old version first
     // Stamp before running, so a hard crash still quarantines this mod.
     WriteStateFile(state_path, fo.name.c_str());
-    const bool ok = RunOneMod(L, fo.full, fo.name);
+    bool ok = true;
+    for (const ModFile& mf : fo.files) {
+      // Run every file even if one failed: a folder mod may have independent
+      // entry points, and the failing file already logged its error.
+      if (!RunOneMod(L, mf.full, fo.name, mf.chunk_name)) ok = false;
+    }
     WriteStateFile(state_path, "ok");
     wrote_ok = true;
     // Remember the file either way: a mod that fails to load is not retried on

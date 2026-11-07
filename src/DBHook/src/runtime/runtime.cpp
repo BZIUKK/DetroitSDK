@@ -50,6 +50,10 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   rt.cpp_call_handler =
       Resolve(rt, tv.cpp_call_handler, &rt.cpp_call_by_sig, "cpp_call_handler");
   rt.send_event = Resolve(rt, tv.send_event, &rt.send_event_by_sig, "send_event");
+  // Optional: SEQUENCE chunk handler for seq_patch. Unresolved is not an
+  // error — the seq_patch hook installs only when this resolves.
+  rt.seq_chunk_handler = Resolve(rt, tv.seq_chunk_handler, nullptr, "seq_chunk_handler");
+  rt.stream_read = Resolve(rt, tv.stream_read, nullptr, "stream_read");
 
   rt.lua_tolstring = Resolve(rt, tv.lua_tolstring, nullptr, "lua_tolstring");
   rt.lua_pushcclosure = Resolve(rt, tv.lua_pushcclosure, nullptr, "lua_pushcclosure");

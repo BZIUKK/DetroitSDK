@@ -276,8 +276,10 @@ DBH.Mem.WriteMat4(ptr, t)      -- t[1..16] in one write
 ## 3.7. `DBH.File` and `DBH.Config` (0.12.6)
 
 Mods run in a bare environment with no `io`, so file access is native and limited
-to flat names inside `<game>\mods` (separators, drive letters and `..` rejected,
-64 KB read cap).
+to paths inside `<game>\mods`. A path may contain subdirectories
+(`MyMod/settings.cfg`) so a folder mod can keep data next to its chunk; every
+component is validated (drive letters, absolute paths, `.`/`..` and the Windows
+reserved characters are rejected) and reads are capped at 64 KB.
 
 ```lua
 DBH.File.Read(name)            -- string|nil
@@ -314,8 +316,10 @@ a mod's config self-documenting and player-editable on first run. `existed`,
 DBH.OnUnload(fn)
 ```
 
-Registers teardown for the current mod, run when the file is edited, renamed to
-`*.lua.off`, deleted, or all mods are disabled. This is the only safe place to
+Registers teardown for the current mod, run when the mod changes or is
+disabled: a loose file edited/renamed to `*.lua.off`/deleted, a folder file
+edited/added/removed or the folder disabled via `<Folder>.off`, or all mods
+disabled. This is the only safe place to
 undo a patch: a reload drops the mod chunk and every function it defined, so an
 undo written as top-level code would never run again.
 
@@ -325,6 +329,61 @@ attributed correctly). A failing callback is logged as
 `DBH.OnUnload[<mod>] callback <n> error: ...` and does not stop the others.
 `DBH._unload[<mod>]` is removed before the callbacks run, so a reload starts with
 a clean list.
+
+---
+
+## 3.9. `DBH.Sequence` (0.13.0)
+
+Mod-owned SEQUENCE load-path rules (type `0x10C0`). The fix runs in memory while
+the engine streams the entry; the archive is never modified. See
+`docs/sequence-patch.md` for the ring-buffer model and the 10168 offset facts.
+
+```lua
+DBH.Sequence.Subst(fromHex, toHex)                 -- pattern rule, any stream
+DBH.Sequence.Patch(size, offset, fromHex, toHex)   -- offset rule, size-identified stream
+DBH.Sequence.Clear()                               -- drop this mod's rules
+DBH.Sequence.Stats()                               -- { rules = n, applied = n }
+```
+
+- `Subst` mirrors `seq_subst`: the byte run must arrive contiguously in one read.
+- `Patch` works for any read granularity because it is anchored to a logical
+  offset inside a stream whose total size equals `size`.
+- Both verify the `from` bytes before writing, so a size collision cannot
+  corrupt another resource.
+- Limits: 16 rules per session, 256 bytes per pattern. Numbers are Lua 4-byte
+  floats; pass a string (`"0x54C5"`) for exact values above 2^24.
+- Ownership: rules are registered under `DBH._loading` and released by
+  `SequenceReleaseOwner` in `ClearModCallbacks` on unload/reload. `Clear()`
+  releases the calling mod's rules immediately.
+
+```lua
+-- ContentRestored/init.lua
+DBH.Sequence.Patch(177086, 0x54C5,
+  "9b02d3a93db84d84", "a5b49b6ccb325e4a")
+```
+
+`seq_patch=0` / `DBH_SEQ_PATCH=0` removes both SEQUENCE detours (kill switch);
+there is no compiled-in rule since 0.13.0.
+
+---
+
+## 3.10. `DBH.Scripts` (0.13.0)
+
+Mod-owned chunk replacement, the runtime counterpart of `script_subst`:
+
+```lua
+DBH.Scripts.Replace(match, path)   -- path relative to <game>\mods
+```
+
+`match` is a case-insensitive substring of the chunk's embedded source name
+(`{tag}Human Name`); `path` points at a Lua binary chunk built by
+`tools/build_luac_float.ps1` (for example
+`"ContentRestored/fConclusion1.luac"`). The file is loaded lazily on the first
+matching `lua_load`, exactly like an ini rule. The rule is owned by the calling
+mod and freed on unload/reload (`ScriptsReleaseOwner` in `ClearModCallbacks`).
+
+The ini form (`script_subst=match=path`) still works; ini and mod rules share one
+table of 16 slots, matched in registration order.
 
 ---
 

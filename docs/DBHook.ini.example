@@ -44,7 +44,7 @@ perf_log=0
 
 # Optional hook bitmask for bisecting overhead at runtime. Unset keeps the
 # normal installed set. Bits: 1=frame dispatcher, 2=task, 4=send-event,
-# 8=registrar, 16=guard, 32=CppCall, 64=lua_load, 128=audio.
+# 8=registrar, 16=guard, 32=CppCall, 64=lua_load, 128=audio, 256=seqpatch.
 # hook_mask=0xBF
 
 # --- Scripts ----------------------------------------------------------------
@@ -61,8 +61,27 @@ trace_script_filter=
 #   script_subst={75dc9c228091bed9}Fake Progress Bar=mods\fake_bar.luac
 script_subst=
 
+# --- SEQUENCE resources -----------------------------------------------------
+# Install the SEQUENCE (type 0x10C0) load-path detours. This is a kill switch:
+# 1 = detours installed even with zero rules (a mod can register rules later,
+# ~6 ns per stream read with no rules); 0 = no SEQUENCE detours at all.
+# There is no builtin rule since 0.13.0: the Police Works THANKS fix ships as a
+# mod (`DBH.Sequence.Patch`) and can be turned off like any other mod. Nothing
+# is written to disk; the archives stay untouched.
+seq_patch=1
+
+# Extra SEQUENCE pattern rules for mod authors, `from=to` hex byte pairs,
+# semicolon-separated (applied to every loaded SEQUENCE chunk stream). Length
+# of `from` must equal length of `to`. Prefer DBH.Sequence.Patch for a rule that
+# is tied to one resource's total size. Examples:
+#   seq_subst=9b02d3a93db84d84=a5b49b6ccb325e4a
+#   seq_subst=<16 hex bytes>=<16 hex bytes>;<more rules>
+seq_subst=
+
 # --- Mods -------------------------------------------------------------------
-# Load mods\*.lua. 1 disables the mod loader entirely.
+# Mods are loaded from mods\*.lua (one file = one mod, keyed by file name) and
+# from mods\<Folder>\*.lua (a folder = one mod, all .lua inside run in lexical
+# order under the folder name, up to three levels deep). 1 disables the loader.
 no_mods=0
 
 # How often to check mods\ for changes, in ms (0 disables polling).

@@ -22,6 +22,7 @@
 #include "lua_bridge.h"
 #include "process_util.h"
 #include "script_trace.h"
+#include "seq_patch.h"
 
 // The detours. Two shapes are used:
 //
@@ -432,22 +433,62 @@ bool InstallHooks(const Runtime& rt) {
   // edit). lua_load is the engine's chunk loader; tracing it shows which shipped
   // BigFile scripts reach the VM at load time (see docs/qdlua-tool.md S11). A
   // function-entry detour, so it also works on MSVC.
+  //
+  // The detour is also the carrying path for `DBH.Scripts.Replace`, so it must
+  // be installed while mods can run even when tracing/substitution are off: a
+  // mod registers its replacement after hooks are installed.
   const bool trace_scripts = TraceScriptsEnabled();
   const bool subst_scripts = SubstConfigured();
-  if (trace_scripts || subst_scripts) {
+  const bool mods_enabled = !ConfigGetBool("no_mods", "DBH_NO_MODS", false);
+  if (trace_scripts || subst_scripts || mods_enabled) {
     if (rt.lua_load != 0) {
       if (!HookInstall("lua_load_trace", kHookLuaLoad, reinterpret_cast<void*>(rt.lua_load),
                        ScriptTraceDetour(), ScriptTraceTrampolineSlot())) {
         LogWarn("hooks: lua_load detour failed: %s", LastHookError());
       } else {
-        LogInfo("hooks: lua_load detour enabled (trace=%s, subst=%s).",
-                trace_scripts ? "on" : "off", subst_scripts ? "on" : "off");
+        LogInfo("hooks: lua_load detour enabled (trace=%s, subst=%s, mods=%s).",
+                trace_scripts ? "on" : "off", subst_scripts ? "on" : "off",
+                mods_enabled ? "on" : "off");
       }
     } else {
       LogWarn("hooks: lua_load detour requested but the anchor is unresolved.");
     }
   } else {
-    LogInfo("hooks: script-load trace disabled (trace_scripts=0).");
+    LogInfo("hooks: script-load trace disabled (trace_scripts=0, no_mods=1).");
+  }
+
+  // SEQUENCE load-path patching (optional, like the audio hook). Two detours
+  // share one mod-owned rule table: the generic ring-stream read primitive
+  // (FUN_1405A8040) patches ring bytes ahead of the parser cursor — the
+  // deterministic path — and the chunk handler entry stays as redundancy.
+  // Both are MSVC-safe plain function-entry detours.
+  //
+  // Install whenever the kill switch allows it, even with zero rules: mods load
+  // after hooks, so a rule registered later must find the detours already live.
+  // With no rules the read detour is just a trampoline call (~3 ns).
+  if (SeqPatchEnabled()) {
+    if (rt.stream_read != 0) {
+      if (!HookInstall("seq_read_patch", kHookSeqPatch,
+                       reinterpret_cast<void*>(rt.stream_read), SeqReadDetour(),
+                       SeqReadTrampolineSlot())) {
+        LogWarn("hooks: optional seq_read_patch detour failed: %s", LastHookError());
+      } else {
+        LogInfo("hooks: seq_read_patch detour enabled (%zu rule(s)).", SeqPatchRuleCount());
+      }
+    } else {
+      LogWarn("hooks: no stream_read anchor; SEQUENCE read-ahead patching unavailable.");
+    }
+    if (rt.seq_chunk_handler != 0) {
+      if (!HookInstall("seq_patch", kHookSeqPatch,
+                       reinterpret_cast<void*>(rt.seq_chunk_handler), SeqPatchDetour(),
+                       SeqPatchTrampolineSlot())) {
+        LogWarn("hooks: optional seq_patch detour failed: %s", LastHookError());
+      } else {
+        LogInfo("hooks: seq_patch detour enabled (backup).");
+      }
+    }
+  } else {
+    LogInfo("hooks: seq_patch disabled (seq_patch=0).");
   }
 
 #if defined(__GNUC__)
@@ -548,7 +589,7 @@ void SetHookMask(unsigned mask) {
   // anchor, or the MSVC thunk hooks) has nothing to switch, so warn and move on.
   const unsigned bits[] = {kHookFrameDispatcher, kHookFrameTask, kHookSendEvent,
                            kHookRegistrar,      kHookCppCall,     kHookLuaLoad,
-                           kHookAudio};
+                           kHookAudio,          kHookSeqPatch};
   for (const unsigned bit : bits) {
     const bool want = (mask & bit) != 0;
     if (!HookSetEnabled(bit, want) && want) {
@@ -559,12 +600,13 @@ void SetHookMask(unsigned mask) {
   // GuardSetEnabled left in place, and the hook bits come from the engine.
   const unsigned applied = HookMask();
   LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
-          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u audio=%u)",
+          "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u audio=%u "
+          "seqpatch=%u)",
           mask, applied, (applied & kHookGuard) ? 1u : 0u,
           (applied & kHookFrameDispatcher) ? 1u : 0u, (applied & kHookFrameTask) ? 1u : 0u,
           (applied & kHookSendEvent) ? 1u : 0u, (applied & kHookRegistrar) ? 1u : 0u,
           (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u,
-          (applied & kHookAudio) ? 1u : 0u);
+          (applied & kHookAudio) ? 1u : 0u, (applied & kHookSeqPatch) ? 1u : 0u);
 }
 
 unsigned HookMask() {

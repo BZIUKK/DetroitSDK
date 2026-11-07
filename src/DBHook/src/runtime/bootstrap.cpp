@@ -198,8 +198,9 @@ void Bootstrap(HMODULE self) {
 
   // Optional runtime bisection mask. -1 keeps the hooks exactly as installed;
   // 0 disables every detour, and e.g. `hook_mask=0x1` leaves only the frame
-  // dispatcher (and therefore the perf histogram) active.
-  const int hook_mask = ConfigGetInt("hook_mask", "DBH_HOOK_MASK", -1, -1, 255);
+  // dispatcher (and therefore the perf histogram) active. Upper bound covers
+  // every defined bit, incl. audio (128) and seqpatch (256).
+  const int hook_mask = ConfigGetInt("hook_mask", "DBH_HOOK_MASK", -1, -1, 0xFFFF);
   if (hook_mask >= 0) {
     SetHookMask(static_cast<unsigned>(hook_mask));
   }

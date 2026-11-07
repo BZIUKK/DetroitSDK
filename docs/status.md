@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.12.5`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.13.0`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -202,6 +202,24 @@ the code wins — and `tools/check_docs.py` will flag it.
   `DBH.SetGlobalVariable` with no external file. Undocumented script features
   now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
   `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
+
+- **0.13.0** — **mod-owned SEQUENCE fixes + folder mods + `DBH.Scripts`.** The
+  Police Works THANKS rule is no longer compiled into `DBHook.dll`: the general
+  `DBH.Sequence.Subst(from, to)` / `DBH.Sequence.Patch(size, offset, from, to)`
+  API registers pattern or size-anchored offset rules, verifies the old bytes
+  before writing, and releases them when the owning mod unloads
+  (`SequenceReleaseOwner` in `ClearModCallbacks`). `Stats()` exposes
+  `{rules, applied}`. The SEQUENCE detours are now installed whenever
+  `seq_patch` is not `0`, even with zero rules, so a mod can register rules after
+  hooks install; with no rules the read path is a ~6 ns trampoline (one offset
+  rule ~16 ns, offline bench). `DBH.Scripts.Replace(match, path)` adds mod-owned
+  `lua_load` replacement rules (path relative to `mods\`, lazily loaded, freed on
+  unload); `script_subst` still works and the shared table grew to 16 slots. Mods
+  may now live in folders: `mods\<Name>\*.lua` is one mod named `Name`, all files
+  run in lexical order (up to three levels), hot reload uses the folder aggregate
+  mtime+size, and `mods\<Name>.off` disables it. `DBH.File`/`DBH.Config` accept
+  nested paths under `mods\`; enumeration is sorted so load order is
+  deterministic. Docs: `docs/sequence-patch.md`.
 
 ## Open work
 

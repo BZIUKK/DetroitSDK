@@ -32,10 +32,8 @@ using LuaLoadFn = int (*)(void* L, void* reader, void* data, const char* chunkna
 // --- lua_load script-load trace ---------------------------------------------
 // Answers whether the shipped BigFile scripts reach the VM through the Lua
 // loader at load time (fresh) or are handed to the VM from a cache/registry.
-// This is ON by default: the log it writes is the primary way a mod author finds
-// the name of a shipped script to edit, so it ships enabled. Set
-// DBH_TRACE_SCRIPTS=0 to turn it off. The design and how to read the output are
-// in docs/qdlua-tool.md S11.
+// OFF by default: enable with `trace_scripts=1` (or DBH_TRACE_SCRIPTS=1). The
+// design and how to read the output are in docs/qdlua-tool.md S11.
 constexpr std::uint64_t kLuaLoadLogCap = 8192;
 
 // The engine also feeds lua_load short, dynamically-built expressions
@@ -56,7 +54,8 @@ struct LoadSView {
 };
 
 // Opt-in: the script-load trace is a discovery tool for mod authors, not
-// something a player should pay for. Enable with `trace_scripts=1`.
+// something a player should pay for. Enable with `trace_scripts=1` (off by
+// default since build 0.13.0; see docs/status.md).
 bool TraceEnabled() {
   // DBH_TRACE_SCRIPTS env var, else trace_scripts in DBHook.ini, else off.
   return ConfigGetBool("trace_scripts", "DBH_TRACE_SCRIPTS", false);
@@ -141,6 +140,9 @@ struct TraceBody {
 };
 
 void RunTrace(void* ctx) {
+  // Installed for subst even when trace_scripts=0; the trace body must honor
+  // the switch itself or the subst install re-enables the log flood silently.
+  if (!TraceEnabled()) return;
   TraceBody* b = static_cast<TraceBody*>(ctx);
   TraceLuaLoad(b->data, b->chunkname);
 }
@@ -152,20 +154,22 @@ void RunTrace(void* ctx) {
 // At the lua_load path a matching named chunk is handed to the engine's own
 // loader as replacement bytes. It is a pointer swap inside the detour frame:
 // nothing is patched on disk and the archive is never touched.
-constexpr int kMaxSubstRules = 4;
+constexpr int kMaxSubstRules = 16;
 constexpr std::size_t kMaxSubstBytes = 64u * 1024u * 1024u;
 
 struct SubstRule {
   char match[96];
   char path[480];
+  char owner[64];
   char* data;
   std::size_t size;
   bool loaded;
   bool ok;
+  bool active;
 };
 
 SubstRule g_subst[kMaxSubstRules];
-int g_subst_count = 0;
+int g_subst_count = 0;  // highest initialised slot + 1 (slots may be inactive)
 bool g_subst_parsed = false;
 std::mutex g_subst_mutex;
 
@@ -191,10 +195,12 @@ void ParseSubstRules() {
         SubstRule& r = g_subst[g_subst_count];
         std::snprintf(r.match, sizeof(r.match), "%s", pattern);
         std::snprintf(r.path, sizeof(r.path), "%s", path);
+        std::snprintf(r.owner, sizeof(r.owner), "%s", "ini");
         r.data = nullptr;
         r.size = 0;
         r.loaded = false;
         r.ok = false;
+        r.active = true;
         ++g_subst_count;
       }
     }
@@ -210,7 +216,10 @@ void ParseSubstRules() {
 bool SubstEnabled() {
   std::lock_guard<std::mutex> lock(g_subst_mutex);
   ParseSubstRules();
-  return g_subst_count > 0;
+  for (int i = 0; i < g_subst_count; ++i) {
+    if (g_subst[i].active) return true;
+  }
+  return false;
 }
 
 bool LoadSubstRule(SubstRule& r) {
@@ -277,16 +286,96 @@ void DescribeChunk(const char* src, std::size_t len, const char* chunkname, char
   }
 }
 
-SubstRule* MatchSubstRule(const char* name) {
+// Finds the first active rule matching `name`, ensures its bytes are loaded, and
+// copies them into `out` while the mutex is held. Handing out a copy (rather
+// than the slot pointer) means a concurrent mod unload/reload cannot free the
+// buffer while lua_load is reading it: release and slot reuse both happen under
+// the same mutex. Returns false if no rule matches.
+bool MatchSubstRuleCopy(const char* name, std::vector<char>& out, char* path_out,
+                        std::size_t path_cap) {
   std::lock_guard<std::mutex> lock(g_subst_mutex);
   ParseSubstRules();
   for (int i = 0; i < g_subst_count; ++i) {
-    if (ContainsCI(name, g_subst[i].match) && LoadSubstRule(g_subst[i])) return &g_subst[i];
+    if (!g_subst[i].active) continue;
+    if (!ContainsCI(name, g_subst[i].match) || !LoadSubstRule(g_subst[i])) continue;
+    if (g_subst[i].data == nullptr || g_subst[i].size == 0) continue;
+    out.assign(g_subst[i].data, g_subst[i].data + g_subst[i].size);
+    if (path_out != nullptr && path_cap != 0) {
+      std::snprintf(path_out, path_cap, "%s", g_subst[i].path);
+    }
+    return true;
   }
-  return nullptr;
+  return false;
 }
 
+// Registers a mod-owned replacement. Called on the Lua thread; the slot is
+// reused after the owning mod unloads, so a reload cycle does not exhaust the
+// table. The path is already absolute (resolved under <game>\mods).
+bool ScriptsAddReplaceImpl(const char* owner, const char* match, const char* path) {
+  if (owner == nullptr || match == nullptr || path == nullptr) return false;
+  if (match[0] == '\0' || path[0] == '\0') return false;
+  std::lock_guard<std::mutex> lock(g_subst_mutex);
+  ParseSubstRules();
+  int slot = -1;
+  for (int i = 0; i < g_subst_count; ++i) {
+    if (!g_subst[i].active) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0) {
+    if (g_subst_count >= kMaxSubstRules) {
+      LogWarn("subst: cannot register a rule for '%s'; the table is full (%d).", owner,
+              kMaxSubstRules);
+      return false;
+    }
+    slot = g_subst_count++;
+  }
+  SubstRule& r = g_subst[slot];
+  std::free(r.data);
+  r.data = nullptr;
+  r.size = 0;
+  std::snprintf(r.match, sizeof(r.match), "%s", match);
+  std::snprintf(r.path, sizeof(r.path), "%s", path);
+  std::snprintf(r.owner, sizeof(r.owner), "%s", owner);
+  r.loaded = false;
+  r.ok = false;
+  r.active = true;
+  LogInfo("subst: \"%s\" registered by '%s' (path \"%s\").", match, owner, path);
+  return true;
 }
+
+void ScriptsReleaseOwnerImpl(const char* owner) {
+  if (owner == nullptr || owner[0] == '\0') return;
+  // `script_subst` rules are process-lifetime configuration, never a mod's to
+  // drop; only a mod literally named "ini" could otherwise reach them.
+  if (std::strcmp(owner, "ini") == 0) return;
+  std::lock_guard<std::mutex> lock(g_subst_mutex);
+  ParseSubstRules();
+  int removed = 0;
+  for (int i = 0; i < g_subst_count; ++i) {
+    SubstRule& r = g_subst[i];
+    if (!r.active || std::strncmp(r.owner, owner, sizeof(r.owner)) != 0) continue;
+    std::free(r.data);
+    r.data = nullptr;
+    r.size = 0;
+    r.loaded = false;
+    r.ok = false;
+    r.active = false;
+    ++removed;
+  }
+  if (removed > 0) {
+    LogInfo("subst: released %d rule(s) owned by '%s'.", removed, owner);
+  }
+}
+
+}  // namespace
+
+bool ScriptsAddReplace(const char* owner, const char* match, const char* path) {
+  return ScriptsAddReplaceImpl(owner, match, path);
+}
+
+void ScriptsReleaseOwner(const char* owner) { ScriptsReleaseOwnerImpl(owner); }
 
 extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chunkname) {
   g_lua_load_count.fetch_add(1, std::memory_order_relaxed);
@@ -301,10 +390,11 @@ extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chun
     bool binary = false;
     DescribeChunk(ls->s, ls->size, chunkname, name, sizeof(name), &binary);
     if (name[0] != '\0') {
-      SubstRule* rule = MatchSubstRule(name);
-      if (rule != nullptr) {
-        LoadSView repl{rule->data, rule->size};
-        LogInfo("subst: \"%s\" bytes=%zu -> %zu (%s)", name, ls->size, rule->size, rule->path);
+      std::vector<char> repl_bytes;
+      char repl_path[480] = {0};
+      if (MatchSubstRuleCopy(name, repl_bytes, repl_path, sizeof(repl_path))) {
+        LoadSView repl{repl_bytes.data(), repl_bytes.size()};
+        LogInfo("subst: \"%s\" bytes=%zu -> %zu (%s)", name, ls->size, repl.size, repl_path);
         return fn(L, reader, &repl, chunkname);
       }
     }

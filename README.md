@@ -24,23 +24,21 @@ surface, `docs/bigfile-scripts.md` for the shipped-script extraction,
 `docs/qdlua-tool.md` for the script toolchain plan, and `docs/code-audit.md` for
 the full-repository cleanup/dead-code audit.
 
-**Status (2026-10-22):** build **DBH 0.10.2**. Phases 0-3 are complete and verified
+**Status (2026-11-07):** build **DBH 0.13.0**. Phases 0-3 are complete and verified
 live; the Lua bridge *infrastructure* (injection, the `DBH` namespace, the
-per-frame callback, the `mods/*.lua` loader and the boot-crash quarantine) runs in
-the shipped Steam build, and the `lua_load` script-load trace logs the name of
-every shipped script the engine loads (the mod-author discovery surface; see
-`docs/qdlua-tool.md` S11). Phase 4's goal — a mapped, validated call/API surface — is
-**in progress**: the `CppCall` census is not yet saturated and DBH's own read layer
-is thin, though the engine-return harvest was verified live in 0.6.3. 0.10.2
-static-links the DXGI Helper proxy so it no longer depends on MSYS2 runtime DLLs.
-0.10.1 makes
-audio configuration mod-only and self-cleaning: the `audio_script_filter` startup
-knob is gone, audio settings are owned by the mod that set them, and unloading the
-last audio-owning mod resets the filters, policy and blocklist. `mods/no_music.lua`
-now ships disabled as `no_music.lua.off`. 0.10.0 added
-`DBH.SetGlobalVariable` for owner-less `GS_GLOBAL_VARIABLES` writes and the
-PlayStation Buttons mod built on it, live-verified with an Xbox pad
-(`docs/controller-glyphs.md`). The game's own
+per-frame callback, the loose and folder `mods` loaders and the boot-crash
+quarantine) runs in the shipped Steam build, and the optional `lua_load`
+script-load trace logs the name of every shipped script the engine loads when
+enabled (the mod-author discovery surface; see `docs/qdlua-tool.md` S11). Phase
+4's goal — a mapped, validated call/API surface — is **in progress**: the
+`CppCall` census is not yet saturated and DBH's own read layer is thin, though
+the engine-return harvest was verified live in 0.6.3. 0.13.0 makes
+event-specific binary fixes mod-owned through `DBH.Sequence`, adds multi-file
+folder mods and `DBH.Scripts` script replacement. Earlier releases added the
+static-linked DXGI Helper proxy (0.10.2), mod-owned/self-cleaning audio
+configuration (0.10.1), and `DBH.SetGlobalVariable` plus the PlayStation Buttons
+mod (0.10.0, live-verified with an Xbox pad; see `docs/controller-glyphs.md`).
+The game's own
 Luna scripts are now extractable from `BigFile` via `tools/bigfile/` (18,258 Lua
 chunks). Current state, open work, and limitations are tracked in `docs/status.md`.
 

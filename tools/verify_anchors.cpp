@@ -97,6 +97,8 @@ int main(int argc, char** argv) {
       {"lua_pcall", &tv->lua_pcall},
       {"lua_pushlstring", &tv->lua_pushlstring},
       {"audio_post", &tv->audio_post},
+      {"seq_chunk_handler", &tv->seq_chunk_handler},
+      {"stream_read", &tv->stream_read},
       {"runtime_context", &tv->runtime_context},
       {"luna_vm_manager", &tv->luna_vm_manager},
       {"gs_vm_service", &tv->gs_vm_service},

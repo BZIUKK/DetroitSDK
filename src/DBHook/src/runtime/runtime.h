@@ -31,6 +31,16 @@ struct Runtime {
   std::uintptr_t cpp_call_handler = 0;
   std::uintptr_t send_event = 0;
 
+  // SEQUENCE chunk handler entry (a SEQ_CHK registry handler). At entry the
+  // seq_patch detour patches rule bytes in the ring window ahead of the parser
+  // cursor (see event/seq_patch.h). Optional: hook skipped when 0.
+  std::uintptr_t seq_chunk_handler = 0;
+  // The generic ring-stream read primitive FUN_1405A8040(stream, dst, n): the
+  // seq_patch detour patches the just-copied dst buffer after the original
+  // read, so the parser sees the fix at any read granularity (the
+  // deterministic path; see event/seq_patch.h). Optional: hook skipped when 0.
+  std::uintptr_t stream_read = 0;
+
   // Lua 5.1 C API (embedded VM), used by the DBH bridge.
   std::uintptr_t lua_tolstring = 0;
   std::uintptr_t lua_pushcclosure = 0;

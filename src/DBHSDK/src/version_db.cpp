@@ -117,6 +117,32 @@ constexpr TargetVersion kTargets[] = {
          "48",
          0},
 
+        // SEQ_CHK chunk handler FUN_14071ba10 (SEQUENCE type 0x10C0, chunk idx
+        // 0xd). RCX = stream object (u32 total size@+0x00, ring base@+0x18,
+        // ring capacity@+0x24, read cursor@+0x28, producer peer@+0x30 whose
+        // +0x28 is the fill level). Optional
+        // anchor for seq_patch; see docs/sequence-patch.md. The 0x37-byte entry
+        // prologue is shared with the sibling handlers at 0x71AFF0/0x71B6E0;
+        // uniqueness only comes from the first call displacement (+0x37), which
+        // the signature carries through its tail. Offset 0 (DBHSDK verifies the
+        // signature at anchor - aob_offset, so the match must start at the
+        // entry). Verified image-unique.
+        {0x71BA10,
+         "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E1 48 81 EC A8 00 00 00 "
+         "48 C7 45 CF FE FF FF FF 0F 29 B4 24 90 00 00 00 4C 8B EA 48 8B F9 48 81 C2 "
+         "42 02 00 00 E8 65 CA E8 FF 49 8D 95 44 02 00 00 48 8B CF E8 86 C9 E8 FF 49 "
+         "8D 95 C8 01 00 00 48 8B CF E8 27 18 01 00",
+         0},
+
+        // Ring-stream read primitive FUN_1405A8040(stream, dst, n) — the
+        // generic consumer of every ring-buffered stream, the deterministic
+        // patch point for seq_patch (ring bytes ahead of the parser cursor).
+        // Starts with `test r8d,r8d; je` (null-n early-out); 26-byte prefix
+        // verified image-unique. Optional anchor.
+        {0x5A8040,
+         "45 85 C0 0F 84 D9 00 00 00 48 89 5C 24 18 48 89 6C 24 20 41 56 48 83 EC 20",
+         0},
+
         // --- Phase 4 recon named anchors moved to tools/recon_named_anchors.cpp
         // (tool-only; not part of DBHook.dll). ---
     },

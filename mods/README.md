@@ -1,13 +1,17 @@
 # mods/
 
 Lua mods authored against the engine's own Lua API and the `DBH` helper namespace
-exposed by `DBHook.dll`. They are loaded from `<game>\mods\*.lua` at bootstrap and
-hot-reloaded while the game runs (polled every `mod_poll_ms`, 1500 ms of
-wall-clock time; a changed file is reloaded in place, an added one loaded, a
-deleted one unloaded). The interval no longer depends on frame rate, so uncapping
-the FPS does not make the scan more frequent. See `docs/hooks.md` for the loader
-and the `DBH` surface; the 0.7.0 loader design (per-mod `setfenv`, hot reload) is
-in `docs/archive/phase3-journal.md` S26.
+exposed by `DBHook.dll`. They are loaded from loose `<game>\mods\*.lua` files and
+from multi-file mod folders (`<game>\mods\<Name>\`, every `.lua` inside run in
+lexical order, up to three levels deep) at bootstrap and hot-reloaded while the
+game runs (polled every `mod_poll_ms`, 1500 ms of wall-clock time; a changed file
+is reloaded in place, an added one loaded, a deleted one unloaded). The interval
+no longer depends on frame rate, so uncapping the FPS does not make the scan more
+frequent. See `docs/hooks.md` for the loader and the `DBH` surface; the 0.7.0
+loader design (per-mod `setfenv`, hot reload) is in
+`docs/archive/phase3-journal.md` S26. Folder mods run each file as an independent
+entry point with its own Lua environment; files share the folder identity, not
+globals.
 
 Each mod runs in its **own environment** (`setfenv`, reads falling through to the
 real globals), so a mod's globals cannot clobber another mod's or the engine's.
@@ -38,6 +42,11 @@ Active mods:
   re-applies. Live-verified on 2026-10-22 with an Xbox pad on both the 0.9.x
   `CppCall` fallback and DBHook 0.10.0 (`DBH.SetGlobalVariable`). See
   `docs/controller-glyphs.md`.
+- `ContentRestored/` — **folder-mod example.** `init.lua` registers the
+  mod-owned SEQUENCE fix for the chapter's `THANKS` condition (sequence 10168,
+  offset `0x54C5`, dead alias `9b02d3a93db84d84` → `a5b49b6ccb325e4a`) through
+  `DBH.Sequence.Patch` and, when present, replaces script `fConclusion1` via
+  `DBH.Scripts.Replace`. See `docs/sequence-patch.md`.
 - `hello.lua` — bridge smoke test (`DBH.Log` + a `DBH.OnFrame` heartbeat).
 - `gamestate.lua` — reads live game state through the engine's own
   `QDR.GameManager` / `QDScript` API; this is the read path that currently works.
@@ -81,7 +90,8 @@ from the game's in-game scan-mode hitch. See `docs/audio-hooks.md` S10.
 Kill switches:
 
 - `mods\disabled` (file) or `DBH_NO_MODS` (env var) — disable every mod.
-- `mods\<name>.lua.off` — disable a single mod (the loader globs `*.lua`).
+- `mods\<name>.lua.off` — disable a single loose mod (the loader globs `*.lua`).
+- `mods\<Folder>.off` — disable a single folder mod.
 - `mods\.dbh_state` — the boot-crash quarantine stamp; a non-`ok` value means the
   named mod killed the previous session and it is skipped. Delete the file to
   clear.

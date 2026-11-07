@@ -35,16 +35,22 @@ enum HookBit : unsigned {
   kHookRegistrar = 1u << 3,
   kHookGuard = 1u << 4,
   kHookCppCall = 1u << 5,
-  // Script-load trace. On by default (DBH_TRACE_SCRIPTS=0 disables): it logs the
-  // shipped-script loads, which is how a mod author finds a script to edit. A
-  // normal run with it off is unchanged.
+  // Script-load trace. The detour is installed while mods are enabled (a mod
+  // may call DBH.Scripts.Replace after hooks install), plus whenever tracing or
+  // substitution is on; the trace logging itself stays opt-in
+  // (DBH_TRACE_SCRIPTS=0 disables it). A normal run with it off is unchanged.
   kHookLuaLoad = 1u << 6,
   // Native audio post wrapper (FUN_1406aeca0). Installed by default when the
   // anchor resolves and audio_hook is not disabled; it only drops events after
   // a mod turns on the native filter (DBH.Audio.SetNativeFilter/SetMusicMuted).
   kHookAudio = 1u << 7,
+  // SEQUENCE load-path detours (read primitive + SEQ_CHK handler, both carry
+  // this bit). Installed by default when the anchors resolve and `seq_patch`
+  // is not 0; the rules themselves are mod-owned (DBH.Sequence) and can be
+  // registered after hooks install.
+  kHookSeqPatch = 1u << 8,
   kHookAll = kHookFrameDispatcher | kHookFrameTask | kHookSendEvent | kHookRegistrar | kHookGuard |
-             kHookCppCall | kHookLuaLoad | kHookAudio,
+             kHookCppCall | kHookLuaLoad | kHookAudio | kHookSeqPatch,
 };
 
 // Enable exactly the detours (and crash guard) named by `mask` and disable the

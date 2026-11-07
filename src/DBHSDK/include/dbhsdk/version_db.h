@@ -96,6 +96,25 @@ struct TargetVersion {
   // works. See docs/audio-hooks.md and docs/dbh-namespace.md.
   Anchor audio_post;
 
+  // --- SEQUENCE chunk stream (seq_patch) ----------------------------------
+  // FUN_14071ba10, a SEQ_CHK chunk dispatcher handler (type 0x10C0 registry,
+  // chunk idx 0xd). Signature: stream object (RCX) with u32 total size@+0x00,
+  // ring base@+0x18, ring capacity@+0x24, read cursor@+0x28, producer
+  // peer@+0x30 (fill level at peer+0x28). At handler entry DBHook patches the
+  // rule bytes in the ring window already ahead of the cursor. Optional
+  // anchor: when absent the seq_patch detour just doesn't install; see
+  // docs/sequence-patch.md.
+  Anchor seq_chunk_handler;
+
+  // --- Ring-stream read primitive (seq_patch read path) -------------------
+  // FUN_1405A8040(stream, dst, n): the generic consumer of the SEQUENCE
+  // (and every other ring-buffered) stream. stream: u32 size@+0x00, ring base
+  // ptr@+0x18, ring capacity@+0x24, cursor@+0x28, producer peer@+0x30 (whose
+  // +0x28 is the fill level). DBHook patches the just-copied dst buffer after
+  // the original read, so every read granularity sees the fix; see
+  // docs/sequence-patch.md.
+  Anchor stream_read;
+
   // --- Phase 4 recon: named anchors for the live Lua surface --------------
   // The 83 named anchors (40 engine Lua C functions + 43
   // GAME_ENGINE_SERVICE CppCall targets) are *not* fields of this struct:
