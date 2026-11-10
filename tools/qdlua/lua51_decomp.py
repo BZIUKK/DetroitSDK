@@ -207,6 +207,8 @@ def field_text(obj: E, key: E) -> str:
 
 class Options:
     show_lines = False
+    symbols = None       # SymbolTable (tools/qdlua/symbols.py) for inline `--[[name]]`
+    symbol_names = True  # set False to keep the output literal-only
 
 
 # ---------------------------------------------------------------- per function
@@ -269,6 +271,24 @@ class Fn:
             self.temps.add(r)
             return E(f"t{r}")
         return self.as_e(v)
+
+    def test_operand(self, r: int, pc: int) -> E:
+        """Operand of a TEST/TESTSET at `pc`.
+
+        When a local's scope starts exactly at this instruction, the register
+        is holding the initializer expression and the name is not assigned
+        yet, so the value must be used instead of the local name. The compiler
+        emits that shape for `local x = a or b` (TESTSET) and for `or` into a
+        register that already holds the first operand (TEST), which is how the
+        game's `switch` construct builds `local case = t[k] or t.Default`.
+        """
+        cur = self.locals_at(pc)
+        prev = self.locals_at(pc - 1) if pc > 0 else {}
+        if r in cur and r not in prev:
+            v = self.regs.get(r)
+            if v is not None:
+                return self.as_e(v)
+        return self.reg(r, pc)
 
     def ktext(self, k: int) -> E:
         if not (0 <= k < len(self.p.consts)):
@@ -348,7 +368,22 @@ class Fn:
                 inits.append((r, name, e))
             else:
                 inits.append((r, name, None))
-        if all(e is not None for _r, _n, e in inits):
+        # A call that yields a variable number of results (`CALL` with C==0)
+        # owns the locals that follow it: `local a, b = f()` stores Multi in
+        # R[a] and leaves R[b] empty. Emitting `local a, b` plus `a = f()`
+        # would silently drop b's value, so fold the whole run into one
+        # declaration. Lua assigns f's extra results to the remaining names.
+        multi = None
+        for i, (r, _n, _e) in enumerate(inits):
+            if isinstance(self.regs.get(r), Multi):
+                multi = i
+                break
+        if multi is not None and all(e is None for _r, _n, e in inits[multi + 1:]):
+            names = ", ".join(n for _r, n, _e in inits)
+            vals = ", ".join(self.as_e(self.regs.get(r)).s
+                             for r, _n, _e in inits[:multi + 1])
+            self.emit(depth, f"local {names} = {vals}", pc)
+        elif all(e is not None for _r, _n, e in inits):
             names = ", ".join(n for _r, n, _e in inits)
             vals = ", ".join(e.s for _r, _n, e in inits)
             self.emit(depth, f"local {names} = {vals}", pc)
@@ -457,22 +492,61 @@ class Fn:
         if nm == "TEST":
             return a == r
         if nm == "TESTSET":
-            return a == r or b == r
+            return b == r
+        return False
+
+    def writes_reg(self, pc: int, r: int) -> bool:
+        """Does the instruction at pc overwrite register r?"""
+        op, a, b, c, _bx, _sbx = self.f(pc)
+        nm = OPCODES[op][0]
+        if nm in ("MOVE", "LOADK", "LOADBOOL", "GETUPVAL", "GETGLOBAL",
+                  "GETTABLE", "NEWTABLE", "ADD", "SUB", "MUL", "DIV", "MOD",
+                  "POW", "UNM", "NOT", "LEN", "CONCAT", "CLOSURE", "TESTSET"):
+            return a == r
+        if nm == "LOADNIL":
+            return a <= r <= b
+        if nm == "SELF":
+            return a <= r <= a + 1
+        if nm in ("CALL", "VARARG"):
+            if c == 0:
+                return a <= r
+            return a <= r <= a + c - 2
+        if nm == "FORPREP":
+            return a <= r <= a + 3
+        if nm == "FORLOOP":
+            return r in (a, a + 3)
         return False
 
     def consumed(self, pc: int, r: int) -> bool:
-        """Is the value written to register r at pc used afterwards?"""
+        """Is the value written to register r at pc read before it dies?
+
+        Only looking at the next instruction (the old behaviour) missed the
+        common shape `f(...)` used as an argument after some LOADKs, so the
+        call was emitted both as a statement and inline - duplicating side
+        effects. Walk forward until the register is overwritten or the block
+        ends instead.
+        """
         nxt = pc + 1
         if nxt >= len(self.p.code):
             return False
         if r not in self.locals_at(pc) and r in self.locals_at(nxt):
             return True
-        if self.reads_reg(nxt, r):
-            return True
-        if self.ins_name(nxt) == "JMP":
-            tgt = self.jump_target(nxt)
-            if 0 <= tgt < len(self.p.code) and self.reads_reg(tgt, r):
+        end = min(len(self.p.code), pc + 64)
+        for p in range(nxt, end):
+            if self.reads_reg(p, r):
                 return True
+            if self.writes_reg(p, r):
+                return False
+            nm = self.ins_name(p)
+            if nm in ("RETURN", "TAILCALL"):
+                return False
+            if nm == "JMP":
+                tgt = self.jump_target(p)
+                if 0 <= tgt < len(self.p.code) and self.reads_reg(tgt, r):
+                    return True
+                return False
+            if nm in ("TEST", "TESTSET", "FORLOOP", "FORPREP"):
+                return False
         return False
 
     # -- condition recovery ----------------------------------------------
@@ -482,7 +556,7 @@ class Fn:
         op, a, b, c, _bx, sbx = self.f(pc)
         nm = OPCODES[op][0]
         if nm in ("TEST", "TESTSET"):
-            e = self.reg(b, pc) if nm == "TESTSET" else self.reg(a, pc)
+            e = self.test_operand(b if nm == "TESTSET" else a, pc)
             if nm == "TESTSET":
                 self.regs[a] = e
                 self.last_write[a] = pc
@@ -545,6 +619,16 @@ class Fn:
                     right = self.as_e(cur) if cur is not None else E("nil")
                     prec = P_OR if op == "or" else P_AND
                     self.regs[reg] = binop(op, old, right, prec)
+            # `return f(x)` compiles to TAILCALL followed by a RETURN, and every
+            # function ends with RETURN 0 1. Those trailing RETURNs are
+            # unreachable, and Lua 5.1 requires `return` to be the last
+            # statement of its block, so emitting them yields invalid source
+            # (`return ...  return ...`). Drop a RETURN that directly follows
+            # a terminator.
+            if self.ins_name(pc) == "RETURN" and pc > 0 and \
+                    self.ins_name(pc - 1) in ("TAILCALL", "RETURN"):
+                pc += 1
+                continue
             self.declare(pc, depth)
             nm = self.ins_name(pc)
 
@@ -558,8 +642,12 @@ class Fn:
                 pc = self.emit_loop(pc, self.loops[pc], depth)
                 continue
             if self.is_cond(pc):
-                op2, _a2, _b2, _c2, _bx2, sbx2 = self.f(pc)
-                value_test = (OPCODES[op2][0] == "TESTSET" and sbx2 == 0)
+                op2, _a2, _b2, _c2, _bx2, _sbx2 = self.f(pc)
+                # TESTSET copies the tested register only when it produces a
+                # value (`local x = a or b`); sBx is meaningless for TEST and
+                # TESTSET, so the old `sbx2 == 0` test never held and emit_if
+                # stole the value sequence. Let step()'s pending merge handle it.
+                value_test = (OPCODES[op2][0] == "TESTSET")
                 if not value_test:
                     nxt = self.emit_if(pc, end, depth)
                     if nxt is not None:
@@ -631,7 +719,10 @@ class Fn:
             put(a, Table())
         elif nm == "SETLIST":
             tbl = self.table(a)
-            vals = self.values(a + 1, b, pc)
+            # SETLIST's B is the number of values, unlike CALL/RETURN where B
+            # counts the function plus arguments. Passing B to values() (which
+            # drops its last slot) used to lose the final array element.
+            vals = self.values(a + 1, b + 1, pc) if b > 0 else self.values(a + 1, 0, pc)
             tbl.items.extend(vals)
             if c == 0:
                 # next word is the raw block index
@@ -689,7 +780,7 @@ class Fn:
             else:
                 return tgt
         elif nm == "TESTSET":
-            if sbx == 0 and pc + 1 < len(self.p.code) and self.ins_name(pc + 1) == "JMP":
+            if pc + 1 < len(self.p.code) and self.ins_name(pc + 1) == "JMP":
                 old = self.reg(b, pc)
                 put(a, old)
                 target = self.jump_target(pc + 1)
@@ -844,6 +935,8 @@ class Fn:
         # the same target B (the body); the last one jumps past it. That is the
         # `if a or b or ... then` shape. Loads between comparisons are silent.
         pairs: list[tuple[E, int, int]] = []
+        operands: list = []           # value tested by each TEST/TESTSET pair
+        test_c: list = []             # its C bit (1 = jump when true)
         p = pc
         while p < end:
             nm = self.ins_name(p)
@@ -851,6 +944,14 @@ class Fn:
                     and self.ins_name(p + 1) == "JMP":
                 tgt = self.jump_target(p + 1)
                 pairs.append((self.cond_branch(p)[0], p, tgt))
+                if nm in ("TEST", "TESTSET"):
+                    _op, a2, b2, c2, _bx2, _sbx2 = self.f(p)
+                    operands.append(self.test_operand(
+                        b2 if nm == "TESTSET" else a2, p))
+                    test_c.append(c2)
+                else:
+                    operands.append(None)
+                    test_c.append(None)
                 p += 2
                 if len(pairs) > 1 and tgt != pairs[0][2]:
                     break
@@ -863,7 +964,15 @@ class Fn:
         if not pairs:
             return None
         body, first_pc = pairs[0][2], pairs[0][1]
-        if body <= first_pc + 2 or body > end:
+        if body > end or body < first_pc + 2:
+            return None
+        if body == first_pc + 2:
+            # `TEST; JMP +0` - a condition with an empty body. Emitting nothing
+            # would lose the evaluation; the shipped scripts do contain
+            # `if GetVariableInt(...) == 11 then end` guards.
+            if len(pairs) == 1:
+                self.emit(depth, f"if {negate(pairs[0][0]).s} then end", pc)
+                return body
             return None
 
         if len(pairs) == 1:
@@ -872,22 +981,66 @@ class Fn:
                     and self.jump_target(body - 1) > body:
                 else_end = self.jump_target(body - 1)
                 self.emit(depth, f"if {cond.s} then", pc)
+                mark = len(self.out)
                 self.run(pc + 2, body - 1, depth + 1)
+                then_empty = len(self.out) == mark
                 self.emit(depth, "else")
+                else_mark = len(self.out)
                 self.run(body, else_end, depth + 1)
                 self.emit(depth, "end")
+                if then_empty and len(self.out) == else_mark + 1:
+                    # Both branches are empty (`if cond then else end`). Keep
+                    # the evaluation but collapse the layout, so it matches the
+                    # one-line form emit_if produces for `TEST; JMP +0`.
+                    del self.out[mark - 1:]
+                    self.emit(depth, f"if {cond.s} then end", pc)
                 return else_end
             self.emit(depth, f"if {cond.s} then", pc)
             mark = len(self.out)
             self.run(pc + 2, body, depth + 1)
             if len(self.out) == mark:
-                # body produced no statements: do not leave an empty block
-                self.out.pop()
+                # Body produced no statements. Do not drop the condition: it may
+                # call a function or read engine state, and the shipped script
+                # evaluated it (`if GetVariableInt(...) == 11 then end` guards
+                # appear in real scripts). Keep it as an empty one-line if.
+                self.out[-1] = "  " * depth + f"if {cond.s} then end"
                 return body
             self.emit(depth, "end")
             return body
 
         last_jc, last_pc, last_tgt = pairs[-1]
+
+        # A short-circuit chain can initialise a local instead of forming a
+        # condition: `local case = t[k] or t.Default` (the game's switch
+        # idiom). The merge pc is where `declare` would have emitted that
+        # local, but emit_if consumes it, so rebuild the value here from the
+        # operands the chain tested and then test the local itself.
+        init = None
+        if self.ins_name(last_pc) in ("TEST", "TESTSET") \
+                and all(e is not None for e in operands):
+            reg = self.f(last_pc)[1]
+            prev = self.locals_at(last_pc - 1) if last_pc > 0 else {}
+            cur = self.locals_at(last_pc)
+            if reg in cur and reg not in prev:
+                v = self.regs.get(reg)
+                already = v is not None and self.as_e(v).s == cur[reg]
+                if not already:
+                    init = (reg, cur[reg])
+        if init is not None:
+            reg, name = init
+            op = "or" if test_c[0] == 1 else "and"
+            prec = P_OR if op == "or" else P_AND
+            value = operands[0]
+            for e in operands[1:]:
+                value = binop(op, value, e, prec)
+            self.emit(depth, f"local {name} = {value.s}", pc)
+            self.regs[reg] = E(name)
+            self.last_write[reg] = last_pc
+            self.emit(depth, f"if {name} then", pc)
+            self.run(last_pc + 2, last_tgt, depth + 1)
+            self.emit(depth, "end")
+            return last_tgt
+
         parts = [q[0] for q in pairs[:-1]] + [negate(last_jc)]
         cond = parts[0]
         for q in parts[1:]:
@@ -911,8 +1064,15 @@ def decompile(data: bytes, offset: int = 0, opts: Options | None = None) -> str:
     lu = Lundump(data, offset)
     root = lu.parse()
     # The chunk wrapper is `CLOSURE 0 0; CALL 0 1 1; RETURN`: emit the body.
-    if (root.protos and len(root.code) <= 4
-            and (root.code[0] & 0x3F) == OPS["CLOSURE"]):
+    # Check the CALL, not just the leading CLOSURE: a main chunk that happens to
+    # start with a closure and fit in four instructions (`local function g() ...`
+    # alone) would otherwise be mistaken for the wrapper and decompiled as the
+    # closure body.
+    code = root.code
+    if (root.protos and 3 <= len(code) <= 4
+            and (code[0] & 0x3F) == OPS["CLOSURE"]
+            and (code[1] & 0x3F) == OPS["CALL"]
+            and ((code[1] >> 6) & 0xFF) == 0):
         body = root.protos[0]
         fn = Fn(opts, body)
         fn.run(0, len(body.code), 0)
@@ -925,7 +1085,12 @@ def decompile(data: bytes, offset: int = 0, opts: Options | None = None) -> str:
     lines = text.split("\n")
     while lines and (not lines[-1].strip() or _bare_return(lines[-1])):
         lines.pop()
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    syms = getattr(opts, "symbols", None)
+    if syms is not None and getattr(opts, "symbol_names", True):
+        # Comments only - the output still compiles to the same bytecode.
+        text = syms.annotate(text)
+    return text
 
 
 def main() -> int:

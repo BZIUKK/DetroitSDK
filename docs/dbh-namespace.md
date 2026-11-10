@@ -377,10 +377,23 @@ DBH.Scripts.Replace(match, path)   -- path relative to <game>\mods
 
 `match` is a case-insensitive substring of the chunk's embedded source name
 (`{tag}Human Name`); `path` points at a Lua binary chunk built by
-`tools/build_luac_float.ps1` (for example
-`"ContentRestored/fConclusion1.luac"`). The file is loaded lazily on the first
-matching `lua_load`, exactly like an ini rule. The rule is owned by the calling
-mod and freed on unload/reload (`ScriptsReleaseOwner` in `ClearModCallbacks`).
+`tools/build_luac_float.ps1` (for example `"SomeMod/some_script.luac"`). The file
+is loaded lazily on the first matching `lua_load`, exactly like an ini rule. The
+rule is owned by the calling mod and freed on unload/reload
+(`ScriptsReleaseOwner` in `ClearModCallbacks`).
+
+**Caution:** replacing a shipped script only works if the replacement chunk is
+behaviourally equivalent to the original. A chunk rebuilt from
+`tools/qdlua/lua51_decomp.py` output is *not* guaranteed equivalent: the
+decompiler is lossy by construction, and a difference can silently break the
+script rather than fail loudly. One such loss has been fixed (the
+short-circuit initializer `local f = t[expr] or t.Default`, see
+`docs/qdlua-tool.md` 13.6 and 13.7), but the general rule stands - never assume a
+round-trip preserves behaviour. Validate the rebuilt chunk against the shipped
+one with `py -3 tools/qdlua.py verify <shipped.luac> <rebuilt.luac>` (13.9);
+it reports every prototype whose code, constants, locals or upvalues differ.
+Prefer observing engine state from `DBH.OnFrame` / `DBH.Game.Vars` when the goal
+is to react to an existing event rather than to change script logic.
 
 The ini form (`script_subst=match=path`) still works; ini and mod rules share one
 table of 16 slots, matched in registration order.

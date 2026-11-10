@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Self-test for the qdlua toolchain: decompiler, verifier, symbols, SEQUENCE.
+
+Every check is a regression guard for a bug that was actually observed in the
+shipped chunks, so the value of this file is that a future change to the
+decompiler cannot silently reintroduce one of them.
+
+    py -3 tools/qdlua/selftest.py [--verbose]
+
+Checks:
+  1. Decompiler fixtures - each Lua source is compiled with the vendored
+     float-ABI luac, decompiled, and the recovered source must contain the
+     construct the emitter used to lose. The recovered source must also be
+     accepted by `luac -p`.
+  2. Symbols - known id/GUID pairs from the Police Works and interrogation
+     banks must resolve.
+  3. SEQUENCE - if `out/police/seq_10168.bin` is present, the choice table must
+     be found at 0x538e with 4 records and the THANKS condition at 0x54c5.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+import tempfile
+import subprocess
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(os.path.dirname(_HERE))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from verify import luac_path                      # noqa: E402
+from lua51_decomp import decompile, Options       # noqa: E402
+
+# name -> (source, [substrings that must appear], [substrings that must not])
+FIXTURES = {
+    "switch-init": (
+        "local t = { a = f, Default = g }\n"
+        "local k = h()\n"
+        "local c = t[k] or t.Default\n"
+        "if c then c(1) end\n",
+        ["or t.Default", "if c then"],
+        ["_switch_case_"],
+    ),
+    "or-init": (
+        "local a, b = p(), q()\n"
+        "local x = a or b\n"
+        "if x then r() end\n",
+        ["local x = a or b"],
+        [],
+    ),
+    "and-init": (
+        "local a, b = p(), q()\n"
+        "local x = a and b\n"
+        "if x then r() end\n",
+        ["local x = a and b"],
+        [],
+    ),
+    "empty-if": (
+        "local function f(a) if a then end end\n"
+        "local function g(a) if a then else end end\n",
+        ["if a then end"],
+        [],
+    ),
+    "empty-if-call": (
+        "local function g() return 1 end\n"
+        "local function f() if g() then end end\n"
+        "f()\n",
+        ["if g() then end", "f()"],
+        [],
+    ),
+    "table-ctor": (
+        'local t = { "a", "b", "c" }\n'
+        "local u = { 1, 2 }\n"
+        "return t, u\n",
+        ['"c"', "2"],
+        [],
+    ),
+    "nested-call": (
+        "local function g() return 1 end\n"
+        "local function f(a) return a end\n"
+        "f(g())\n",
+        ["f(g())"],
+        [],
+    ),
+    "multi-return": (
+        "local a, b = f()\n"
+        "return a, b\n",
+        ["local a, b = f()"],
+        [],
+    ),
+}
+
+# rule: a call that is used inline must be emitted once
+COUNT_ONCE = {"nested-call": "g()"}
+
+SYMBOL_CASES = [
+    ("5585cafa-d839-433c-b476-decbae0b0b6f", "bHankHelpedInterrogation"),
+    ("0f624035-37aa-4a2d-bf1c-5f922d82caa4", "bConclusion1"),
+    ("a5b49b6ccb325e4a", "bHankHelpedInterrogation) == (true"),
+]
+
+THANKS_SEQ = os.path.join(_REPO, "out", "police", "seq_10168.bin")
+THANKS_COND = "9b02d3a93db84d84"
+THANKS_COND_OFFSET = 0x54C5
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def check_decompiler(luac, work, verbose):
+    failures = []
+    for name, (source, must, must_not) in FIXTURES.items():
+        lua = os.path.join(work, name + ".lua")
+        chunk = os.path.join(work, name + ".luac")
+        with open(lua, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(source)
+        built = run([luac, "-o", chunk, lua])
+        if built.returncode != 0:
+            failures.append((name, "luac failed: " + built.stderr.strip()))
+            continue
+        with open(chunk, "rb") as fh:
+            data = fh.read()
+        text = decompile(data, 0, Options())
+
+        bad = [s for s in must if s not in text]
+        if bad:
+            failures.append((name, "missing " + ", ".join(repr(s) for s in bad)))
+            continue
+        leaked = [s for s in must_not if s in text]
+        if leaked:
+            failures.append((name, "still emits " + ", ".join(repr(s) for s in leaked)))
+            continue
+        needle = COUNT_ONCE.get(name)
+        if needle and text.count(needle) != 1:
+            failures.append(
+                (name, "%r appears %d times" % (needle, text.count(needle))))
+            continue
+
+        # the recovered source must be valid Lua
+        rebuilt_src = os.path.join(work, name + ".rebuilt.lua")
+        with open(rebuilt_src, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        parsed = run([luac, "-p", rebuilt_src])
+        if parsed.returncode != 0:
+            failures.append((name, "recovered source does not compile: " +
+                             parsed.stderr.strip()))
+            continue
+        if verbose:
+            print("    %-16s %d bytes -> %d chars" % (name, len(data), len(text)))
+    return failures
+
+
+def check_annotations(luac, work, verbose):
+    """Symbol comments must be emitted and must never break compilation.
+
+    The game's own literals are GUIDs; the decompiler appends `--[[name]]` after
+    them. That only works if the comment sits where Lua allows a comment (after
+    an expression, before the comma) - a misplaced one turns the source into a
+    syntax error, so this compiles the annotated output with the real luac.
+    """
+    source = ('local f = QDScript and QDScript.GO_b7ae6ac98f1eac10\n'
+              'local function g()\n'
+              '  return CppCall(QDScript.GC_VARIABLE_CONTAINER[""],'
+              ' "GetVariableBool",'
+              ' "5585cafa-d839-433c-b476-decbae0b0b6f",'
+              ' QDScript.GO_b7ae6ac98f1eac10[""])\n'
+              'end\n'
+              'return g\n')
+    lua = os.path.join(work, "annot.lua")
+    chunk = os.path.join(work, "annot.luac")
+    with open(lua, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(source)
+    built = run([luac, "-o", chunk, lua])
+    if built.returncode != 0:
+        return [("annot", "luac failed: " + built.stderr.strip())]
+    try:
+        import symbols
+        table = symbols.ensure_cache()
+    except Exception as exc:                     # pragma: no cover
+        return [("annot", "symbols unavailable: %s" % exc)]
+    if table is None:
+        return [("annot", "symbol cache could not be built")]
+    opts = Options()
+    opts.symbols = table
+    with open(chunk, "rb") as fh:
+        text = decompile(fh.read(), 0, opts)
+    if "bHankHelpedInterrogation" not in text:
+        return [("annot", "GUID not annotated")]
+    if "None" in text:
+        return [("annot", "annotation leaked a Python None")]
+    out = os.path.join(work, "annot.rebuilt.lua")
+    with open(out, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    parsed = run([luac, "-p", out])
+    if parsed.returncode != 0:
+        return [("annot", "annotated source does not compile: " +
+                 parsed.stderr.strip())]
+    if verbose:
+        print("    %-16s annotation kept, source compiles" % "annot")
+    return []
+
+
+def check_symbols(verbose):
+    try:
+        import symbols
+    except Exception as exc:                     # pragma: no cover
+        return [("symbols", "import failed: %s" % exc)]
+    try:
+        table = symbols.ensure_cache()
+    except Exception as exc:
+        return [("symbols", "cache build failed: %s" % exc)]
+    if table is None:
+        return [("symbols", "no game/BigFile_PC.idx; cannot build the cache")]
+    failures = []
+    for key, expected in SYMBOL_CASES:
+        got = table.name(key)
+        if not got or expected.lower() not in got.lower():
+            failures.append(("symbols", "%s -> %r, expected %r" % (key, got, expected)))
+        elif verbose:
+            print("    %-40s -> %s" % (key, got))
+    return failures
+
+
+def check_sequence(verbose):
+    if not os.path.exists(THANKS_SEQ):
+        if verbose:
+            print("    %s missing; skipped" % THANKS_SEQ)
+        return []
+    try:
+        import sequence
+    except Exception as exc:                     # pragma: no cover
+        return [("sequence", "import failed: %s" % exc)]
+    with open(THANKS_SEQ, "rb") as fh:
+        data = fh.read()
+    tables = sequence.find_choice_tables(data)
+    if len(tables) != 1:
+        return [("sequence", "expected 1 choice table, found %d" % len(tables))]
+    table = tables[0]
+    failures = []
+    if table["offset"] != 0x538E or table["count"] != 4:
+        failures.append(("sequence", "table at 0x%x count=%d, expected 0x538e/4" %
+                         (table["offset"], table["count"])))
+    thanks = table["records"][2]
+    if "THANKS" not in thanks["name"]:
+        failures.append(("sequence", "record 2 is %r, expected THANKS" % thanks["name"]))
+    used = [s for s in thanks["slots"] if s["ids"] and s["ids"] != ["0" * 16] * 2]
+    if not used or THANKS_COND not in used[0]["ids"]:
+        failures.append(("sequence", "THANKS slot does not hold %s" % THANKS_COND))
+    off = data.find(bytes.fromhex(THANKS_COND))
+    if off != THANKS_COND_OFFSET:
+        failures.append(("sequence", "condition at 0x%x, expected 0x54c5" % off))
+    if verbose and not failures:
+        print("    seq_10168: table @0x%x count=%d, THANKS cond @0x%x" %
+              (table["offset"], table["count"], off))
+    return failures
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    verbose = "--verbose" in argv or "-v" in argv
+    try:
+        luac = luac_path()
+    except RuntimeError as exc:
+        print("selftest: %s" % exc)
+        return 1
+    print("selftest: luac = %s" % luac)
+    work = tempfile.mkdtemp(prefix="qdlua_selftest_")
+    failures = []
+    try:
+        failures += check_decompiler(luac, work, verbose)
+        failures += check_annotations(luac, work, verbose)
+        failures += check_symbols(verbose)
+        failures += check_sequence(verbose)
+    finally:
+        import shutil
+        shutil.rmtree(work, ignore_errors=True)
+
+    for group, why in failures:
+        print("FAIL %-12s %s" % (group, why))
+    total = len(FIXTURES) + len(SYMBOL_CASES) + 2
+    print("%s - %d checks, %d failure(s)" %
+          ("FAILED" if failures else "OK", total, len(failures)))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

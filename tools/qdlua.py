@@ -7,6 +7,12 @@ Usage:
     python tools/qdlua.py extract --all --out out/scripts/
     python tools/qdlua.py build    <file.lua> [--out file.luac]
     python tools/qdlua.py decompile <chunk.luac> [--offset 0x0] [--lines] [--out out.lua]
+                             [--symbols PATH | --no-symbols]
+    python tools/qdlua.py verify   orig.luac rebuilt.luac [--strict] [--json out.json]
+    python tools/qdlua.py roundtrip chunk.luac
+    python tools/qdlua.py symbols  build|lookup|stats ...
+    python tools/qdlua.py sequence info|choices|strings|find|hex <source> ...
+    python tools/qdlua.py selftest [--verbose]
     python tools/qdlua.py inject   --name <name> --chunk <file>     (planned; needs DBHook runtime)
 
 Consolidates the QDLuaTool plan (`docs/qdlua-tool.md` §7) with the scripts now
@@ -17,6 +23,10 @@ co-located under `tools/qdlua/`:
   - bigfile.py        (QUANTICDREAMTABINDEX reader)
   - extract_lua.py    (read bundle, emit chunks / list / dump / sweep)
   - script_api.py     (name index + static CppCall decode + correlate)
+  - symbols.py        (game ID/GUID -> variable-name bank, decompiler notes)
+  - sequence.py       (SEQUENCE reader: choice tables, conditions, hex)
+  - verify.py         (bytecode comparison of original vs rebuilt chunk)
+  - selftest.py       (regression checks for the whole toolchain)
 
 No archive rewrite — script substitution happens at the engine load path
 (`DBH_SCRIPT_SUBST`, see docs/qdlua-tool.md S5 / docs/bigfile-scripts.md S8).
@@ -62,19 +72,24 @@ def cmd_extract(args) -> int:
 def cmd_build(args) -> int:
     import subprocess
     path = args.file
-    out = args.out or path.replace(".lua", ".luac") if path.lower().endswith(".lua") else path + ".luac"
-    luac_path = os.path.join(_QDLUA, "..", "build", "luac-float", "luac.exe")
-    if not os.path.exists(luac_path):
-        luac_path = os.path.join(_QDLUA, "..", "build", "luac", "luac")
-    if not os.path.exists(luac_path):
-        print(f"build error: luac not found at {luac_path}; run tools/build_luac_float.ps1 first")
+    if args.out:
+        out = args.out
+    elif path.lower().endswith(".lua"):
+        out = path[:-4] + ".luac"
+    else:
+        out = path + ".luac"
+    # One search order for the whole toolchain: `verify` owns it so the CLI and
+    # the self-test cannot disagree about which compiler is in use.
+    from verify import luac_path
+    luac = luac_path()
+    if not luac:
+        print("build error: no luac found; run tools/build_luac_float.ps1 first")
         return 1
-    result = subprocess.run([luac_path, "-o", out, path], capture_output=True, text=True)
+    result = subprocess.run([luac, "-o", out, path], capture_output=True, text=True)
     if result.returncode != 0:
         print(f"build error:\n{result.stderr}")
         return 1
-    import os as _os
-    print(f"built -> {out}  ({_os.path.getsize(out)} bytes)")
+    print(f"built -> {out}  ({os.path.getsize(out)} bytes)")
     return 0
 
 
@@ -89,6 +104,13 @@ def cmd_decompile(args) -> int:
         data = f.read()
     opts = mod.Options()
     opts.show_lines = args.lines
+    if not args.no_symbols:
+        try:
+            import symbols as syms
+            idx = os.path.join(_PARENT, "game", "BigFile_PC.idx")
+            opts.symbols = syms.ensure_cache(idx, args.symbols or syms.DEFAULT_CACHE)
+        except Exception as exc:            # symbols are decoration, never fatal
+            print(f"symbols: unavailable ({exc}); decompiling without names")
     source = mod.decompile(data, args.offset, opts)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
@@ -97,6 +119,31 @@ def cmd_decompile(args) -> int:
     else:
         print(source)
     return 0
+
+
+def cmd_verify(args) -> int:
+    from verify import cmd_verify
+    return cmd_verify(args)
+
+
+def cmd_roundtrip(args) -> int:
+    from verify import cmd_roundtrip
+    return cmd_roundtrip(args)
+
+
+def cmd_symbols(args) -> int:
+    import symbols
+    return symbols.main(args.rest)
+
+
+def cmd_sequence(args) -> int:
+    import sequence
+    return sequence.main(args.rest)
+
+
+def cmd_selftest(args) -> int:
+    import selftest
+    return selftest.main(args.rest)
 
 
 def cmd_inject(args) -> int:
@@ -134,14 +181,53 @@ def main(argv=None) -> int:
     p.add_argument("--offset", type=lambda x: int(x, 16) if x.lower().startswith("0x") else int(x, 0), default=0)
     p.add_argument("--lines", action="store_true")
     p.add_argument("--out", default=None)
+    p.add_argument("--symbols", default=None,
+                   help="symbol cache (default out/symbols/symbols.json; built on demand)")
+    p.add_argument("--no-symbols", action="store_true",
+                   help="do not append --[[name]] annotations")
     p.set_defaults(func=cmd_decompile)
+
+    p = sub.add_parser("verify", help="compare a rebuilt chunk with the shipped one")
+    p.add_argument("original")
+    p.add_argument("rebuilt")
+    p.add_argument("--strict", action="store_true", help="exit 1 when any prototype differs")
+    p.add_argument("--max", type=int, default=20)
+    p.add_argument("--no-diff", dest="diff", action="store_false")
+    p.add_argument("--json", default=None)
+    p.set_defaults(func=cmd_verify, diff=True)
+
+    p = sub.add_parser("roundtrip", help="decompile -> luac-float -> decompile")
+    p.add_argument("chunk")
+    p.add_argument("--out", default=None)
+    p.add_argument("--context", type=int, default=3)
+    p.set_defaults(func=cmd_roundtrip)
+
+    p = sub.add_parser("symbols", help="game ID -> name bank (see tools/qdlua/symbols.py)")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_symbols)
+
+    p = sub.add_parser("sequence", help="SEQUENCE / choice-table parser (see tools/qdlua/sequence.py)")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_sequence)
+
+    p = sub.add_parser("selftest", help="regression checks for the toolchain (see tools/qdlua/selftest.py)")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_selftest)
 
     p = sub.add_parser("inject", help="(planned) runtime substitution via DBH_SCRIPT_SUBST")
     p.add_argument("--name", required=True)
     p.add_argument("--chunk", required=True)
     p.set_defaults(func=cmd_inject)
 
-    args = ap.parse_args(argv)
+    # argparse's REMAINDER refuses a passthrough that starts with an option
+    # (`selftest --verbose`, `sequence choices --json ...` are both valid), so
+    # collect what it rejected and append it to the subcommand's rest list.
+    args, extra = ap.parse_known_args(argv)
+    if extra:
+        rest = getattr(args, "rest", None)
+        if rest is None:
+            ap.error("unrecognized arguments: %s" % " ".join(extra))
+        args.rest = list(rest) + extra
     return args.func(args)
 
 

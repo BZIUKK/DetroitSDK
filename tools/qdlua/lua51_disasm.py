@@ -86,8 +86,10 @@ def disasm(proto: Proto, indent: str = "") -> list[str]:
         else:
             args = f"{a} {b} {c}"
         comment = ""
-        if name in ("GETGLOBAL", "SETGLOBAL", "LOADK", "CLOSURE"):
+        if name in ("GETGLOBAL", "SETGLOBAL", "LOADK"):
             comment = const_text(proto, bx)
+        elif name == "CLOSURE":
+            comment = f"proto #{bx}"
         elif name in ("GETUPVAL", "SETUPVAL"):
             comment = upval_name(proto, b)
         elif name in ("GETTABLE", "SETTABLE", "SELF"):

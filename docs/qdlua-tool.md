@@ -392,16 +392,327 @@ CppCall(QDScript.GS_3D_ENGINE[""], "SetFrameRateLimit",
 
 ### 13.4 Known limitations
 
-- `a, b = f()` on **existing** locals renders as `a = f()`; only
-  `local a, b = f()` declarations keep the multiple-result form.
+- `a, b = f()` on **existing** locals still renders as `a = f()` (the extra
+  results are dropped); `local a, b = f()` declarations are folded correctly
+  since 2026-11-09 (13.11).
+- A local whose debug scope is empty - a function assigned at the very end of a
+  chunk and never used after - is dropped from the output. The definition is
+  dead code; no behaviour is lost.
 - A table assigned to an existing local and then mutated renders as separate
   statements instead of one constructor.
 - Only `or` chains are folded into a single condition; `and` chains spanning
   several tests stay nested `if`s.
 - An `if` whose else branch only returns may show a bare `return`.
 
-These are cosmetic or narrow. None of them blocks the replace path, where the
-edited script is compiled from source rather than re-derived from bytecode.
+These are cosmetic or narrow. The replace path still needs care: a chunk
+rebuilt from decompiled source is not automatically instruction-equivalent
+(see 13.6 and 13.7), so a replacement must be validated against the original
+before it ships - `qdlua.py verify` (13.9) does that comparison.
+
+Round-tripping also exposes two *equivalent* renderings that a text diff still
+shows: comparison operand order (`x > 0` vs `0 < x`) and empty-`if` layout
+(`if X then` / `else` / `end` vs `if X then end`). Both compile to the same
+behaviour; treat a round-trip diff as "inspect", not necessarily "broken".
+
+### 13.6 Short-circuit initializers (`local x = a or b`) - fixed 2026-11-08
+
+The emitter used to drop the assignment and print the *condition* instead:
+
+```lua
+-- bytecode shape:  local x = t[k] or t.Default
+-- old output:      if _switch_table_[_switch_expression_] or _switch_case_ then
+--                    _switch_case_(instance)          -- _switch_case_ is never assigned
+```
+
+This is the idiom the QD compiler emits for its `switch` construct, so the
+lost initializer made every extracted switch read as a call to an undefined
+global. Two defects fed it:
+
+1. `cond_branch` (TEST/TESTSET) preferred the local's name as soon as its
+   scope started at the test instruction. But that register still holds the
+   *initializer value* at that pc; the name is not assigned yet. It now uses
+   `test_operand()`, which returns the tracked register value for a local that
+   starts exactly at `pc`.
+2. `emit_if` merged the short-circuit pairs into the `if` condition and
+   consumed the merge pc, where `declare` would have emitted `local x = ...`.
+   It now detects that the tested register becomes a local at the merge pc,
+   rebuilds the value from the pair operands (`or` when the first test jumps on
+   true, `and` when it jumps on false), and emits
+   `local name = <value>` before `if name then`.
+
+TESTSET was also misclassified: `run()` treated it as a value instruction only
+when `sbx == 0`, but sBx is meaningless for TEST/TESTSET and is never zero, so
+`emit_if` hijacked it and `step()`'s pending-merge branch was dead. TESTSET now
+always goes through `step()`, which produces `local x = a or b` /
+`local x = a and b` again.
+
+Validation (2026-11-08): `local x = a or b`, `local x = a and b`, `local x = a`,
+`if a or b`, and the four-way switch all round-trip correctly. All 18 extracted
+scripts that contained the broken switch idiom (44 sites, including
+`ZInterrogationDoor`, `ZInterrogationChair`, `ZChoice`, `Storyboard map`,
+`GM fGestionOptions`) now decompile to valid Lua with the case local declared
+and zero occurrences of the old pattern.
+
+### 13.7 Table constructors and duplicated calls - fixed 2026-11-09
+
+Two more defects surfaced when a whole shipped script (`ZInterrogationDoor`)
+was recompiled and its instruction stream diffed against the original. Both
+were silent at the source level: the output looked plausible and compiled.
+
+1. **SETLIST off-by-one.** `values(a, b, pc)` walks `b - 1` registers, which is
+   right for `CALL`/`RETURN` (B counts the function plus arguments) but wrong
+   for `SETLIST`, whose B *is* the element count. The last array element was
+   always dropped: `{ "a", "b", "c" }` became `{ "a", "b" }`, and the game's
+   `table.concat({ uuid, uuid })` sites became `table.concat({})`. `SETLIST`
+   now asks for `b + 1` values (`b == 0` still takes the count from the next
+   word).
+2. **`consumed()` only looked one instruction ahead.** When a call result was
+   used after some intervening `LOADK`s (the common
+   `f(..., g(...))` argument shape), the call was emitted both as a statement
+   *and* inline, so the callee ran twice. This duplicated
+   `CppCall(..., "GetCI")` at 4 sites, `CppCall(..., "GetVariableInt", ...)` at
+   6 sites, and - the dangerous one - `NewOS("", 4288, 6367/6370)`. `consumed()`
+   is now a forward liveness scan: it walks until the register is read
+   (consumed), overwritten, or the block ends, using a new `writes_reg()`
+   helper. `reads_reg(TESTSET)` was also corrected to read B only.
+
+Validation (2026-11-09): the recompiled `ZInterrogationDoor` was compared
+instruction-by-instruction with the shipped chunk. Both have 138 prototypes
+after the chunk wrapper and the injected helper; only 7 differ, all explained:
+4 are the intended flag injection (body, `IF.Test`, the `topJauge_Hanksave`
+case body, plus one upvalue-binding instruction in the switch table), 2 are
+unused-result calls compiled as 0 rather than 1 result (C=1 vs C=2, with no
+read of that register afterwards), and 1 is a constant-table reorder (same
+values, shifted indices). Decompiling the recompiled chunk reproduces the
+original source exactly except for the 3 injection hunks. The 18-script
+corpus still decompiles to valid Lua.
+
+
+### 13.8 Symbols: GUIDs and ids become names (2026-11-09)
+
+The engine never stores `bHankHelpedInterrogation` next to
+`5585cafa-d839-433c-b476-decbae0b0b6f` in a script; the script only has the
+GUID. The display names live in the **GAME_OBJECT_GROUP** bank entries
+(`type_id 0x4A38`), as text records:
+
+```
+<8-byte record id> 83 b5 83 5c 00 <u32 length> <UTF-8 text>
+```
+
+The record id printed as hex **in file order** (no byte reversal) is the id the
+scripts and sequence conditions use. A UUID record is paired with the nearest
+preceding identifier record (512-byte window), which is how
+`5585cafa-...` -> `bHankHelpedInterrogation` and
+`0f624035-...` -> `bConclusion1` are recovered. The bank stores both the
+symbol id (`eb37453faa8dd51d`) and the GUID for the same variable, plus the
+expression records (`a5b49b6ccb325e4a` = `(bHankHelpedInterrogation) == (true)`).
+
+```
+py -3 tools/qdlua.py symbols build            # scan every 0x4A38 entry
+py -3 tools/qdlua.py symbols lookup bHankHelpedInterrogation
+py -3 tools/qdlua.py symbols lookup 5585cafa-d839-433c-b476-decbae0b0b6f
+py -3 tools/qdlua.py symbols lookup a5b49b6ccb325e4a
+py -3 tools/qdlua.py symbols stats
+```
+
+`build` writes `out/symbols/symbols.json` (gitignored, ~5 MB, built in about a
+second). Current totals: 1,156 entries scanned, 146,852 text records, 46,039
+ids, 28,284 GUIDs, 33,635 names. 1,179 names are ambiguous because the same id
+is reused per scene (`!Unspawn01`); the first definition wins and the count is
+reported. Records whose text starts with `QDR[` are compiler bookkeeping (about
+45k of them) and are skipped. Scoped engine keys such as
+`internalScriptVariable/<template-uuid>/OnEvent/sName` are reduced to their
+leaf name.
+
+The decompiler consumes the same table: every double-quoted literal containing a
+GUID or 16 hex digits gets a `--[[name]]` comment appended, which is valid Lua
+anywhere and cannot change behaviour. `decompile` builds the cache on first use
+and degrades gracefully (`symbols: unavailable (...)`), and `--no-symbols`
+turns the annotations off. Example from the shipped interrogation script:
+
+```lua
+CppCall(QDScript.GC_VARIABLE_CONTAINER[""], "GetVariableBool",
+        "0f624035-37aa-4a2d-bf1c-5f922d82caa4", --[[bConclusion1]]
+        QDScript.GO_b7ae6ac98f1eac10[""])
+```
+
+Not every id resolves. Some choice-condition entries are registry keys with no
+text record of their own - the THANKS dead id `9b02d3a93db84d84`, the DESK id
+`27b36cc0028cbc85` and the shared alias `f65f9b15b5a649a9` are examples. A raw
+scan finds them only as references, never as definitions; `lookup` reports
+`not found` and the decompiler leaves the literal bare.
+
+### 13.9 `verify`: is the rebuilt chunk the same program? (2026-11-09)
+
+Text diffs cannot answer that (13.4). `verify` compares the two chunks as
+bytecode, prototype by prototype:
+
+```
+py -3 tools/qdlua.py verify <original.luac> <rebuilt.luac> [--strict]
+                            [--max N] [--no-diff] [--json PATH]
+```
+
+- Both chunks are loaded with `lua51_lundump`. A shipped chunk starts with a
+  `CLOSURE 0 0 / CALL / RETURN` wrapper; that wrapper is stripped so it does not
+  look like an extra prototype, since `luac` emits the main function directly.
+- Prototypes are paired by `(numparams, is_vararg, nups, code_length)` with
+  `difflib.SequenceMatcher`. Equal blocks keep their order; a replaced block is
+  paired positionally; leftovers are reported as `only in original` /
+  `only in rebuilt`.
+- Each pair reports `numparams`, `is_vararg`, `nups`, `maxstack`, instruction
+  count, constants (added/removed, or "same values, different order"), local
+  names and upvalues. With the default diff it prints a unified listing of the
+  disassembly, so a real code change is readable.
+
+Exit code: 0 by default (the report *is* the output), 1 with `--strict` when
+anything differs or cannot be paired, and 1 when prototypes remain unpaired on
+both sides (the trees do not correspond). `--json` writes the same data for
+scripting.
+
+```text
+original : orig_door.luac  (138 prototypes)
+rebuilt  : ZInterrogationDoor.luac  (139 prototypes)
+paired   : 138  (131 by code, 7 by shape)
+changed  : 7
+only in rebuilt : root.0
+```
+
+`roundtrip <chunk.luac>` is the stability test: decompile -> compile with
+`build/luac-float/luac.exe` -> decompile again, and diff the two sources. It
+prints the work directory and exits 1 on any text difference. For
+`ZInterrogationDoor` it reports `round trip clean`; other scripts may show the
+two equivalent rendering classes from 13.4. `verify` is authoritative for
+"did I change the program", `roundtrip` for "is the source stable".
+
+### 13.10 SEQUENCE parsing: choices and conditions (2026-11-09)
+
+Choices do not live in Lua at all - they are records in a SEQUENCE
+(`type_id 0x10C0`) container. `qdlua.py sequence` reads them, resolving ids
+through the symbol table:
+
+```
+py -3 tools/qdlua.py sequence info    <source>
+py -3 tools/qdlua.py sequence choices <source> [--name SUBSTR] [--json]
+py -3 tools/qdlua.py sequence strings <source> [--min N]
+py -3 tools/qdlua.py sequence find    <source> <16hex>
+py -3 tools/qdlua.py sequence hex     <source> <offset> <length>
+```
+
+`<source>` is a raw `.bin` (for example `out/police/seq_10168.bin`) or a
+numeric BigFile fileID, which is looked up as SEQUENCE.
+
+- `info` prints the `COM_CONT` magic, the five header words and the offsets of
+  the embedded containers/records (`LOADCONT`, `SCRIPT  `, `SEQ_CHK_`,
+  `SCPTCOND`, `MOV_MISC`, `MOVIEABC`, `MOV_ELEM`).
+- `choices` finds choice tables by scanning **every 2 bytes** for a plausible
+  `u32 count` followed by `count` x `(u32 name length, printable name,
+  64-byte record with u64 index == i)`. The 2-byte stride is required: in
+  `seq_10168` the count sits at `0x538e`, which is not 4-aligned. Tables nested
+  inside an accepted table are skipped.
+- A 64-byte record is `+0 u64 index`; then three slots of `u8 flag + 16-byte
+  payload` at `+8`, `+25`, `+43`. Each payload holds two 8-byte ids in file
+  byte order. The last 4 bytes of the record are padding. A non-zero flag means
+  the slot is in use.
+- `find` searches both orientations (file order and reversed) and prints the
+  offsets, which is how patch targets are confirmed; `hex` dumps raw bytes.
+
+```text
+@0x538e count=4 [X0302C_HANK_PARTNER_PC_CHOICE02] records 0x5392..0x553d
+  0 TEAMMATES @0x53bf
+  1 DESK     @0x5427  A f65f9b15b5a649a9 27b36cc0028cbc85
+  2 THANKS   @0x5491  C f65f9b15b5a649a9 9b02d3a93db84d84
+  3 POSITIVE @0x54fd
+```
+
+The THANKS condition id is the second half of slot C (`0x54c5`), which is
+exactly the offset `docs/sequence-patch.md` rewrites. `find` confirms it, and
+`choices --json` gives the same data to a script. Symbols make the difference
+visible: `a5b49b6ccb325e4a` resolves to
+`(bHankHelpedInterrogation) == (true)`, while the dead id does not resolve at
+all - the reason the shipped condition never completes.
+
+### 13.11 Chunk-wrapper detection and multi-result declarations (2026-11-09)
+
+Two more defects, both found by the new self-test:
+
+1. **The chunk wrapper was matched too loosely.** Shipped chunks begin with
+   `CLOSURE 0 0; CALL 0 1 1; RETURN` and the decompiler unwraps them. The test
+   was "starts with CLOSURE and has at most four instructions", which also
+   matches a genuine main chunk such as
+   `local function f(a) if a then end end` (`CLOSURE 0 0; RETURN`). That chunk
+   was decompiled as the *closure body* instead of the chunk. The wrapper test
+   now also requires the following `CALL` with `A == 0`. The same fix is in
+   `verify.py`, which strips the wrapper before comparing trees.
+2. **`local a, b = f()` dropped `b`.** The call stores a `Multi` in `R[a]` and
+   nothing in `R[b]`, so `declare` emitted `local a, b` and then `a = f()` -
+   `b` always nil. It now detects a `Multi` initializer whose following locals
+   have no value and emits a single `local a, b = f()`, letting Lua assign the
+   extra results. Assignments to *existing* locals are still lossy (13.4).
+
+Validation: `local function f(a) if a then end end` now decompiles to the
+function (was empty), and `local a, b = f()` keeps both names. The shipped
+`ZInterrogationDoor` source is byte-identical to the previous decompile apart
+from the injection hunks.
+
+### 13.12 Self-test (2026-11-09)
+
+```
+py -3 tools/qdlua.py selftest [--verbose]
+```
+
+Runs the regression suite for the stack, with no fixed paths besides the
+repository:
+
+1. Eight decompiler fixtures (switch initializer, `local x = a or b`,
+   `local x = a and b`, empty `if`, empty `if` inside a function, table
+   constructors, inline nested calls, multiple results). Each fixture is
+   compiled with `build/luac-float/luac.exe`, decompiled, checked for the
+   construct the emitter used to lose, and the recovered source must pass
+   `luac -p`.
+2. An annotation fixture: a GUID-bearing `CppCall` must gain the
+   `--[[bHankHelpedInterrogation]]` comment, must not leak a Python `None`, and
+   the annotated source must still compile (13.13 explains why this check
+   caught a real bug).
+3. Three symbol lookups: the `bHankHelpedInterrogation` GUID and id, the
+   `bConclusion1` GUID, and the THANKS expression id.
+4. The `seq_10168` choice table must be found at `0x538e` with four records,
+   `THANKS` in slot 2, and the condition id at `0x54c5` - the exact offset
+   the SEQUENCE patch rewrites.
+
+Exit code 0 when every check passes (currently `OK - 13 checks, 0 failure(s)`),
+1 otherwise. The suite is the quickest way to confirm a decompiler change did
+not regress a shipped-chunk workflow; run it before rebuilding a replacement
+chunk.
+
+### 13.13 Return epilogues and empty else branches (2026-11-10)
+
+The annotation self-test compiles the decompiled output, and that caught a
+construct the text-only checks missed: `return` was emitted twice.
+
+```lua
+return CppCall(...)        -- from TAILCALL
+return CppCall, ...        -- from the RETURN that follows TAILCALL
+```
+
+`return f(x)` compiles to `TAILCALL` plus a `RETURN`, and every function ends
+with `RETURN 0 1`. Both trailing returns are unreachable, but Lua 5.1 requires
+`return` to be the last statement of its block, so the source was a syntax
+error (`luac -p`: `'end' expected ... near 'return'`). `run()` now drops a
+`RETURN` that directly follows `TAILCALL` or another `RETURN`; the existing
+TAILCALL handler already prints the return.
+
+One cosmetic asymmetry also remained in `roundtrip`: a guard whose branches
+were both empty rendered as three lines in the first pass and one line in the
+second (`if cond then` / `else` / `end` vs `if cond then end`). `emit_if` now
+collapses that layout to the one-line form, so the sole remaining round-trip
+noise is comparison operand order (`x > 0` vs `0 < x`), which is equivalent
+Lua.
+
+Validation: `selftest` 13/13; the 18-script corpus still decompiles to valid
+Lua (all `broken=0`); the 24-chunk round-trip sample is unchanged in pass/fail
+counts while one script's diff shrank from 13 to 8 lines; and the shipped
+`ZInterrogationDoor` source still differs from a fresh decompile only by the
+three injection hunks.
 
 ### 13.5 Using it
 
