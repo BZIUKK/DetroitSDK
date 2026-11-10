@@ -358,8 +358,15 @@ DBH.Sequence.Stats()                               -- { rules = n, applied = n }
 
 ```lua
 -- ContentRestored/init.lua
+-- THANKS slot A is the availability condition; the shipped record leaves it
+-- empty (always available). Fill it with the == (true) node:
+DBH.Sequence.Patch(177086, 0x549A,
+  string.rep("00", 16),
+  "f65f9b15b5a649a95cd47534348169c0")
+-- Keep slot C consistent:
 DBH.Sequence.Patch(177086, 0x54C5,
-  "9b02d3a93db84d84", "a5b49b6ccb325e4a")
+  "9b02d3a93db84d84",   -- shipped node: bHankHelpedInterrogation == false
+  "5cd47534348169c0")   -- sibling node:  bHankHelpedInterrogation == true
 ```
 
 `seq_patch=0` / `DBH_SEQ_PATCH=0` removes both SEQUENCE detours (kill switch);

@@ -6,10 +6,13 @@ analogue of script substitution (`docs/qdlua-tool.md` S14): the same resource is
 fixed on every load, and `BigFile` stays byte-identical.
 
 The original use case is the Police Works "Waiting For Hank" choice record
-(fileID 10168): the shipped THANKS condition points at a dead condition id, so
-the choice cannot complete. Replacing that id with the bank's own
-`(bHankHelpedInterrogation) == (true)` expression unlocks it. The fix is
-**mod-owned** since 0.13.0: there is no compiled-in SEQUENCE rule.
+(fileID 10168). Each choice record carries three condition slots; the DESK
+option shows that slot A is the availability condition (`iTalkPartnerDesk >= 1`
+sits there). The shipped THANKS record leaves slot A empty and puts
+`(bHankHelpedInterrogation) == (false)` in slot C, so the choice is offered
+unconditionally. The mod fills slot A with the bank node for
+`(bHankHelpedInterrogation) == (true)` and swaps slot C to the same node.
+The fix is **mod-owned** since 0.13.0: there is no compiled-in SEQUENCE rule.
 
 ## 1. How the stream is observed
 
@@ -77,16 +80,44 @@ reloading that mod releases its rules via `SequenceReleaseOwner`, called from
 
 ```lua
 -- ContentRestored/init.lua
+-- 1. THANKS slot A (the availability slot) is empty in the shipped record:
+--    fill it with the "Expressions - Alias" namespace + the == (true) node.
+DBH.Sequence.Patch(
+  177086, 0x549A,
+  string.rep("00", 16),                 -- 16-byte empty slot A payload
+  "f65f9b15b5a649a95cd47534348169c0")   -- alias + node: bHankHelpedInterrogation == true
+
+-- 2. Keep slot C consistent (shipped: == false node).
 DBH.Sequence.Patch(
   177086, 0x54C5,
-  "9b02d3a93db84d84",           -- dead condition id
-  "a5b49b6ccb325e4a")           -- (bHankHelpedInterrogation) == (true)
+  "9b02d3a93db84d84",           -- shipped node: bHankHelpedInterrogation == false
+  "5cd47534348169c0")           -- sibling node:  bHankHelpedInterrogation == true
 ```
 
-The offset (`0x54C5`) is the 8-byte condition id in the THANKS choice record of
-entry 10168; the 17-byte slot at `0x54BC` is `01` + alias `f65f9b15b5a649a9` +
-the id. The offset form is required because the parser reads the ids in 4-byte
-pieces.
+The THANKS record starts at `0x5491` **and is 64 bytes**, laid out as
+`u64 index` (`+0`), then three `u8 flag + 16-byte payload` slots at `+8`, `+25`
+and `+43`, then trailing padding. Its shipped contents:
+
+| slot | flag | payload |
+|---|---|---|
+| A `+8` | 1 | all zeros |
+| B `+25` | 1 | all zeros |
+| C `+43` | 1 | `f65f9b15b5a649a9` + `9b02d3a93db84d84` |
+
+DESK, by contrast, carries `f65f9b15b5a649a9` + `27b36cc0028cbc85`
+(`(iTalkPartnerDesk) >= (1)`) in **slot A**, which is how the engine's parser
+uses the record: slot A is the availability condition. An empty slot A means
+"always available", which is why THANKS shipped unconditionally. The rule above
+fills it.
+
+The offset form is required because the parser reads the ids in 4-byte pieces.
+
+The id must be a **node** from the bank's expression graph, not a bare
+expression. `f65f9b15b5a649a9` is the `Expressions - Alias` namespace; both
+shipped ids resolve inside it to `89 73 41 fd 08` node records whose trailing
+reference is the child expression. Pointing the slot straight at an expression
+id (`a5b49b6ccb325e4a`) does not resolve as a node and the condition is skipped,
+which makes the choice available unconditionally.
 
 ## 4. Ini compatibility
 
@@ -94,7 +125,7 @@ pieces.
 pairs and registers pattern rules at startup (owner `"ini"`):
 
 ```ini
-seq_subst=9b02d3a93db84d84=a5b49b6ccb325e4a
+seq_subst=9b02d3a93db84d84=5cd47534348169c0
 ```
 
 The old `seq_patch=0` meaning "remove the builtin rule" is gone: there is no
