@@ -24,9 +24,21 @@ else
   DBH.Log("ContentRestored: could not register the SEQUENCE rule")
 end
 
--- Optional script restoration shipped alongside this mod. Register it only
--- when the compiled chunk is present, so a missing file does not log a load
--- failure at the target script's load time.
-if DBH.File.Exists("ContentRestored/fConclusion1.luac") then
-  DBH.Scripts.Replace("fConclusion1", "ContentRestored/fConclusion1.luac")
+-- The game never writes bHankHelpedInterrogation during normal play (only the
+-- "CrossScene 01" debug cheat does), so the condition above would never become
+-- true. The replacement chunk for The Interrogation's ZInterrogationDoor writes
+-- it where the game records the intervention: the `topJauge_Hanksave` branch.
+-- It also clears the flag at the conclusion decision, so each interrogation run
+-- is independent of earlier runs in the same save.
+--
+-- The chunk is compiled from out\police\interro\ZInterrogationDoor.lua with the
+-- float-number Lua 5.1 build (build\luac-float\luac.exe). Its switch tables use
+-- the `local case = t[expr] or t.Default` shape that tools/qdlua/lua51_decomp.py
+-- used to lose; that decompiler bug is fixed, and the chunk was re-verified by
+-- decompiling it again after compilation.
+if DBH.File.Exists("ContentRestored/ZInterrogationDoor.luac") then
+  DBH.Scripts.Replace("ZInterrogationDoor", "ContentRestored/ZInterrogationDoor.luac")
+  DBH.Log("ContentRestored: ZInterrogationDoor replacement registered")
+else
+  DBH.Log("ContentRestored: ZInterrogationDoor.luac missing; the THANKS choice stays locked")
 end
