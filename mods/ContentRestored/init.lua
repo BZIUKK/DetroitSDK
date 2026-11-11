@@ -3,8 +3,8 @@
 -- The THANKS choice record carries three condition slots. The game gates the
 -- DESK option with slot A, and the shipped THANKS record leaves slot A empty
 -- (no availability condition) while putting `(bHankHelpedInterrogation) ==
--- (false)` in slot C. The observable result is that THANKS is offered
--- unconditionally, whatever the flag says.
+-- (false)` in slot C. Nothing ever sets the flag, so that condition is always
+-- true and THANKS is offered on every run.
 --
 -- This mod fills THANKS slot A with the bank's *node* for
 -- `(bHankHelpedInterrogation) == (true)` (the sibling of the node in slot C),
@@ -58,62 +58,181 @@ end
 -- is silently ignored, which is why the earlier in-script flag write never
 -- showed up. So the value is carried across the chapter boundary in mod state
 -- instead: watch the interrogation's own conclusion switch for the branch the
--- game uses for Hank's intervention, then write the flag on the first frame of
--- Police Works, where the variable is known.
+-- game uses for Hank's intervention, then write the flag in Police Works, where
+-- the variable is known.
+--
+-- The write is verified with a readback instead of trusting SetBool: the bridge
+-- reports success whenever the engine call does not throw, and the scene
+-- rebuilds its variable container while a chapter loads. The watcher therefore
+-- keeps checking for the whole chapter, rewrites if the value drifts, and only
+-- logs a stable value once GetBool agrees.
 --
 -- Writing every Police Works entry (true or false) also makes replays
 -- deterministic: an interrogation run without the intervention clears a stale
 -- `true` from an earlier run in the same save. Loading Police Works directly
--- (chapter select, no interrogation seen this session) is left untouched.
+-- (chapter select) after leaving the chapter is left untouched.
 local CHAPTER_INTERRO = "0401C The Interrogation"
 local CHAPTER_POLICE = "0301C Police Works"
 
 local SWITCH_VAR = "b75dfad0-7e30-45d7-8601-73294d43731c" -- conclusion branch string
 local SWITCH_OBJ = "GO_2e6ee68a2ba03afa"                  -- ZInterrogationDoor object
 local HANK_BRANCH = "topJauge_Hanksave"                   -- Hank intervenes for Connor
+local RESET_BRANCH = "ResetCloth_Hank"                    -- conclusion (re)starts
 
 local FLAG = "5585cafa-d839-433c-b476-decbae0b0b6f"       -- bHankHelpedInterrogation
 local POLICE_OBJ = "GO_d219b70d2142240"                   -- Police Works variable holder
 
-local interro_seen = false
+-- Do not touch the variable container while Police Works is still loading: the
+-- engine rebuilds it during the transition (docs/dbh-namespace.md 4.1). The
+-- sequence itself only streams about 12 s after chapter entry, so a short
+-- settle delay is free. Reads stay on every frame; GetBool returning nil is
+-- treated as "not there yet" and keeps the write back a little longer.
+local WRITE_SETTLE_FRAMES = 180
+local WRITE_RETRY_FRAMES = 15
+local NIL_DISARM_FRAMES = 120
+
+local last_chapter = nil
+local nil_frames = 0
+local armed = false
 local hank_helped = false
-local police_done = false
-local write_warned = false
+local police_frames = 0
+local stable_value = nil
+local last_write_frame = -1000
+local wait_logged = false
+local write_error_logged = false
+local drift_logged = false
+local stuck_logged_at = 0
+
+local function log(message)
+  DBH.Log("ContentRestored: " .. message)
+end
 
 if DBH.OnFrame and DBH.Game and DBH.Game.Vars then
   DBH.OnFrame(function()
     local chapter = DBH.Game.GetChapterId and DBH.Game.GetChapterId() or nil
+    if chapter == "" then
+      chapter = nil
+    end
+
+    -- GetChapterId is nil before the first save path and can disappear briefly
+    -- during a transition. Only a long nil stretch counts as leaving the story.
+    if chapter == nil then
+      nil_frames = nil_frames + 1
+      if nil_frames > NIL_DISARM_FRAMES then
+        armed = false
+        stable_value = nil
+        last_chapter = nil
+      end
+      return
+    end
+    nil_frames = 0
+
+    if chapter ~= last_chapter then
+      if chapter == CHAPTER_INTERRO then
+        armed = true
+        hank_helped = false
+        police_frames = 0
+        stable_value = nil
+        wait_logged = false
+        write_error_logged = false
+        drift_logged = false
+        stuck_logged_at = 0
+        log("The Interrogation started; waiting for the Hank branch")
+      elseif chapter == CHAPTER_POLICE then
+        police_frames = 0
+        stable_value = nil
+        wait_logged = false
+        write_error_logged = false
+        drift_logged = false
+        stuck_logged_at = 0
+        if armed then
+          log("Police Works entered; confirming bHankHelpedInterrogation")
+        end
+      else
+        -- Left the interrogation without reaching Police Works, or left Police
+        -- Works. Forget the run so a later chapter-select load is not written.
+        armed = false
+        police_frames = 0
+        stable_value = nil
+      end
+      last_chapter = chapter
+    end
 
     if chapter == CHAPTER_INTERRO then
-      if not interro_seen then
-        interro_seen = true
-        hank_helped = false
-        police_done = false
-        write_warned = false
-        DBH.Log("ContentRestored: The Interrogation started; waiting for the Hank branch")
-      end
       local ok, value = pcall(DBH.Game.Vars.GetString, SWITCH_VAR, SWITCH_OBJ)
-      if ok and value == HANK_BRANCH and not hank_helped then
-        hank_helped = true
-        DBH.Log("ContentRestored: Hank intervened (topJauge_Hanksave)")
+      if ok and type(value) == "string" then
+        if value == HANK_BRANCH then
+          if not hank_helped then
+            hank_helped = true
+            log("Hank intervened (topJauge_Hanksave)")
+          end
+        elseif value == RESET_BRANCH and hank_helped then
+          hank_helped = false
+          log("conclusion restarted; Hank intervention cleared")
+        end
       end
       return
     end
 
-    if chapter ~= CHAPTER_POLICE or not interro_seen or police_done then
+    if chapter ~= CHAPTER_POLICE or not armed then
       return
     end
 
-    local ok, written, why = pcall(DBH.Game.Vars.SetBool, FLAG, POLICE_OBJ, hank_helped)
-    if ok and written ~= false then
-      police_done = true
-      DBH.Log("ContentRestored: bHankHelpedInterrogation = " .. tostring(hank_helped))
-    elseif not write_warned then
-      write_warned = true
-      DBH.Log("ContentRestored: could not write bHankHelpedInterrogation: " ..
-              tostring(why or written))
+    police_frames = police_frames + 1
+
+    local ok, current = pcall(DBH.Game.Vars.GetBool, FLAG, POLICE_OBJ)
+    if not ok then
+      if not wait_logged then
+        wait_logged = true
+        log("waiting for the Police Works variable container")
+      end
+      return
+    end
+
+    if current == hank_helped then
+      if stable_value ~= hank_helped then
+        stable_value = hank_helped
+        log("bHankHelpedInterrogation = " .. tostring(hank_helped) ..
+            " (readback=" .. tostring(current) .. ")")
+      end
+      return
+    end
+
+    if stable_value ~= nil and not drift_logged then
+      drift_logged = true
+      log("bHankHelpedInterrogation drifted to " .. tostring(current) ..
+          "; rewriting " .. tostring(hank_helped))
+    end
+
+    -- Give the scene time to finish building its container. A nil readback
+    -- means the variable is not there yet either, so keep waiting a little.
+    if police_frames < WRITE_SETTLE_FRAMES then
+      return
+    end
+    if current == nil and police_frames < WRITE_SETTLE_FRAMES * 2 then
+      return
+    end
+    if police_frames - last_write_frame < WRITE_RETRY_FRAMES then
+      return
+    end
+
+    last_write_frame = police_frames
+    local wrote, written, why = pcall(DBH.Game.Vars.SetBool, FLAG, POLICE_OBJ, hank_helped)
+    if (not wrote) or written == false then
+      if not write_error_logged then
+        write_error_logged = true
+        log("could not write bHankHelpedInterrogation: " ..
+            tostring((not wrote) and written or why))
+      end
+    end
+
+    if stable_value == nil and police_frames >= WRITE_SETTLE_FRAMES * 2 and
+       police_frames - stuck_logged_at >= 1800 then
+      stuck_logged_at = police_frames
+      log("bHankHelpedInterrogation still reads " .. tostring(current) ..
+          " (want " .. tostring(hank_helped) .. "); still retrying")
     end
   end)
 else
-  DBH.Log("ContentRestored: DBH.OnFrame/DBH.Game.Vars missing; THANKS stays locked")
+  log("DBH.OnFrame/DBH.Game.Vars missing; THANKS stays locked")
 end
