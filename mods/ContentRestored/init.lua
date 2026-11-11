@@ -74,6 +74,17 @@ end
 local CHAPTER_INTERRO = "0401C The Interrogation"
 local CHAPTER_POLICE = "0301C Police Works"
 
+-- DBH.Game.GetChapterId()/GetSceneName() return the chapter of the last save
+-- path, not the live scene: game_state.cpp only updates them when the save
+-- system writes Game/Chapters/... or Game/Checkpoints/... . During normal play
+-- the value can stay on the previous chapter while the next one is already
+-- running, so the watcher never saw Police Works. Read GM strSceneName
+-- directly instead; the storyboard sets it to the label of the scene it
+-- launches ("0401C The Interrogation", "0301C Police Works"). The save-path
+-- chapter is kept only for the diagnostic log line.
+local SCENE_VAR = "e0ceec34-3cc2-4ae8-b5b2-bd7477dc9fed" -- GM strSceneName
+local SCENE_OBJ = "GO_4d4a19cbbd3d106e"                  -- storyboard variable holder
+
 local SWITCH_VAR = "b75dfad0-7e30-45d7-8601-73294d43731c" -- conclusion branch string
 local SWITCH_OBJ = "GO_2e6ee68a2ba03afa"                  -- ZInterrogationDoor object
 local HANK_BRANCH = "topJauge_Hanksave"                   -- Hank intervenes for Connor
@@ -91,7 +102,7 @@ local WRITE_SETTLE_FRAMES = 180
 local WRITE_RETRY_FRAMES = 15
 local NIL_DISARM_FRAMES = 120
 
-local last_chapter = nil
+local last_scene = nil
 local nil_frames = 0
 local armed = false
 local hank_helped = false
@@ -109,26 +120,34 @@ end
 
 if DBH.OnFrame and DBH.Game and DBH.Game.Vars then
   DBH.OnFrame(function()
+    -- Save-path chapter: diagnostic only, it lags the live scene.
     local chapter = DBH.Game.GetChapterId and DBH.Game.GetChapterId() or nil
     if chapter == "" then
       chapter = nil
     end
 
-    -- GetChapterId is nil before the first save path and can disappear briefly
-    -- during a transition. Only a long nil stretch counts as leaving the story.
-    if chapter == nil then
+    -- Live scene label written by the storyboard when it launches a scene.
+    -- It can be nil before the first launch and briefly during a transition;
+    -- only a long nil stretch counts as leaving the story.
+    local scene = nil
+    local scene_ok, scene_value = pcall(DBH.Game.Vars.GetString, SCENE_VAR, SCENE_OBJ)
+    if scene_ok and type(scene_value) == "string" and scene_value ~= "" then
+      scene = scene_value
+    end
+    if scene == nil then
       nil_frames = nil_frames + 1
       if nil_frames > NIL_DISARM_FRAMES then
         armed = false
         stable_value = nil
-        last_chapter = nil
+        last_scene = nil
       end
       return
     end
     nil_frames = 0
 
-    if chapter ~= last_chapter then
-      if chapter == CHAPTER_INTERRO then
+    if scene ~= last_scene then
+      log("scene=" .. scene .. " (save-path chapter=" .. tostring(chapter) .. ")")
+      if scene == CHAPTER_INTERRO then
         armed = true
         hank_helped = false
         police_frames = 0
@@ -138,7 +157,7 @@ if DBH.OnFrame and DBH.Game and DBH.Game.Vars then
         drift_logged = false
         stuck_logged_at = 0
         log("The Interrogation started; waiting for the Hank branch")
-      elseif chapter == CHAPTER_POLICE then
+      elseif scene == CHAPTER_POLICE then
         police_frames = 0
         stable_value = nil
         wait_logged = false
@@ -155,10 +174,10 @@ if DBH.OnFrame and DBH.Game and DBH.Game.Vars then
         police_frames = 0
         stable_value = nil
       end
-      last_chapter = chapter
+      last_scene = scene
     end
 
-    if chapter == CHAPTER_INTERRO then
+    if scene == CHAPTER_INTERRO then
       local ok, value = pcall(DBH.Game.Vars.GetString, SWITCH_VAR, SWITCH_OBJ)
       if ok and type(value) == "string" then
         if value == HANK_BRANCH then
@@ -174,7 +193,7 @@ if DBH.OnFrame and DBH.Game and DBH.Game.Vars then
       return
     end
 
-    if chapter ~= CHAPTER_POLICE or not armed then
+    if scene ~= CHAPTER_POLICE or not armed then
       return
     end
 
