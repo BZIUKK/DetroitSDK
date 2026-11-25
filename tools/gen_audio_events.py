@@ -28,7 +28,7 @@ includes menu, credits, and diegetic cues. DBHook defaults to a custom list.
 Usage:
     py -3 tools/gen_audio_events.py
     py -3 tools/gen_audio_events.py --check
-    py -3 tools/gen_audio_events.py --idx game/BigFile_PC.idx --out src/DBHook/src/audio_events.h
+    py -3 tools/gen_audio_events.py --idx game/BigFile_PC.idx --out src/DBHook/src/audio/audio_events.h
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "tools", "bigfile"))
 from bigfile import BigFile  # noqa: E402
 
 DEFAULT_IDX = os.path.join(REPO_ROOT, "game", "BigFile_PC.idx")
-DEFAULT_OUT = os.path.join(REPO_ROOT, "src", "DBHook", "src", "audio_events.h")
+DEFAULT_OUT = os.path.join(REPO_ROOT, "src", "DBHook", "src", "audio", "audio_events.h")
 
 COM_SOUND_EVENT = 0x03FF
 

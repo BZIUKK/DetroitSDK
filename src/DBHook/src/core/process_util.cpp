@@ -1,6 +1,7 @@
 #include "process_util.h"
 
 #include <cstring>
+#include <limits>
 
 namespace dbh {
 namespace {
@@ -55,12 +56,11 @@ bool IsReadable(const void* addr, std::size_t len) {
   if (addr == nullptr || len == 0) return false;
   auto base = reinterpret_cast<std::uintptr_t>(addr);
   if (base < 0x10000) return false;  // same low-address guard as FreshReadable
+  if (len > (std::numeric_limits<std::uintptr_t>::max)() - base) return false;
   const auto end = base + len;
 
   if (RegionCached(base, end)) return true;
 
-  std::uintptr_t first_base = 0;
-  std::uintptr_t first_end = 0;
   while (base < end) {
     MEMORY_BASIC_INFORMATION mbi{};
     if (VirtualQuery(reinterpret_cast<LPCVOID>(base), &mbi, sizeof(mbi)) == 0) {
@@ -74,19 +74,16 @@ bool IsReadable(const void* addr, std::size_t len) {
     const auto region_end =
         reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     if (region_end <= base) return false;  // no forward progress
-    if (first_base == 0) {
-      first_base = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
-      first_end = region_end;
-    }
+    RegionRemember(reinterpret_cast<std::uintptr_t>(mbi.BaseAddress), region_end);
     base = region_end;
   }
 
-  if (first_base != 0) RegionRemember(first_base, first_end);
   return true;
 }
 
 bool FreshReadable(std::uintptr_t addr, std::size_t len) {
   if (addr < 0x10000) return false;
+  if (len > (std::numeric_limits<std::uintptr_t>::max)() - addr) return false;
   std::uintptr_t p = addr;
   const std::uintptr_t end = addr + len;
   while (p < end) {

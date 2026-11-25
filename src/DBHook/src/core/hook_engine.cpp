@@ -186,20 +186,25 @@ void HookDisableAll() {
 
 bool HookSetEnabled(unsigned bit, bool enabled) {
   std::lock_guard<std::mutex> lock(g_hook_mutex);
+  // A bit may be shared by more than one hook (both SEQUENCE detours carry
+  // kHookSeqPatch). Toggle every carrier so the bit's state is uniform.
+  bool any = false;
+  bool all_ok = true;
   for (auto& h : g_hooks) {
     if (h.bit != bit) continue;
-    if (h.enabled == enabled) return true;
+    any = true;
+    if (h.enabled == enabled) continue;
     const MH_STATUS st = enabled ? MH_EnableHook(h.target) : MH_DisableHook(h.target);
     if (st != MH_OK) {
       SetError(enabled ? "MH_EnableHook" : "MH_DisableHook", st);
       LogError("hooks: %s('%s') failed (%d)", enabled ? "enable" : "disable", h.name.c_str(),
                static_cast<int>(st));
-      return false;
+      all_ok = false;
+      continue;
     }
     h.enabled = enabled;
-    return true;
   }
-  return false;
+  return any && all_ok;
 }
 
 std::size_t HookCount() {
@@ -222,9 +227,9 @@ std::size_t CfgNoteCallTargets(void* const* addrs, std::size_t count) {
   const CfgProbe& cfg = Cfg();
   if (!cfg.enforced || cfg.set_targets == nullptr || addrs == nullptr) return 0;
 
-  // Group addresses by their containing page; SetProcessValidCallTargets takes
-  // a region base plus page-granular offsets (the granularity is 16 bytes, but
-  // one offset per page entry is sufficient for marking a function entry).
+  // Mark each address on its containing page. SetProcessValidCallTargets takes a
+  // region base plus page-granular offsets; one entry per call is sufficient for
+  // a function entry, and the callers currently pass a single address at a time.
   std::size_t accepted = 0;
   SYSTEM_INFO si{};
   GetSystemInfo(&si);

@@ -1,7 +1,9 @@
 #include "plugin_host.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -55,15 +57,50 @@ Fn ProcAddr(HMODULE mod, const char* name) {
 }
 
 std::vector<LoadedPlugin> g_plugins;
+// Bootstrap loads/shuts down on the lifecycle thread, but DBHook_PluginCount is
+// exported and may be called from any thread; the vector needs its own lock.
+std::mutex g_plugins_mutex;
+
+// While a plugin's init runs, subscriptions it makes are attributed to that
+// module so a plugin that rejects the host can be disconnected cleanly.
+static thread_local HMODULE t_current_plugin = nullptr;
+static std::mutex g_plugin_subs_mutex;
+struct PluginSub {
+  HMODULE mod;
+  std::uint32_t type;
+  DBH_EventFn fn;
+  void* user;
+};
+static std::vector<PluginSub> g_plugin_subs;
 
 // --- Host API implementation ------------------------------------------------
 
 int ApiSubscribe(std::uint32_t type, DBH_EventFn fn, void* user) {
-  return EventsSubscribe(type, reinterpret_cast<EventFn>(fn), user) ? 1 : 0;
+  if (!EventsSubscribe(type, reinterpret_cast<EventFn>(fn), user)) return 0;
+  // Track only subscriptions that actually took effect; a rejected plugin's
+  // cleanup then has nothing stale to unsubscribe.
+  if (t_current_plugin != nullptr) {
+    std::lock_guard<std::mutex> lock(g_plugin_subs_mutex);
+    g_plugin_subs.push_back(PluginSub{t_current_plugin, type, fn, user});
+  }
+  return 1;
 }
 
 int ApiUnsubscribe(std::uint32_t type, DBH_EventFn fn, void* user) {
-  return EventsUnsubscribe(type, reinterpret_cast<EventFn>(fn), user) ? 1 : 0;
+  const int rc = EventsUnsubscribe(type, reinterpret_cast<EventFn>(fn), user) ? 1 : 0;
+  // Keep the rejected-plugin cleanup list in sync: a plugin that unsubscribes
+  // itself during init must not leave a stale entry behind.
+  if (t_current_plugin != nullptr) {
+    std::lock_guard<std::mutex> lock(g_plugin_subs_mutex);
+    g_plugin_subs.erase(
+        std::remove_if(g_plugin_subs.begin(), g_plugin_subs.end(),
+                       [&](const PluginSub& s) {
+                         return s.mod == t_current_plugin && s.type == type && s.fn == fn &&
+                                s.user == user;
+                       }),
+        g_plugin_subs.end());
+  }
+  return rc;
 }
 
 std::uint64_t ApiPublishedCount(std::uint32_t type) { return EventsPublishCount(type); }
@@ -123,19 +160,42 @@ void LoadOne(const std::wstring& full) {
     return;
   }
 
+  t_current_plugin = mod;
   const int rc = init(&g_api);
+  t_current_plugin = nullptr;
   if (rc == 0) {
-    // Do not FreeLibrary here: init may already have subscribed (or stored the
-    // API pointer) before deciding to reject the host, and unloading would leave
-    // dangling callbacks behind. Like every plugin, it stays mapped; a rejected
-    // plugin is simply not tracked for shutdown.
-    LogWarn("plugins: '%ls' rejected the host (init returned 0); left loaded, not tracked.",
-            name.c_str());
+    // The plugin rejected the host. Drop any subscriptions it made before
+    // returning 0 so its callbacks stop receiving events. The module itself
+    // stays mapped (FreeLibrary could invalidate pointers the plugin cached),
+    // but it is not tracked for shutdown.
+    {
+      std::lock_guard<std::mutex> lock(g_plugin_subs_mutex);
+      for (auto it = g_plugin_subs.begin(); it != g_plugin_subs.end();) {
+        if (it->mod == mod) {
+          EventsUnsubscribe(it->type, reinterpret_cast<EventFn>(it->fn), it->user);
+          it = g_plugin_subs.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    LogWarn("plugins: '%ls' rejected the host (init returned 0); subscriptions removed, "
+            "module left loaded, not tracked.", name.c_str());
     return;
   }
 
+  {
+    std::lock_guard<std::mutex> lock(g_plugin_subs_mutex);
+    g_plugin_subs.erase(
+        std::remove_if(g_plugin_subs.begin(), g_plugin_subs.end(),
+                       [mod](const PluginSub& s) { return s.mod == mod; }),
+        g_plugin_subs.end());
+  }
   auto shutdown = ProcAddr<DBH_PluginShutdownFn>(mod, DBH_PLUGIN_SHUTDOWN_NAME);
-  g_plugins.push_back(LoadedPlugin{shutdown});
+  {
+    std::lock_guard<std::mutex> lock(g_plugins_mutex);
+    g_plugins.push_back(LoadedPlugin{shutdown});
+  }
   LogInfo("plugins: loaded '%ls'%s", name.c_str(), (shutdown != nullptr) ? "" : " (no shutdown fn)");
 }
 
@@ -162,25 +222,42 @@ bool PluginHostInit(HMODULE self) {
   }
 
   const std::wstring prefix = dir + L"\\plugins\\";
+  std::vector<std::wstring> files;
   do {
     if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
-    LoadOne(prefix + fd.cFileName);
+    files.emplace_back(prefix + fd.cFileName);
   } while (FindNextFileW(find, &fd) != 0);
   FindClose(find);
+  // Load in a deterministic order so init side effects and shutdown order are
+  // reproducible across filesystems.
+  std::sort(files.begin(), files.end());
+  for (const std::wstring& full : files) LoadOne(full);
 
-  LogInfo("plugins: %zu loaded.", g_plugins.size());
+  {
+    std::lock_guard<std::mutex> lock(g_plugins_mutex);
+    LogInfo("plugins: %zu loaded.", g_plugins.size());
+  }
   return true;
 }
 
 void PluginHostShutdown() {
-  for (auto it = g_plugins.rbegin(); it != g_plugins.rend(); ++it) {
+  // Snapshot and clear under the lock, then run shutdown callbacks outside it:
+  // a plugin's shutdown is arbitrary code and must not run under our mutex.
+  std::vector<LoadedPlugin> plugins;
+  {
+    std::lock_guard<std::mutex> lock(g_plugins_mutex);
+    plugins.swap(g_plugins);
+  }
+  for (auto it = plugins.rbegin(); it != plugins.rend(); ++it) {
     if (it->shutdown != nullptr) {
       it->shutdown();
     }
   }
-  g_plugins.clear();
 }
 
-std::size_t PluginCount() { return g_plugins.size(); }
+std::size_t PluginCount() {
+  std::lock_guard<std::mutex> lock(g_plugins_mutex);
+  return g_plugins.size();
+}
 
 }  // namespace dbh

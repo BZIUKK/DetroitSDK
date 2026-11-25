@@ -6,13 +6,15 @@ analogue of script substitution (`docs/qdlua-tool.md` S14): the same resource is
 fixed on every load, and `BigFile` stays byte-identical.
 
 The original use case is the Police Works "Waiting For Hank" choice record
-(fileID 10168). Each choice record carries three condition slots; the DESK
-option shows that slot A is the availability condition (`iTalkPartnerDesk >= 1`
-sits there). The shipped THANKS record leaves slot A empty and puts
-`(bHankHelpedInterrogation) == (false)` in slot C, so the choice is offered
-unconditionally. The mod fills slot A with the bank node for
-`(bHankHelpedInterrogation) == (true)` and swaps slot C to the same node.
-The fix is **mod-owned** since 0.13.0: there is no compiled-in SEQUENCE rule.
+(fileID 10168). Each choice record carries three condition slots - **Visible**,
+**Default**, **Locked**, in that order - and the shipped THANKS record already
+expresses the intended gate: slot A empty (always visible), slot C
+`(bHankHelpedInterrogation) == (false)` (greyed out until the flag is true).
+The choice is permanently locked in normal play because nothing ever sets that
+flag; the missing write, not a broken condition, is the cut content. An earlier
+version of this document read slot A as "availability" and recommended forcing
+A and C to `== (true)`; that hides the option whenever the flag is false and
+inverts the lock when it is true. Section 3 has the corrected map.
 
 ## 1. How the stream is observed
 
@@ -78,37 +80,38 @@ running a mod's chunk, and it is also set while its callbacks run). Unloading or
 reloading that mod releases its rules via `SequenceReleaseOwner`, called from
 `ClearModCallbacks`. A mod can also call `Clear()` itself.
 
-```lua
--- ContentRestored/init.lua
--- 1. THANKS slot A (the availability slot) is empty in the shipped record:
---    fill it with the "Expressions - Alias" namespace + the == (true) node.
-DBH.Sequence.Patch(
-  177086, 0x549A,
-  string.rep("00", 16),                 -- 16-byte empty slot A payload
-  "f65f9b15b5a649a95cd47534348169c0")   -- alias + node: bHankHelpedInterrogation == true
+The THANKS example that motivated this API needs no rule at all: its shipped
+record already means "visible, locked until `bHankHelpedInterrogation` is true".
+Restoring the choice means writing that flag from a mod at run time, where its
+Police Works holder exists - see `mods/ContentRestored/init.lua` - not rewriting
+the sequence. The snippet below documents the offset form only; **do not copy
+it**, because the C swap is precisely the inversion bug described above.
 
--- 2. Keep slot C consistent (shipped: == false node).
+```lua
 DBH.Sequence.Patch(
-  177086, 0x54C5,
+  177086, 0x54C5,               -- offset of the 8-byte condition id in slot C
   "9b02d3a93db84d84",           -- shipped node: bHankHelpedInterrogation == false
   "5cd47534348169c0")           -- sibling node:  bHankHelpedInterrogation == true
 ```
 
 The THANKS record starts at `0x5491` **and is 64 bytes**, laid out as
 `u64 index` (`+0`), then three `u8 flag + 16-byte payload` slots at `+8`, `+25`
-and `+43`, then trailing padding. Its shipped contents:
+and `+43`, then trailing padding. The slots are, in file order, **Visible**
+(`FUN_140b82290`), **Default** (`FUN_140b820f0`) and **Locked**
+(`FUN_140b821c0`). The one-byte flag is the **fallback value** used only when
+the slot has no expression; it is not an "in use" marker. Shipped contents:
 
-| slot | flag | payload |
-|---|---|---|
-| A `+8` | 1 | all zeros |
-| B `+25` | 1 | all zeros |
-| C `+43` | 1 | `f65f9b15b5a649a9` + `9b02d3a93db84d84` |
+| slot | flag | payload | meaning |
+|---|---|---|---|
+| A `+8` | 1 | all zeros | Visible = true |
+| B `+25` | 1 | all zeros | Default = true |
+| C `+43` | 1 | `f65f9b15b5a649a9` + `9b02d3a93db84d84` | Locked = `(flag) == (false)` |
 
-DESK, by contrast, carries `f65f9b15b5a649a9` + `27b36cc0028cbc85`
-(`(iTalkPartnerDesk) >= (1)`) in **slot A**, which is how the engine's parser
-uses the record: slot A is the availability condition. An empty slot A means
-"always available", which is why THANKS shipped unconditionally. The rule above
-fills it.
+DESK carries `f65f9b15b5a649a9` + `27b36cc0028cbc85`
+(`(iTalkPartnerDesk) >= (1)`) in **slot A**, which is why it disappears until
+the player has talked to Hank once. Visible=false removes a choice from the
+list entirely; Locked=true only greys it out. When slot C is empty the getter
+returns false and ignores its flag byte, so an empty C can never lock a choice.
 
 The offset form is required because the parser reads the ids in 4-byte pieces.
 
@@ -117,7 +120,8 @@ expression. `f65f9b15b5a649a9` is the `Expressions - Alias` namespace; both
 shipped ids resolve inside it to `89 73 41 fd 08` node records whose trailing
 reference is the child expression. Pointing the slot straight at an expression
 id (`a5b49b6ccb325e4a`) does not resolve as a node and the condition is skipped,
-which makes the choice available unconditionally.
+so the slot falls back to its own default (for Locked, that means unlocked,
+regardless of the flag byte).
 
 ## 4. Ini compatibility
 

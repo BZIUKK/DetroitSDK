@@ -20,6 +20,7 @@
 #include "log.h"
 #include "lua_abi.h"
 #include "lua_bridge.h"
+#include "perf.h"
 #include "process_util.h"
 #include "script_trace.h"
 #include "seq_patch.h"
@@ -92,19 +93,6 @@ bool PerfEnabled() {
   return enabled;
 }
 
-LONGLONG QpcNow() {
-  LARGE_INTEGER c;
-  QueryPerformanceCounter(&c);
-  return c.QuadPart;
-}
-
-std::uint64_t QpcDeltaUs(LONGLONG a, LONGLONG b) {
-  if (b <= a) return 0;
-  const LONGLONG f = g_frame_perf.freq;
-  if (f <= 0) return 0;
-  return static_cast<std::uint64_t>(((b - a) * 1000000) / f);
-}
-
 void FramePerfLog() {
   if (g_frame_perf.count == 0) return;
   std::uint32_t sorted[600];
@@ -151,9 +139,9 @@ void FramePerfBegin(std::uint32_t frame) {
     g_frame_perf.prev_tasks = g_task_count.load(std::memory_order_relaxed);
     g_frame_perf.prev_audio = AudioPostCount();
   }
-  const LONGLONG now = QpcNow();
+  const LONGLONG now = PerfNow();
   if (g_frame_perf.last != 0) {
-    std::uint64_t us = QpcDeltaUs(g_frame_perf.last, now);
+    std::uint64_t us = PerfUs(g_frame_perf.last, now);
     if (us > 1000000) us = 1000000;  // clamped: loading screens are not stutter
     const std::uint64_t cpp_now = g_cpp_call_count.load(std::memory_order_relaxed);
     if (us >= 33000) {
@@ -179,7 +167,7 @@ void FramePerfBegin(std::uint32_t frame) {
 
 void FramePerfLuaEnd() {
   if (!PerfEnabled()) return;
-  const std::uint64_t us = QpcDeltaUs(g_frame_perf.lua_begin, QpcNow());
+  const std::uint64_t us = PerfUs(g_frame_perf.lua_begin, PerfNow());
   g_frame_perf.lua_us += us;
   g_frame_perf.lua_last_us = us;
   if (us > g_frame_perf.lua_max_us) g_frame_perf.lua_max_us = us;
@@ -338,9 +326,13 @@ extern "C" int DetourCppCall(void* L) {
   // Same sample window as ProbeVarName, so the two ground-truth lines line up.
   // The arguments go with it: the handler may overwrite or drop their slots.
   CppCallSnapshot snap{};
+#ifndef NDEBUG
+  // The return harvest is compiled out in release, so the argument copy that
+  // feeds it is dead work there; keep it for the debug diagnostic only.
   if (sample_window) {
     CaptureCppArgs(L, nargs, snap);
   }
+#endif
   auto fn = reinterpret_cast<CppCallFn>(g_cpp_call_trampoline);
 
   // Fast path: the engine's own script traffic is not our code. There is

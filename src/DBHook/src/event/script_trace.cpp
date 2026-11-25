@@ -63,14 +63,15 @@ bool TraceEnabled() {
 
 // Optional name filter for the trace (read once; empty means no filter).
 const char* TraceFilter() {
-  static char buf[128];
-  static bool init = false;
-  if (!init) {
-    init = true;
+  // Function-local static: thread-safe initialization (the old manual flag was
+  // not, and the trace can be reached from more than one lua_State).
+  static const std::string filter = [] {
+    char buf[128] = {0};
     // DBH_TRACE_SCRIPT_FILTER env var, else trace_script_filter in DBHook.ini.
     ConfigGet("trace_script_filter", "DBH_TRACE_SCRIPT_FILTER", buf, sizeof(buf));
-  }
-  return buf;
+    return std::string(buf);
+  }();
+  return filter.c_str();
 }
 
 char AsciiLower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
@@ -176,9 +177,12 @@ std::mutex g_subst_mutex;
 void ParseSubstRules() {
   if (g_subst_parsed) return;
   g_subst_parsed = true;
-  char spec[2048];
+  char spec[8192];
   // DBH_SCRIPT_SUBST env var, else script_subst in DBHook.ini.
   if (!ConfigGet("script_subst", "DBH_SCRIPT_SUBST", spec, sizeof(spec))) return;
+  if (std::strlen(spec) >= sizeof(spec) - 1) {
+    LogWarn("subst: script_subst value fills the buffer; trailing rules were dropped.");
+  }
   char* p = spec;
   while (*p != '\0' && g_subst_count < kMaxSubstRules) {
     char* end = p;
@@ -196,6 +200,10 @@ void ParseSubstRules() {
         std::snprintf(r.match, sizeof(r.match), "%s", pattern);
         std::snprintf(r.path, sizeof(r.path), "%s", path);
         std::snprintf(r.owner, sizeof(r.owner), "%s", "ini");
+        if (std::strlen(pattern) >= sizeof(r.match) ||
+            std::strlen(path) >= sizeof(r.path)) {
+          LogWarn("subst: rule pattern/path too long; truncated to fit.");
+        }
         r.data = nullptr;
         r.size = 0;
         r.loaded = false;

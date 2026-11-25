@@ -38,6 +38,7 @@ std::atomic<bool> g_flush_now{false};
 std::atomic<int> g_level{static_cast<int>(LogLevel::Info)};
 std::atomic<uint32_t> g_flush_ms{250};
 std::atomic<uint64_t> g_dropped{0};
+std::atomic<bool> g_writer_wedged{false};
 
 const char* LevelTag(LogLevel level) {
   switch (level) {
@@ -186,7 +187,18 @@ DWORD WINAPI WriterProc(void*) {
 }  // namespace
 
 bool LogInit(HMODULE self) {
-  if (g_thread != nullptr) LogClose();
+  if (g_writer_wedged.load(std::memory_order_acquire)) {
+    // A previous writer is wedged and still owns the file. Starting a second
+    // writer would race on the same FILE*; keep the existing state.
+    return false;
+  }
+  if (g_thread != nullptr) {
+    LogClose();
+    if (g_thread != nullptr) {
+      // LogClose could not stop the writer; it is marked wedged.
+      return false;
+    }
+  }
 
   wchar_t path[MAX_PATH]{};
   const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
@@ -244,9 +256,12 @@ void LogClose() {
     if (waited == WAIT_OBJECT_0) {
       CloseHandle(g_thread);
       g_thread = nullptr;
+      g_writer_wedged.store(false, std::memory_order_release);
     } else {
       // Wedged writer: leave the handle and file open rather than closing a
-      // handle another thread may still be writing through.
+      // handle another thread may still be writing through. Mark it so a
+      // later LogInit does not start a second writer.
+      g_writer_wedged.store(true, std::memory_order_release);
       return;
     }
   }

@@ -254,6 +254,7 @@ void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t own
   ++g_var_owner_version;
 }
 
+#ifndef NDEBUG
 // Return-value harvest. Lua 5.1 takes a C function's results from the top of the
 // stack, so after the trampoline the first result sits at `top - ret * 16` -
 // which is *not* where the 0.6.0/0.6.1 harvest looked (`base + nargs * 16`): this
@@ -271,6 +272,7 @@ struct CppRet {
 CppRet g_cpp_rets[kMaxCppRets];
 int g_cpp_ret_count = 0;
 std::uint64_t g_cpp_ret_overflow = 0;
+#endif  // NDEBUG
 
 std::mutex& CppSigMutex() {
   static std::mutex m;
@@ -651,6 +653,7 @@ void DiagProbeVarName(void* L) {
   }
 }
 
+#ifndef NDEBUG
 // Ground truth for the read path: after the trampoline, the arguments are still
 // on the stack under the results, so the engine's *own* read of a variable can
 // be logged. Whatever `DBH.GetVariable` later returns for a name can then be
@@ -689,6 +692,7 @@ void FormatResult(std::uintptr_t res, char* out, std::size_t cap) {
     std::snprintf(out, cap, "<%s>", TagName(tt));
   }
 }
+#endif  // NDEBUG
 
 #ifndef NDEBUG
 int g_cpp_ret_diag = 0;    // one-shot: report the first call the harvest saw
@@ -782,11 +786,6 @@ void LogStackShape(const CppCallSnapshot& snap, int nargs, int ret,
  
 #ifndef NDEBUG
 void DiagProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap) {
-#else
-// Release build: no-op stub for the one-shot harvest diagnostic.
-void DiagProbeCppReturn(void* /*L*/, int /*nargs*/, int /*ret*/,
-                        const CppCallSnapshot& /*snap*/) {
-#endif
   if (L == nullptr) return;
   if (nargs < 3 || nargs > kMaxCppArgs) return;  // not a variable-call shape
   if (std::strstr(snap.method, "Variable") == nullptr) return;
@@ -875,6 +874,10 @@ void DiagProbeCppReturn(void* /*L*/, int /*nargs*/, int /*ret*/,
     LogInfo("cppret[%d]: %s -> %s", g_cpp_ret_logged, key, value);
   }
 }
+#else
+// Release build: no-op stub for the one-shot harvest diagnostic.
+void DiagProbeCppReturn(void* /*L*/, int /*nargs*/, int /*ret*/,
+                        const CppCallSnapshot& /*snap*/) {}
 #endif  // NDEBUG
 
 // The crash guard takes a plain `void(*)(void*)` body. This carries the engine
@@ -1067,6 +1070,7 @@ bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t
   bool found = false;
 
   for (int retry = 0; retry < 2; ++retry) {
+    found = false;
     {
       std::lock_guard<std::mutex> lock(CppSigMutex());
       for (int i = 0; i < g_var_owner_count; ++i) {
@@ -1100,6 +1104,7 @@ bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t
     const std::uintptr_t refused_service = service;
     char refused_name[80] = {0};
     std::snprintf(refused_name, sizeof(refused_name), "%s", name);
+    bool retry_now = false;
     {
       std::lock_guard<std::mutex> lock(CppSigMutex());
       for (int i = 0; i < g_var_owner_count; ++i) {
@@ -1107,7 +1112,10 @@ bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t
         if (e.service != service || std::strcmp(e.name, name) != 0) continue;
         // If the entry changed during our liveness check, retry from the start.
         if (e.owner != found_owner || e.last_frame != found_last_frame) {
-          if (retry == 0) break;  // will retry due to loop
+          if (retry == 0) {
+            retry_now = true;
+            break;
+          }
           return false;  // last attempt, give up
         }
         if (stale) {
@@ -1122,15 +1130,16 @@ bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t
         break;
       }
     }
+    if (retry_now) continue;
     if (refused) {
       if (refused_stale) {
-        LogInfo("cppvar: owner for "%s" is %llu frames old (ttl %llu); read refused "
+        LogInfo("cppvar: owner for \"%s\" is %llu frames old (ttl %llu); read refused "
                 "(svc=0x%llx)",
                 refused_name, static_cast<unsigned long long>(refused_age),
                 static_cast<unsigned long long>(kOwnerTtlFrames),
                 static_cast<unsigned long long>(refused_service));
       } else {
-        LogInfo("cppvar: owner 0x%llx for "%s" is no longer a live object; read refused "
+        LogInfo("cppvar: owner 0x%llx for \"%s\" is no longer a live object; read refused "
                 "(svc=0x%llx)",
                 static_cast<unsigned long long>(refused_owner), refused_name,
                 static_cast<unsigned long long>(refused_service));

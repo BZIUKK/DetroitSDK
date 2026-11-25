@@ -5,7 +5,8 @@
 namespace dbh {
 
 // Sorted ComSoundEvent IDs whose names mark music playback/state starts.
-// Generated from BigFile COM_SOUND_EVENT metadata; stop/mute/silence/none/
+// Derived from BigFile COM_SOUND_EVENT metadata; manually maintained (there is
+// no generator for this table). stop/mute/silence/none/
 // fade-out/pause events are intentionally excluded so they still reach the
 // engine and can silence a track. Special non-"music" cases: the menu
 // background loop and the end-credits song.

@@ -16,6 +16,8 @@ namespace lua {
 
 constexpr std::uintptr_t kTopOffset = 0x10;          // lua_State.top  (StkId)
 constexpr std::uintptr_t kBaseOffset = 0x18;         // lua_State.base (StkId)
+constexpr std::uintptr_t kStackLastOffset = 0x38;    // lua_State.stack_last (StkId)
+constexpr std::uintptr_t kStackOffset = 0x40;        // lua_State.stack (StkId)
 constexpr std::uintptr_t kTValueSize = 16;           // sizeof(TValue)
 constexpr std::uintptr_t kTValueTypeOffset = 8;      // TValue.tt (int)
 constexpr std::uintptr_t kTStringLenOffset = 0x10;   // TString.len (size_t)

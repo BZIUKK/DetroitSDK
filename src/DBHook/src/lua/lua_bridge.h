@@ -46,8 +46,6 @@ bool LuaBridgeInModCode();
 // this to skip the 1-in-8 owner probe for sessions that never read owners.
 bool LuaBridgeOwnerTrackingRequested();
 
-// Resolve the display name of a sound-event userdata. `tvalue` points at the
-// 16-byte TValue slot on the game's Lua stack; the helper loads a tiny chunk
 // Called by the CppCall detour after the guard recovered a mod-issued engine
 // fault. Arms the fault flag the mod environment's `CppCall` wrapper raises on,
 // clears the Lua stack, and leaves a single nil result when it can. Returns the

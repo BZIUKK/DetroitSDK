@@ -208,6 +208,33 @@ void GameStateObserve(void* L, int nargs, std::uint64_t frame) {
   std::uintptr_t base = 0;
   if (!SafeReadPtr(state + lua::kBaseOffset, base) || base == 0) return;
 
+  // Fast reject: the method slot is a Lua TString, and only the lengths of the
+  // lifecycle / save-path methods can possibly match. The TValue holds a pointer
+  // to the TString; the length lives in the TString header, not inline in the
+  // TValue. Reading it is two cached reads; ReadStringValue + the strcmp chain
+  // costs a string copy and up to 12 comparisons on every CppCall.
+  std::uint32_t method_type = 0;
+  if (!SafeReadU32(base + lua::kTValueSize + lua::kTValueTypeOffset, method_type) ||
+      method_type != lua::kTString) {
+    return;
+  }
+  std::uintptr_t method_ts = 0;
+  if (!SafeReadPtr(base + lua::kTValueSize, method_ts) || method_ts == 0) return;
+  std::uint32_t method_len = 0;
+  if (!SafeReadU32(method_ts + lua::kTStringLenOffset, method_len)) return;
+  switch (method_len) {
+    case 7:   // Analyze
+    case 8:   // SceneEnd, PauseEnd
+    case 10:  // SceneStart, PauseStart
+    case 11:  // SubSceneEnd, Reconstruct
+    case 13:  // SubSceneStart, MindPalaceEnd
+    case 15:  // MindPalaceStart
+    case 17:  // SetVariableString, AddVariableString
+      break;
+    default:
+      return;
+  }
+
   char method[32] = {0};
   if (!ReadStringValue(base + lua::kTValueSize, method, sizeof(method) - 1)) return;
   if (method[0] == '\0') return;

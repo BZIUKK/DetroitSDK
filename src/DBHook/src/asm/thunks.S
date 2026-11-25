@@ -27,11 +27,37 @@
     .text
     .intel_syntax noprefix
 
+/* xmm0-xmm5 are caller-saved, but the C observer is free to clobber them. The
+ * task thunk hooks mid-function, where the dispatcher may have live xmm state,
+ * and the entry thunks may receive floating-point arguments in them. Save all
+ * six around the observer. The 96-byte block is a multiple of 16, so the
+ * Windows x64 stack alignment is unchanged. */
+.macro DBH_SAVE_XMM
+    sub     rsp, 96
+    movups  [rsp + 0x00], xmm0
+    movups  [rsp + 0x10], xmm1
+    movups  [rsp + 0x20], xmm2
+    movups  [rsp + 0x30], xmm3
+    movups  [rsp + 0x40], xmm4
+    movups  [rsp + 0x50], xmm5
+.endm
+
+.macro DBH_RESTORE_XMM
+    movups  xmm0, [rsp + 0x00]
+    movups  xmm1, [rsp + 0x10]
+    movups  xmm2, [rsp + 0x20]
+    movups  xmm3, [rsp + 0x30]
+    movups  xmm4, [rsp + 0x40]
+    movups  xmm5, [rsp + 0x50]
+    add     rsp, 96
+.endm
+
 /* Mid-function hook at RVA 0x5C41AF (the `INC dword ptr [RDI]` that advances
  * the dispatcher's current-task index). RDI holds the scheduler; [RDI] is the
  * task index before it is advanced. */
     .globl dbh_task_thunk
 dbh_task_thunk:
+    DBH_SAVE_XMM
     push    rax
     push    rcx
     push    rdx
@@ -53,6 +79,7 @@ dbh_task_thunk:
     pop     rdx
     pop     rcx
     pop     rax
+    DBH_RESTORE_XMM
     jmp     qword ptr [rip + g_task_trampoline]
 
 /* Function-entry hook on the native audio post wrapper (FUN_1406aeca0,
@@ -67,6 +94,7 @@ dbh_task_thunk:
  * verified inner +0x50 drop. */
     .globl dbh_audio_thunk
 dbh_audio_thunk:
+    DBH_SAVE_XMM
     push    rcx
     push    rdx
     push    r8
@@ -79,6 +107,7 @@ dbh_audio_thunk:
     pop     r8
     pop     rdx
     pop     rcx
+    DBH_RESTORE_XMM
     test    al, al                 /* bool return is AL; upper EAX may be garbage */
     jne     .Laudio_drop
     jmp     qword ptr [rip + g_audio_trampoline]
@@ -89,6 +118,7 @@ dbh_audio_thunk:
 /* Function-entry hook on the GCP_SCRIPT_EVENT registrar (RVA 0x45E8A0). */
     .globl dbh_registrar_thunk
 dbh_registrar_thunk:
+    DBH_SAVE_XMM
     push    rax
     push    rcx
     push    rdx
@@ -106,4 +136,5 @@ dbh_registrar_thunk:
     pop     rdx
     pop     rcx
     pop     rax
+    DBH_RESTORE_XMM
     jmp     qword ptr [rip + g_registrar_trampoline]

@@ -109,6 +109,15 @@ std::atomic<std::uint64_t> g_boot_ms{0};
 // ever subscribed", and over-reporting just means an empty Lua loop.
 std::atomic<int> g_callback_interest{0};
 
+// The per-frame dispatch chunk is compiled once at bootstrap and anchored in
+// the DBH table under a lightuserdata key that mods cannot guess. Keeping the
+// raw GC pointer lets Tick push the function straight back onto the stack,
+// avoiding a lua_load parse/allocation at 60 Hz. The pending slot is published
+// only after the Lua side has stored the anchor, so a failed bootstrap leaves
+// g_tick_fn null and Tick falls back to compiling the tiny chunk.
+std::atomic<void*> g_tick_fn{nullptr};
+std::atomic<void*> g_pending_tick_fn{nullptr};
+
 // Captured at bootstrap: the VM we injected into, and the thread that owns it.
 std::atomic<void*> g_main_state{nullptr};
 std::atomic<DWORD> g_lua_thread{0};
@@ -145,6 +154,7 @@ std::atomic<int> g_cpp_thread_warned{0};
 // and read by the game thread (CppCall detour via LuaBridgeInModCode()).
 std::atomic<int> g_mod_depth{0};
 std::atomic<int> g_cpp_fault{0};
+std::atomic<std::uint64_t> g_mod_cpp_faults{0};
 
 // --- lua_State stack helpers (Lua 5.1 ABI) ---------------------------------
 //
@@ -171,6 +181,25 @@ void LuaSetTop(void* L, int idx) {
   if (!SafeReadPtr(s + lua::kBaseOffset, base) || base == 0) return;
   *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) =
       base + static_cast<std::uintptr_t>(idx) * lua::kTValueSize;
+}
+
+// Direct TValue pushes (LuaPushNumber/LuaPushFunction) are only safe when the
+// Lua stack has room; inside a C function Lua guarantees LUA_MINSTACK slots, but
+// Tick() can also run from the frame dispatcher outside a C call. The guard
+// validates the stack fields before the fast path and falls back to lua_load,
+// which grows the stack itself, when anything looks off.
+bool LuaHasStackRoom(void* L, int n) {
+  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0, last = 0, stack = 0;
+  if (!SafeReadPtr(s + lua::kTopOffset, top) ||
+      !SafeReadPtr(s + lua::kStackLastOffset, last) ||
+      !SafeReadPtr(s + lua::kStackOffset, stack)) {
+    return false;
+  }
+  if (top == 0 || last == 0 || stack == 0) return false;
+  if (top < stack || last <= top) return false;
+  if (last - stack > (std::uintptr_t{16} << 20)) return false;  // implausible stack
+  return (last - top) > static_cast<std::uintptr_t>(n) * lua::kTValueSize;
 }
 
 // Hand-rolled lua_pushlightuserdata / lua_pushnil. The version DB carries only
@@ -521,6 +550,20 @@ bool LuaPushNumber(void* L, float v) {
   return true;
 }
 
+// Hand-rolled push for a function already known to be reachable from Lua (the
+// cached tick chunk). Like the other TValue helpers this is only used inside a
+// C function on the Lua thread; the caller must keep the object anchored.
+bool LuaPushFunction(void* L, void* fn) {
+  if (fn == nullptr) return false;
+  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  if (!SafeReadPtr(s + lua::kTopOffset, top) || top == 0) return false;
+  *reinterpret_cast<void**>(top) = fn;
+  *reinterpret_cast<std::uint32_t*>(top + lua::kTValueTypeOffset) = lua::kTFunction;
+  *reinterpret_cast<std::uintptr_t*>(s + lua::kTopOffset) = top + lua::kTValueSize;
+  return true;
+}
+
 // DBH.Perf.GetFrameTimeMs()/GetFps() native halves. Both read the delta that
 // Tick() measured for the frame currently being dispatched, so every mod sees
 // the same value and nobody has to guess at 60 Hz.
@@ -548,9 +591,12 @@ int LuaPerfTimeMs(void* L) {
 // Reads `len` bytes from a validated range. False when any byte is unmapped.
 bool LuaMemRead(std::uintptr_t addr, void* dst, std::size_t len) {
   if (addr == 0 || len == 0) return false;
-  if (!FreshReadable(addr, len)) return false;
-  std::memcpy(dst, reinterpret_cast<const void*>(addr), len);
-  return true;
+  // ReadProcessMemory, not a VirtualQuery+memcpy pair: the query cannot pin the
+  // region, so a concurrent unmap between the two would fault the game.
+  SIZE_T got = 0;
+  return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(addr), dst, len,
+                           &got) &&
+         got == len;
 }
 
 // Writes `len` bytes into a validated readable range, lifting the page
@@ -560,23 +606,57 @@ bool LuaMemRead(std::uintptr_t addr, void* dst, std::size_t len) {
 // Preserves execute permission if the page was executable.
 bool LuaMemWrite(std::uintptr_t addr, const void* src, std::size_t len) {
   if (addr == 0 || len == 0 || len > 64) return false;
+  if (addr > ~std::uintptr_t{0} - len) return false;
   if (!FreshReadable(addr, len)) return false;
-  DWORD old = 0;
-  if (!VirtualProtect(reinterpret_cast<void*>(addr), len, PAGE_READWRITE, &old)) return false;
-  // Preserve execute permission if it was set.
-  DWORD new_protect = PAGE_READWRITE;
-  if (old & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) {
-    new_protect = PAGE_EXECUTE_READWRITE;
+  const std::uintptr_t end = addr + len;
+  struct PageGuard {
+    void* base;
+    SIZE_T size;
+    DWORD prot;
+  };
+  PageGuard pages[4];
+  int page_count = 0;
+  // A short write can still straddle a page boundary (or two adjacent regions
+  // with different protections). Lift and restore each chunk independently so
+  // the second page's original protection is not replaced by the first's.
+  for (std::uintptr_t cur = addr; cur < end;) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(cur), &mbi, sizeof(mbi)) != sizeof(mbi)) {
+      return false;
+    }
+    if (mbi.State != MEM_COMMIT || mbi.RegionSize == 0) return false;
+    const std::uintptr_t region_end =
+        reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (region_end <= cur) return false;
+    const std::uintptr_t chunk_end = (region_end < end) ? region_end : end;
+    if (page_count >= static_cast<int>(sizeof(pages) / sizeof(pages[0]))) return false;
+    DWORD new_protect = PAGE_READWRITE;
+    if ((mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                        PAGE_EXECUTE_WRITECOPY)) != 0) {
+      new_protect = PAGE_EXECUTE_READWRITE;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(cur), chunk_end - cur, new_protect, &old)) {
+      for (int i = page_count - 1; i >= 0; --i) {
+        DWORD ignored = 0;
+        VirtualProtect(pages[i].base, pages[i].size, pages[i].prot, &ignored);
+      }
+      return false;
+    }
+    pages[page_count++] = PageGuard{reinterpret_cast<void*>(cur), chunk_end - cur, old};
+    cur = chunk_end;
   }
-  DWORD restored = 0;
-  if (!VirtualProtect(reinterpret_cast<void*>(addr), len, new_protect, &old)) {
-    // Restore original protection on failure.
-    VirtualProtect(reinterpret_cast<void*>(addr), len, old, &restored);
-    return false;
+  // WriteProcessMemory, like the read path: a memcpy here could fault if the
+  // page is unmapped between the protection change and the copy.
+  SIZE_T wrote = 0;
+  const bool ok = WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(addr), src, len,
+                                     &wrote) &&
+                  wrote == len;
+  for (int i = page_count - 1; i >= 0; --i) {
+    DWORD ignored = 0;
+    VirtualProtect(pages[i].base, pages[i].size, pages[i].prot, &ignored);
   }
-  std::memcpy(reinterpret_cast<void*>(addr), src, len);
-  VirtualProtect(reinterpret_cast<void*>(addr), len, old, &restored);
-  return true;
+  return ok;
 }
 
 // Number of arguments the engine passed to this C closure.
@@ -705,6 +785,7 @@ int LuaMemScanQword(void* L) {
   std::uintptr_t len = static_cast<std::uintptr_t>(lenf);
   const std::uintptr_t kCap = 64ull * 1024ull * 1024ull;
   if (len > kCap) len = kCap;
+  if (start > ~std::uintptr_t{0} - len) return LuaPushNil(L) ? 1 : 0;
   int step = static_cast<int>(stepf);
   if (step < 1) step = 1;
   if (step > 4096) step = 4096;
@@ -727,10 +808,19 @@ int LuaMemScanQword(void* L) {
     while (at < limit) {
       const std::size_t room =
           static_cast<std::size_t>(((limit - at) < sizeof(buf)) ? (limit - at) : sizeof(buf));
-            // Use memcpy instead of ReadProcessMemory for same-process reads.
-      // The region was validated by VirtualQuery above, so direct access is safe.
-      std::memcpy(buf, reinterpret_cast<const void*>(at), room);
-      for (std::size_t off = 0; off + 8 <= room; off += static_cast<std::size_t>(step)) {
+            // ReadProcessMemory returns false if the page is unmapped after the
+      // VirtualQuery above (the query is only a hint; it cannot pin the region).
+      SIZE_T got = 0;
+      if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(at), buf, room,
+                             &got) ||
+          got != room) {
+        at += room;
+        continue;
+      }
+      // Start at the first 8-byte-aligned slot so an unaligned caller start does
+      // not silently skip every aligned qword.
+      for (std::size_t off = static_cast<std::size_t>((8 - (at & 7)) & 7);
+           off + 8 <= room; off += static_cast<std::size_t>(step)) {
         std::uint64_t v = 0;
         std::memcpy(&v, buf + off, sizeof(v));
         if (v == static_cast<std::uint64_t>(target)) {
@@ -875,8 +965,13 @@ int LuaMemFindVtable(void* L) {
 
   const Runtime& rt = GetRuntime();
   if (rt.base == 0 || rt.image_size == 0) return 0;
-  // A small value is an RVA; anything inside the module is already absolute.
-  if (target < rt.base) target += rt.base;
+  // A value below the image size is an RVA, unless it already lands inside the
+  // module's absolute range. Comparing against image_size keeps a heap pointer
+  // that happens to sit below the module base from being mistaken for an RVA.
+  if (target != 0 && target < rt.image_size &&
+      !(target >= rt.base && target - rt.base < rt.image_size)) {
+    target += rt.base;
+  }
   if (target == 0) return 0;
 
   int max = static_cast<int>(maxf);
@@ -936,9 +1031,13 @@ int LuaMemFindVtable(void* L) {
       const std::size_t room =
           static_cast<std::size_t>(((region_end - at) < kChunk) ? (region_end - at) : kChunk);
       if (!bounded && scanned >= budget) break;
-             // Use memcpy instead of ReadProcessMemory for same-process reads.
-       // The region was validated by VirtualQuery above, so direct access is safe.
-       std::memcpy(buf.data(), reinterpret_cast<const void*>(at), room);
+      SIZE_T got = 0;
+      if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(at), buf.data(),
+                             room, &got) ||
+          got != room) {
+        at += room;
+        continue;
+      }
       scanned += room;
       // Compare 8-byte aligned slots. The chunk start is aligned to 8 bytes by
       // rounding down; a slot that straddles the previous chunk is skipped (the
@@ -953,6 +1052,7 @@ int LuaMemFindVtable(void* L) {
       }
       at += room;
     }
+    if (!bounded && scanned >= budget) break;
     walk = (region_end > walk) ? region_end : (walk + si.dwPageSize);
   }
 
@@ -977,15 +1077,44 @@ int LuaMemFindVtable(void* L) {
 // component beyond the path separators themselves), so a mod cannot read or
 // write anywhere else in the install.
 std::wstring ModsDirPath() {
-  wchar_t exe[MAX_PATH] = {0};
-  const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) return std::wstring();
-  std::wstring p(exe, n);
+  // Resolve from the DLL, not the game executable: the mod loader (ResolveModDir)
+  // uses g_self too, and DBH.File must see the same folder the loader scans even
+  // when the DLL is injected from elsewhere.
+  wchar_t dll[MAX_PATH * 2] = {0};
+  const DWORD n = GetModuleFileNameW(g_self, dll, static_cast<DWORD>(std::size(dll)));
+  if (n == 0 || n >= std::size(dll)) return std::wstring();
+  std::wstring p(dll, n);
   const std::size_t slash = p.find_last_of(L"\\/");
   if (slash == std::wstring::npos) return std::wstring();
   p.resize(slash + 1);
   p += L"mods\\";
   return p;
+}
+
+// Windows reserves the DOS device names in every directory; a mod writing to
+// "CON" would hit the console device, not a file under mods\.
+bool IsReservedComponent(const char* s, std::size_t n) {
+  static const char* const kReserved[] = {
+      "CON",  "PRN",  "AUX",  "NUL",  "COM1", "COM2", "COM3", "COM4", "COM5",
+      "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+      "LPT6", "LPT7", "LPT8", "LPT9"};
+  std::size_t stem = 0;
+  while (stem < n && s[stem] != '.') ++stem;
+  for (const char* r : kReserved) {
+    const std::size_t rl = std::strlen(r);
+    if (stem != rl) continue;
+    bool same = true;
+    for (std::size_t i = 0; i < rl; ++i) {
+      char c = s[i];
+      if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+      if (c != r[i]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return true;
+  }
+  return false;
 }
 
 // Converts a mods-relative path to UTF-16 with '\' separators.
@@ -1003,8 +1132,12 @@ bool ModFileName(const char* name, std::wstring& out) {
     if (i == len || c == '/' || c == '\\') {
       const std::size_t comp_len = i - comp_start;
       if (comp_len == 0 || comp_len > 64) return false;
+      // Windows silently strips trailing dots/spaces, which would let two
+      // different mod paths resolve to the same file.
+      if (name[i - 1] == '.' || name[i - 1] == ' ') return false;
       if (comp_len == 1 && name[comp_start] == '.') return false;
       if (comp_len == 2 && name[comp_start] == '.' && name[comp_start + 1] == '.') return false;
+      if (IsReservedComponent(name + comp_start, comp_len)) return false;
       if (!norm.empty()) norm.push_back('\\');
       for (std::size_t k = comp_start; k < i; ++k) {
         const char ch = name[k];
@@ -1036,11 +1169,12 @@ int LuaFileRead(void* L) {
     LuaPushNil(L);
     return 1;
   }
-  const std::wstring path = ModsDirPath() + leaf;
-  if (path.empty()) {
+  const std::wstring dir = ModsDirPath();
+  if (dir.empty()) {
     LuaPushNil(L);
     return 1;
   }
+  const std::wstring path = dir + leaf;
   FILE* f = _wfopen(path.c_str(), L"rb");
   if (f == nullptr) {
     LuaPushNil(L);
@@ -1048,8 +1182,10 @@ int LuaFileRead(void* L) {
   }
   std::string text;
   char buf[4096];
-  std::size_t got = 0;
-  while (text.size() < 65536 && (got = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+  while (text.size() < 65536) {
+    const std::size_t want = (std::min)(sizeof(buf), std::size_t{65536} - text.size());
+    const std::size_t got = std::fread(buf, 1, want, f);
+    if (got == 0) break;
     text.append(buf, got);
   }
   std::fclose(f);
@@ -1063,8 +1199,9 @@ int LuaFileWrite(void* L) {
   const char* text = (g_tolstring != nullptr) ? g_tolstring(L, 2, &len) : nullptr;
   std::wstring leaf;
   if (text == nullptr || !ModFileName(name, leaf)) return LuaPushBool(L, false) ? 1 : 0;
-  const std::wstring path = ModsDirPath() + leaf;
-  if (path.empty()) return LuaPushBool(L, false) ? 1 : 0;
+  const std::wstring dir = ModsDirPath();
+  if (dir.empty()) return LuaPushBool(L, false) ? 1 : 0;
+  const std::wstring path = dir + leaf;
   FILE* f = _wfopen(path.c_str(), L"wb");
   if (f == nullptr) return LuaPushBool(L, false) ? 1 : 0;
   const std::size_t wrote = std::fwrite(text, 1, len, f);
@@ -1078,8 +1215,9 @@ int LuaFileExists(void* L) {
   const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
   std::wstring leaf;
   if (!ModFileName(name, leaf)) return LuaPushBool(L, false) ? 1 : 0;
-  const std::wstring path = ModsDirPath() + leaf;
-  if (path.empty()) return LuaPushBool(L, false) ? 1 : 0;
+  const std::wstring dir = ModsDirPath();
+  if (dir.empty()) return LuaPushBool(L, false) ? 1 : 0;
+  const std::wstring path = dir + leaf;
   return LuaPushBool(L, GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) ? 1 : 0;
 }
 
@@ -1088,8 +1226,9 @@ int LuaFileDelete(void* L) {
   const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
   std::wstring leaf;
   if (!ModFileName(name, leaf)) return LuaPushBool(L, false) ? 1 : 0;
-  const std::wstring path = ModsDirPath() + leaf;
-  if (path.empty()) return LuaPushBool(L, false) ? 1 : 0;
+  const std::wstring dir = ModsDirPath();
+  if (dir.empty()) return LuaPushBool(L, false) ? 1 : 0;
+  const std::wstring path = dir + leaf;
   return LuaPushBool(L, DeleteFileW(path.c_str()) != 0) ? 1 : 0;
 }
 
@@ -1216,9 +1355,122 @@ int LuaScriptsReplace(void* L) {
 
 // --- Bootstrap / tick -------------------------------------------------------
 
-// Defines the DBH namespace in Lua. The pushed C functions arrive as `...`
-// (Log, Handle, OwnerFor, ...).
+// Compile the frame-dispatch chunk once and return (anchor key, chunk) to the
+// boot chunk. The boot chunk stores the function in DBH under the private
+// lightuserdata key; LuaDbhTickCommit then publishes the raw pointer for Tick.
+int LuaCacheTick(void* L) {
+  const int top0 = LuaGetTop(L);
+  if (!LuaPushLightUserdata(L, reinterpret_cast<std::uintptr_t>(&g_tick_fn))) return 0;
+  static const char kSrc[] = "if DBH and DBH._tick then DBH._tick(...) end";
+  if (LoadChunk(L, kSrc, sizeof(kSrc) - 1, "=dbh_tick_fn") != 0) {
+    LuaSetTop(L, top0);
+    return 0;
+  }
+  const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);
+  std::uintptr_t top = 0;
+  if (!SafeReadPtr(s + lua::kTopOffset, top) || top == 0) {
+    LuaSetTop(L, top0);
+    return 0;
+  }
+  void* fn = nullptr;
+  std::memcpy(&fn, reinterpret_cast<const void*>(top), sizeof(fn));
+  g_pending_tick_fn.store(fn, std::memory_order_release);
+  return 2;  // anchor key, compiled chunk
+}
+
+// Called by the boot chunk after DBH[key] = chunk. Until this runs g_tick_fn
+// stays null, so a partially failed bootstrap never exposes an unanchored GC
+// pointer to Tick.
+int LuaDbhTickCommit(void* /*L*/) {
+  g_tick_fn.store(g_pending_tick_fn.load(std::memory_order_acquire),
+                  std::memory_order_release);
+  return 0;
+}
+
+// api(i) returns the i-th native function. The bootstrap chunk uses this to
+// fill a local table one slot at a time instead of relying on 52 values already
+// being on the C stack: Lua only guarantees LUA_MINSTACK free slots inside a
+// C function, so pushing them all before the call can overflow the stack. The
+// table stays local so mods cannot reach the raw internal entry points.
+// api(0) and api(-1) are the tick-cache helpers (not part of the public table).
+int LuaDbhApi(void* L) {
+  float idxf = 0.0f;
+  if (!LuaArgNum(L, 1, idxf)) return 0;
+  const int idx = static_cast<int>(idxf);
+  if (idx == 0) {
+    g_pushcclosure(L, reinterpret_cast<void*>(&LuaCacheTick), 0);
+    return 1;
+  }
+  if (idx == -1) {
+    g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhTickCommit), 0);
+    return 1;
+  }
+  static void* const kFns[] = {
+      reinterpret_cast<void*>(&LuaDbhLog),
+      reinterpret_cast<void*>(&LuaDbhHandle),
+      reinterpret_cast<void*>(&LuaDbhOwnerFor),
+      reinterpret_cast<void*>(&LuaDbhEnterMod),
+      reinterpret_cast<void*>(&LuaDbhLeaveMod),
+      reinterpret_cast<void*>(&LuaDbhCppClear),
+      reinterpret_cast<void*>(&LuaDbhCppFaulted),
+      reinterpret_cast<void*>(&LuaAudioStats),
+      reinterpret_cast<void*>(&LuaAudioRecent),
+      reinterpret_cast<void*>(&LuaAudioDrain),
+      reinterpret_cast<void*>(&LuaAudioConfig),
+      reinterpret_cast<void*>(&LuaAudioHash),
+      reinterpret_cast<void*>(&LuaDbhInterest),
+      reinterpret_cast<void*>(&LuaDbhOwnerNeed),
+      reinterpret_cast<void*>(&LuaGameState),
+      reinterpret_cast<void*>(&LuaGameDrain),
+      reinterpret_cast<void*>(&LuaInputKeyDown),
+      reinterpret_cast<void*>(&LuaDbhLogFlush),
+      reinterpret_cast<void*>(&LuaMemBaseImpl),
+      reinterpret_cast<void*>(&LuaMemPtr),
+      reinterpret_cast<void*>(&LuaMemAdd),
+      reinterpret_cast<void*>(&LuaMemDiff),
+      reinterpret_cast<void*>(&LuaMemInModule),
+      reinterpret_cast<void*>(&LuaMemReadU8),
+      reinterpret_cast<void*>(&LuaMemReadU32),
+      reinterpret_cast<void*>(&LuaMemReadU64),
+      reinterpret_cast<void*>(&LuaMemReadF32),
+      reinterpret_cast<void*>(&LuaMemReadF32s),
+      reinterpret_cast<void*>(&LuaMemFindVtable),
+      reinterpret_cast<void*>(&LuaMemWriteU8),
+      reinterpret_cast<void*>(&LuaMemWriteU32),
+      reinterpret_cast<void*>(&LuaMemWriteF32),
+      reinterpret_cast<void*>(&LuaMemWriteF32s),
+      reinterpret_cast<void*>(&LuaFileRead),
+      reinterpret_cast<void*>(&LuaFileWrite),
+      reinterpret_cast<void*>(&LuaPerfFrameTimeMs),
+      reinterpret_cast<void*>(&LuaPerfFps),
+      reinterpret_cast<void*>(&LuaMemValid),
+      reinterpret_cast<void*>(&LuaMemScanQword),
+      reinterpret_cast<void*>(&LuaMemAt),
+      reinterpret_cast<void*>(&LuaMemReadU64At),
+      reinterpret_cast<void*>(&LuaMemReadF32At),
+      reinterpret_cast<void*>(&LuaFileExists),
+      reinterpret_cast<void*>(&LuaFileDelete),
+      reinterpret_cast<void*>(&LuaInputNumLock),
+      reinterpret_cast<void*>(&LuaPerfTimeMs),
+      reinterpret_cast<void*>(&LuaSequenceSubst),
+      reinterpret_cast<void*>(&LuaSequencePatch),
+      reinterpret_cast<void*>(&LuaSequenceClear),
+      reinterpret_cast<void*>(&LuaSequenceRules),
+      reinterpret_cast<void*>(&LuaSequenceApplied),
+      reinterpret_cast<void*>(&LuaScriptsReplace),
+  };
+  constexpr int kCount = static_cast<int>(sizeof(kFns) / sizeof(kFns[0]));
+  if (idx < 1 || idx > kCount) return 0;
+  g_pushcclosure(L, kFns[idx - 1], 0);
+  return 1;
+}
+
+// Defines the DBH namespace in Lua. The single pushed C function arrives as
+// `...`; it hands out the rest one at a time (see LuaDbhApi).
 const char* const kBootSrc =
+    "local api = ...\n"
+    "local fn = {}\n"
+    "for i = 1, 52 do fn[i] = api(i) end\n"
     "local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,\n"
     "  astats, arecent, adrain, aconfig, ahash, interest, ownerneed,\n"
     "  gamestate, gamedrain, keydown, logflush,\n"
@@ -1228,8 +1480,15 @@ const char* const kBootSrc =
     "  fileread, filewrite, frametimems, fps,\n"
     "  memvalid, memscan, memat, memu64at, memf32at,\n"
     "  fileexists, filedelete, numlock, timems,\n"
-    "  seqsubst, seqpatch, seqclear, seqrules, seqapplied, scriptreplace = ...\n"
+    "  seqsubst, seqpatch, seqclear, seqrules, seqapplied, scriptreplace =\n"
+    "  unpack(fn, 1, 52)\n"
     "DBH = DBH or {}\n"
+    "local tickcache, tickcommit = api(0), api(-1)\n"
+    "local tick_key, tick_fn = tickcache()\n"
+    "if tick_key and tick_fn then\n"
+    "  DBH[tick_key] = tick_fn\n"
+    "  tickcommit()\n"
+    "end\n"
     "DBH.Log = log\n"
     "DBH.LogFlush = logflush\n"
     "DBH._keydown = keydown\n"
@@ -2202,6 +2461,11 @@ const char* const kBootSrc =
     // CppCall it issues is recognised as mod-issued (and a fault inside the
     // engine becomes a Lua error instead of a crash). A failing callback is
     // reported once per session, not once per frame.
+    "local function dbh_snapshot(t)\n"
+    "  local out = {}\n"
+    "  for k, v in pairs(t) do out[#out + 1] = {k, v} end\n"
+    "  return out\n"
+    "end\n"
     "function DBH._tick(f)\n"
     "  if not DBH._mods then return end\n"
     "  DBH._frame = f\n"
@@ -2211,7 +2475,8 @@ const char* const kBootSrc =
     "  if DBH.Audio and next(DBH.Audio._subs) ~= nil then\n"
     "    local posts = DBH.Audio._drain(32)\n"
     "    if #posts > 0 then\n"
-    "      for name, list in pairs(DBH.Audio._subs) do\n"
+    "      for _, e in ipairs(dbh_snapshot(DBH.Audio._subs)) do\n"
+    "        local name, list = e[1], e[2]\n"
     "        for i = 1, #list do\n"
     "          DBH._enter_mod()\n"
     "          local prev = DBH._loading\n"
@@ -2238,7 +2503,8 @@ const char* const kBootSrc =
     "  if DBH.Game and next(DBH.Game._subs) ~= nil then\n"
     "    local evs = DBH.Game._drain(32)\n"
     "    if #evs > 0 then\n"
-    "      for name, list in pairs(DBH.Game._subs) do\n"
+    "      for _, e in ipairs(dbh_snapshot(DBH.Game._subs)) do\n"
+    "        local name, list = e[1], e[2]\n"
     "        for i = 1, #list do\n"
     "          DBH._enter_mod()\n"
     "          local prev = DBH._loading\n"
@@ -2260,7 +2526,8 @@ const char* const kBootSrc =
     "      end\n"
     "    end\n"
     "  end\n"
-    "  for name, list in pairs(DBH._mods) do\n"
+    "  for _, e in ipairs(dbh_snapshot(DBH._mods)) do\n"
+    "    local name, list = e[1], e[2]\n"
     "    for i = 1, #list do\n"
     "      DBH._enter_mod()\n"
     "      local prev = DBH._loading\n"
@@ -2293,59 +2560,8 @@ bool Bootstrap(void* L) {
     LuaSetTop(L, top0);
     return false;
   }
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhLog), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhHandle), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhOwnerFor), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhEnterMod), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhLeaveMod), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhCppClear), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhCppFaulted), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioStats), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioRecent), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioDrain), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioConfig), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaAudioHash), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhInterest), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhOwnerNeed), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaGameState), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaGameDrain), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaInputKeyDown), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhLogFlush), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemBaseImpl), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemPtr), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemAdd), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemDiff), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemInModule), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemReadU8), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemReadU32), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemReadU64), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemReadF32), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemReadF32s), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemFindVtable), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemWriteU8), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemWriteU32), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemWriteF32), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemWriteF32s), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaFileRead), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaFileWrite), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaPerfFrameTimeMs), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaPerfFps), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemValid), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemScanQword), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemAt), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemReadU64At), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaMemReadF32At), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaFileExists), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaFileDelete), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaInputNumLock), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaPerfTimeMs), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequenceSubst), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequencePatch), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequenceClear), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequenceRules), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaSequenceApplied), 0);
-  g_pushcclosure(L, reinterpret_cast<void*>(&LuaScriptsReplace), 0);
-  if (g_pcall(L, 52, 0, 0) != 0) {
+  g_pushcclosure(L, reinterpret_cast<void*>(&LuaDbhApi), 0);
+  if (g_pcall(L, 1, 0, 0) != 0) {
     LogError("lua_bridge: bootstrap call failed: %s", TopError(L));
     LuaSetTop(L, top0);
     return false;
@@ -2379,18 +2595,32 @@ void Tick(void* L, std::uint64_t frame) {
   }
   g_last_tick_qpc.store(now_qpc, std::memory_order_relaxed);
   const int top0 = LuaGetTop(L);
-  // The loop itself lives in DBH._tick (defined once in kBootSrc). Only this
-  // tiny dispatch expression is compiled per frame; the alternative - a full
-  // generated chunk every frame - costs a parse and a bytecode allocation on
-  // the dispatcher path at 60 Hz. lua_load is still needed because the version
-  // DB carries no lua_getglobal/pushvalue to call a stored function directly.
-  char src[64];
-  std::snprintf(src, sizeof(src), "if DBH and DBH._tick then DBH._tick(%llu) end",
-                static_cast<unsigned long long>(frame));
-  if (LoadChunk(L, src, std::strlen(src), "=dbh_tick") == 0) {
-    const int rc = g_pcall(L, 0, 0, 0);
+  // The loop itself lives in DBH._tick (defined once in kBootSrc). The tiny
+  // dispatch chunk is compiled once at bootstrap and anchored in DBH; Tick
+  // pushes the cached function and the frame number directly, so the hot path
+  // performs no parse and no bytecode allocation. The lua_load fallback covers
+  // a failed cache (or a tick before the cache is published) without needing
+  // lua_getglobal/pushvalue, which the version DB does not carry.
+  void* tick_fn = g_tick_fn.load(std::memory_order_acquire);
+  bool ran = false;
+  if (tick_fn != nullptr && LuaHasStackRoom(L, 2) && LuaPushFunction(L, tick_fn) &&
+      LuaPushNumber(L, static_cast<float>(frame))) {
+    const int rc = g_pcall(L, 1, 0, 0);
     if (rc != 0) {
       LogError("lua_bridge: DBH._tick error: %s", TopError(L));
+    }
+    ran = true;
+  }
+  if (!ran) {
+    LuaSetTop(L, top0);
+    char src[64];
+    std::snprintf(src, sizeof(src), "if DBH and DBH._tick then DBH._tick(%llu) end",
+                  static_cast<unsigned long long>(frame));
+    if (LoadChunk(L, src, std::strlen(src), "=dbh_tick") == 0) {
+      const int rc = g_pcall(L, 0, 0, 0);
+      if (rc != 0) {
+        LogError("lua_bridge: DBH._tick error: %s", TopError(L));
+      }
     }
   }
   LuaSetTop(L, top0);
@@ -2412,7 +2642,10 @@ constexpr std::uint64_t kOwnerPublishIntervalFrames = 600;  // ~10 s at 60 fps
 void AppendLuaSingleQuoted(std::string& out, const char* s) {
   for (const char* p = s; p != nullptr && *p != '\0'; ++p) {
     const unsigned char c = static_cast<unsigned char>(*p);
-    if (c < 0x20 || c >= 0x7f) continue;  // keep the emitted chunk ASCII
+    // Keep control characters out of the generated source. Bytes >= 0x80 are
+    // valid UTF-8 inside a Lua string literal; dropping them used to collide
+    // distinct non-ASCII mod/variable names.
+    if (c < 0x20 || c == 0x7f) continue;
     if (c == '\'' || c == '\\') out.push_back('\\');
     out.push_back(static_cast<char>(c));
   }
@@ -2483,7 +2716,10 @@ const wchar_t kStateFile[] = L"\\.dbh_state";
 std::string ReadStateFile(const std::wstring& path) {
   FILE* f = _wfopen(path.c_str(), L"rb");
   if (f == nullptr) return std::string();
-  char buf[128] = {0};
+  // A folder mod's name can be a full-length UTF-16 path component; UTF-8 can
+  // take up to four bytes per code unit, so 512 was not enough to read it back
+  // intact (the quarantine comparison then failed on the truncated name).
+  char buf[4096] = {0};
   const std::size_t got = std::fread(buf, 1, sizeof(buf) - 1, f);
   std::fclose(f);
   return std::string(buf, got);
@@ -2514,11 +2750,14 @@ void WriteStateFile(const std::wstring& path, const char* text) {
 // argument (the helper is compiled first, so the chunk sits above it). It runs
 // in _G, builds a bare environment whose metatable forwards reads to the real
 // globals, installs the CppCall wrapper, and runs the chunk in that environment.
-// Writes by the mod land in its own table, so one mod cannot clobber another's
-// globals or the engine's.
+// Writes by the mod land in its own table, and `_G` is shadowed to point at that
+// table, so the usual `_G.x = ...` escape does not reach another mod or the
+// engine. (getfenv(0)/debug can still reach the real globals; this is a
+// best-effort sandbox, not a security boundary.)
 const char* const kModEnvSrc =
     "local f = ...\n"
     "local env = setmetatable({}, { __index = _G })\n"
+    "env._G = env\n"
     "local cppclear, cppfaulted = DBH._cpp_clear, DBH._cpp_faulted\n"
     "local real_call = _G.CppCall\n"
     // Pack with an explicit count so trailing/middle nils in a multi-return
@@ -2664,6 +2903,16 @@ bool RunOneMod(void* L, const std::wstring& full, const std::string& name,
   if (sz == 0) {
     std::fclose(f);
     LogWarn("lua_bridge: mod '%s' is empty", chunk_name.c_str());
+    return false;
+  }
+  // A mod is a Lua script, not a data blob. Cap the read so a malformed or
+  // hostile file cannot make the loader allocate gigabytes; long is 32-bit on
+  // Windows, so a larger file would also fail the ftell check above.
+  constexpr long kMaxModBytes = 16L * 1024 * 1024;
+  if (sz > kMaxModBytes) {
+    std::fclose(f);
+    LogWarn("lua_bridge: mod '%s' is too large (%ld bytes; max %ld)", chunk_name.c_str(), sz,
+            kMaxModBytes);
     return false;
   }
   std::string buf(static_cast<std::size_t>(sz), '\0');
@@ -2946,6 +3195,28 @@ void ScanMods(void* L, bool initial) {
   std::sort(found.begin(), found.end(),
             [](const Found& a, const Found& b) { return a.name < b.name; });
 
+  // A quarantined mod that no longer exists must not keep the stamp pinned:
+  // otherwise it is rewritten on every successful load, and a later mod with
+  // the same name would be skipped until its file changed.
+  if (!g_quarantine_name.empty()) {
+    bool present = false;
+    for (const Found& fo : found) {
+      if (fo.name == g_quarantine_name) {
+        present = true;
+        break;
+      }
+    }
+    if (!present) {
+      LogInfo("lua_bridge: quarantined mod '%s' is gone; clearing the stamp.",
+              g_quarantine_name.c_str());
+      g_quarantine_name.clear();
+      g_quarantine_mtime = 0;
+      g_quarantine_size = 0;
+      g_quarantine_stamped = false;
+      WriteStateFile(state_path, "ok");
+    }
+  }
+
   int loaded = 0;
   int reloaded = 0;
   int unloaded = 0;
@@ -3048,11 +3319,12 @@ void PollMods(void* L) { ScanMods(L, false); }
 constexpr std::uint64_t kMaxModFaultLogs = 16;
 void LuaBridgeNoteCppFault() {
   g_cpp_fault.store(1, std::memory_order_release);
-  ++g_mod_cpp_faults;
-  if (g_mod_cpp_faults <= kMaxModFaultLogs) {
+  const std::uint64_t faults =
+      g_mod_cpp_faults.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (faults <= kMaxModFaultLogs) {
     LogError("lua_bridge: mod-issued CppCall faulted inside the engine and was "
              "recovered to a Lua error (%llu so far)",
-             static_cast<unsigned long long>(g_mod_cpp_faults));
+             static_cast<unsigned long long>(faults));
   }
 }
 
@@ -3073,6 +3345,48 @@ void LuaBridgeInit(const Runtime& rt, HMODULE self) {
   }
   if (!g_bound) {
     LogWarn("lua_bridge: Lua C API incomplete; the DBH namespace will not be injected.");
+  }
+}
+
+// Republish the variable-owner bindings once the game has made some variable
+// calls, and again whenever the set changes. "Changes" includes bindings going
+// *away*: an owner the engine has stopped using ages out of the table, and the
+// published copy has to lose it too, or a mod would still be holding a handle
+// the engine-side lookup now refuses. Cheap enough to check every frame and
+// rebuild at most every ~10 s.
+void PublishOwnersIfDue(void* L, std::uint64_t frame) {
+  if (L == nullptr) return;
+  if (g_owner_requested.exchange(false, std::memory_order_relaxed)) {
+    g_owner_active.store(true, std::memory_order_relaxed);
+    g_owner_due.store(true, std::memory_order_relaxed);
+  }
+  if (!g_owner_active.load(std::memory_order_relaxed) ||
+      (!g_owner_due.load(std::memory_order_relaxed) &&
+       frame < g_last_owner_publish_frame + kOwnerPublishIntervalFrames)) {
+    return;
+  }
+  g_owner_due.store(false, std::memory_order_relaxed);
+  g_last_owner_publish_frame = frame;
+  // One snapshot; liveness is deferred to HookVarOwnerLookup, where a mod
+  // actually receives a pointer. HookVarOwnerAt used to lock and classify
+  // every binding a second time while building the table, and the live-count
+  // check classified everything before that: with a full table that was
+  // hundreds of guard frames and VirtualQuery calls on the game thread every
+  // 10 s.
+  HookVarOwnerView views[96];
+  std::uint32_t version = 0;
+  const LONGLONG owner_t0 = PerfNow();
+  const std::uint32_t live = HookVarOwnerCollect(views, 96, &version);
+  if ((version != g_published_owner_version || live != g_published_owner_live) &&
+      PublishOwnerTable(L, views, live, version)) {
+    g_published_owner_version = version;
+    g_published_owner_live = live;
+  }
+  const std::uint64_t owner_us = PerfUs(owner_t0, PerfNow());
+  HookPerfNoteOwner(owner_us);
+  if (owner_us > 2000) {
+    LogWarn("perf: owner publish took %llu us (%u live)",
+            static_cast<unsigned long long>(owner_us), live);
   }
 }
 
@@ -3129,6 +3443,17 @@ void LuaBridgeOnCppCall(void* L) {
     if (frame != g_last_tick_frame.load(std::memory_order_relaxed)) {
       g_last_tick_frame.store(frame, std::memory_order_relaxed);
       Tick(L, frame);
+      // Hot reload must still run when the frame dispatcher lives on another
+      // thread: this CppCall-cadence tick is then the only Lua-thread source.
+      const std::uint32_t poll_ms = ModPollMs();
+      if (poll_ms != 0) {
+        const std::uint64_t now = GetTickCount64();
+        if (now >= g_last_mod_poll_ms + poll_ms) {
+          g_last_mod_poll_ms = now;
+          PollMods(L);
+        }
+      }
+      PublishOwnersIfDue(L, frame);
     }
   }
 }
@@ -3161,43 +3486,7 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
   g_last_tick_frame.store(frame, std::memory_order_relaxed);
   Tick(g_main_state.load(std::memory_order_relaxed), frame);
 
-  // Republish the variable-owner bindings once the game has made some variable
-  // calls, and again whenever the set changes. "Changes" includes bindings going
-  // *away*: an owner the engine has stopped using ages out of the table, and the
-  // published copy has to lose it too, or a mod would still be holding a handle
-  // the engine-side lookup now refuses. Cheap enough to check every frame and
-  // rebuild at most every ~10 s.
-  if (g_owner_requested.exchange(false, std::memory_order_relaxed)) {
-    g_owner_active.store(true, std::memory_order_relaxed);
-    g_owner_due.store(true, std::memory_order_relaxed);
-  }
-  if (g_owner_active.load(std::memory_order_relaxed) &&
-      (g_owner_due.load(std::memory_order_relaxed) ||
-       frame >= g_last_owner_publish_frame + kOwnerPublishIntervalFrames)) {
-    g_owner_due.store(false, std::memory_order_relaxed);
-    g_last_owner_publish_frame = frame;
-    // One snapshot; liveness is deferred to HookVarOwnerLookup, where a mod
-    // actually receives a pointer. HookVarOwnerAt used to lock and classify
-    // every binding a second time while building the table, and the live-count
-    // check classified everything before that: with a full table that was
-    // hundreds of guard frames and VirtualQuery calls on the game thread every
-    // 10 s.
-    HookVarOwnerView views[96];
-    std::uint32_t version = 0;
-    const LONGLONG owner_t0 = PerfNow();
-    const std::uint32_t live = HookVarOwnerCollect(views, 96, &version);
-    if ((version != g_published_owner_version || live != g_published_owner_live) &&
-        PublishOwnerTable(g_main_state.load(std::memory_order_relaxed), views, live, version)) {
-      g_published_owner_version = version;
-      g_published_owner_live = live;
-    }
-    const std::uint64_t owner_us = PerfUs(owner_t0, PerfNow());
-    HookPerfNoteOwner(owner_us);
-    if (owner_us > 2000) {
-      LogWarn("perf: owner publish took %llu us (%u live)",
-              static_cast<unsigned long long>(owner_us), live);
-    }
-  }
+  PublishOwnersIfDue(g_main_state.load(std::memory_order_relaxed), frame);
 
   // Hot reload: wall-clock poll (default 1.5 s), independent of frame rate.
   const std::uint32_t poll_ms = ModPollMs();
@@ -3236,6 +3525,8 @@ void LuaBridgeShutdown() {
   // No VM calls here: the game's Lua thread is still running and the VM is not
   // ours to touch from the shutdown thread. Stop reporting ready instead; the
   // hooks are disabled by the time this runs, so no new frame ticks arrive.
+  g_tick_fn.store(nullptr, std::memory_order_release);
+  g_pending_tick_fn.store(nullptr, std::memory_order_release);
   g_namespace_ok.store(false, std::memory_order_relaxed);
 }
 

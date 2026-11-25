@@ -47,10 +47,6 @@ target_include_directories(DBHook PRIVATE
   src/asm
 )
 
-target_include_directories(DBHook PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}/include"
-)
-
 if(TARGET DBHSDK)
   target_link_libraries(DBHook PRIVATE DBHSDK)
 endif()
@@ -80,7 +76,7 @@ target_compile_definitions(DBHook PRIVATE
 #     does not protect the guarded body, which lives in hooks.cpp and is not built
 #     with it).
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/guard.cpp PROPERTIES COMPILE_OPTIONS
+  set_source_files_properties(src/guard/guard.cpp PROPERTIES COMPILE_OPTIONS
     "-fno-omit-frame-pointer;-ffixed-rbx;-ffixed-rsi;-ffixed-rdi;-ffixed-r12;-ffixed-r13;-ffixed-r14;-ffixed-r15;-mgeneral-regs-only")
 endif()
 

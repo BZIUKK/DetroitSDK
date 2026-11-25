@@ -402,7 +402,7 @@ quarantine stamp, keyed on the mod name/folder aggregate).
 `DBHook_TaskEventCount`, `DBHook_ScriptEventCount`, `DBHook_CppCallCount`,
 `DBHook_EventCount(type)`, `DBHook_SubscriberCount`, `DBHook_GuardFaultCount`,
 `DBHook_PluginCount`, `DBHook_GetFrameCounter`, `DBHook_TargetLabel`,
-`DBHook_SdkVersion`, `DBHook_RequestShutdown`, `DBHook_SetHookMask(mask)`,
+`DBHook_SdkVersion`, `DBHook_LuaBridgeReady`, `DBHook_RequestShutdown`, `DBHook_SetHookMask(mask)`,
 `DBHook_HookMask`, `DBHook_AudioAvailable`, `DBHook_AudioPostCount`,
 `DBHook_AudioNativeDropCount`, `DBHook_AudioScriptDropCount`.
 
