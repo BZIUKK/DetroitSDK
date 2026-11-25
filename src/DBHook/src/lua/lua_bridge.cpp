@@ -70,7 +70,10 @@ int LoadChunk(void* L, const char* src, std::size_t len, const char* name) {
 
 HMODULE g_self = nullptr;
 bool g_bound = false;
-bool g_bootstrapped = false;
+// The frame dispatcher and the CppCall path both touch the tick state. In the
+// normal case they are the same thread, but the fallback path exists for a
+// dispatcher on another thread, so these are atomics rather than plain fields.
+std::atomic<bool> g_bootstrapped{false};
 // True only once Bootstrap() has actually injected the namespace. g_bootstrapped
 // is set before Bootstrap() so a failed bootstrap is not retried every call, so
 // it reports "attempted", not "injected": callers that care about the namespace
@@ -81,23 +84,23 @@ std::atomic<bool> g_namespace_ok{false};
 // spend milliseconds in VirtualQuery for a table nobody reads.
 std::atomic<bool> g_owner_requested{false};
 std::atomic<bool> g_owner_active{false};
-bool g_owner_due = false;
-std::uint64_t g_last_tick_frame = 0;
-int g_in_tick = 0;
+std::atomic<bool> g_owner_due{false};
+std::atomic<std::uint64_t> g_last_tick_frame{0};
+std::atomic<int> g_in_tick{0};
 
 // Wall-clock length of the previous frame, in ms, measured at the top of
 // Tick(). Mods read it as DBH.Perf.GetFrameTimeMs() so movement is never tied
 // to an assumed 60 fps. Clamped to [1 ms, 250 ms]: the lower bound keeps a
 // caller from seeing 0 on a fast frame, the upper bound stops a hitch (or a
 // debugger break) from teleporting an object across the level.
-float g_frame_ms = 1000.0f / 60.0f;
-LONGLONG g_last_tick_qpc = 0;
+std::atomic<float> g_frame_ms{1000.0f / 60.0f};
+std::atomic<LONGLONG> g_last_tick_qpc{0};
 // Baseline for DBH.Perf.GetTimeMs(): a monotonic millisecond clock a mod can use
 // for "every 2 seconds" work (timers, throttled logging, poll intervals) without
 // counting frames, which change meaning with the frame rate. lua_Number is a
 // 4-byte float, so after ~4.6 hours of uptime the returned value advances in
 // 2 ms steps - fine for pacing, not for measurement.
-std::uint64_t g_boot_ms = 0;
+std::atomic<std::uint64_t> g_boot_ms{0};
 
 // Non-zero once any mod has registered a frame or audio callback. Tick() skips
 // the load+pcall entirely while this is zero, so a session with no mods (or
@@ -107,12 +110,12 @@ std::uint64_t g_boot_ms = 0;
 std::atomic<int> g_callback_interest{0};
 
 // Captured at bootstrap: the VM we injected into, and the thread that owns it.
-void* g_main_state = nullptr;
-DWORD g_lua_thread = 0;
+std::atomic<void*> g_main_state{nullptr};
+std::atomic<DWORD> g_lua_thread{0};
 // Set to 1 the first time a frame tick runs on the Lua thread; until then the
 // CppCall path keeps ticking (fallback cadence).
-int g_frame_tick_active = 0;
-int g_thread_warned = 0;
+std::atomic<int> g_frame_tick_active{0};
+std::atomic<int> g_thread_warned{0};
 
 // Tripwire for the single-thread CppCall assumption. The guard's breadcrumb
 // (LastCall) uses a single-writer odd/even seqlock, and PublishMainAction uses
@@ -120,8 +123,8 @@ int g_thread_warned = 0;
 // proves several lua_States call CppCall in a session but the frame dispatch and
 // captured Lua thread have matched in every observed session, so the invariant
 // is unenforced. Record the first thread seen; warn once if a second appears.
-DWORD g_cpp_thread = 0;
-int g_cpp_thread_warned = 0;
+std::atomic<DWORD> g_cpp_thread{0};
+std::atomic<int> g_cpp_thread_warned{0};
 
 // --- Mod execution context --------------------------------------------------
 //
@@ -137,9 +140,11 @@ int g_cpp_thread_warned = 0;
 //   * g_cpp_fault is set by LuaBridgeNoteCppFault() when such a fault was
 //     recovered; the mod environment's `CppCall` wrapper reads it, clears it,
 //     and raises. Only this thread touches either, so no lock is needed.
-int g_mod_depth = 0;
+//
+// g_mod_depth is atomic because it's written by the Lua thread (mod callbacks)
+// and read by the game thread (CppCall detour via LuaBridgeInModCode()).
+std::atomic<int> g_mod_depth{0};
 std::atomic<int> g_cpp_fault{0};
-std::uint64_t g_mod_cpp_faults = 0;
 
 // --- lua_State stack helpers (Lua 5.1 ABI) ---------------------------------
 //
@@ -348,13 +353,14 @@ int LuaDbhOwnerFor(void* L) {
 
 int LuaDbhEnterMod(void* L) {
   (void)L;
-  ++g_mod_depth;
+  g_mod_depth.fetch_add(1, std::memory_order_relaxed);
   return 0;
 }
 
 int LuaDbhLeaveMod(void* L) {
   (void)L;
-  if (g_mod_depth > 0) --g_mod_depth;
+  int depth = g_mod_depth.load(std::memory_order_relaxed);
+  if (depth > 0) g_mod_depth.fetch_sub(1, std::memory_order_relaxed);
   return 0;
 }
 
@@ -519,11 +525,12 @@ bool LuaPushNumber(void* L, float v) {
 // Tick() measured for the frame currently being dispatched, so every mod sees
 // the same value and nobody has to guess at 60 Hz.
 int LuaPerfFrameTimeMs(void* L) {
-  return LuaPushNumber(L, g_frame_ms) ? 1 : 0;
+  return LuaPushNumber(L, g_frame_ms.load(std::memory_order_relaxed)) ? 1 : 0;
 }
 
 int LuaPerfFps(void* L) {
-  const float fps = (g_frame_ms > 0.0f) ? (1000.0f / g_frame_ms) : 0.0f;
+  const float frame_ms = g_frame_ms.load(std::memory_order_relaxed);
+  const float fps = (frame_ms > 0.0f) ? (1000.0f / frame_ms) : 0.0f;
   return LuaPushNumber(L, fps) ? 1 : 0;
 }
 
@@ -532,8 +539,9 @@ int LuaPerfFps(void* L) {
 // so, instead of hoping 120 frames is two seconds.
 int LuaPerfTimeMs(void* L) {
   const std::uint64_t now = GetTickCount64();
+  const std::uint64_t boot_ms = g_boot_ms.load(std::memory_order_relaxed);
   const float ms =
-      (g_boot_ms == 0 || now < g_boot_ms) ? 0.0f : static_cast<float>(now - g_boot_ms);
+      (boot_ms == 0 || now < boot_ms) ? 0.0f : static_cast<float>(now - boot_ms);
   return LuaPushNumber(L, ms) ? 1 : 0;
 }
 
@@ -549,13 +557,24 @@ bool LuaMemRead(std::uintptr_t addr, void* dst, std::size_t len) {
 // protection for the duration of the copy. The readability check runs first so
 // a stale pointer fails here instead of faulting; only ranges the game already
 // maps can be touched, and the original protection is put back afterwards.
+// Preserves execute permission if the page was executable.
 bool LuaMemWrite(std::uintptr_t addr, const void* src, std::size_t len) {
   if (addr == 0 || len == 0 || len > 64) return false;
   if (!FreshReadable(addr, len)) return false;
   DWORD old = 0;
   if (!VirtualProtect(reinterpret_cast<void*>(addr), len, PAGE_READWRITE, &old)) return false;
-  std::memcpy(reinterpret_cast<void*>(addr), src, len);
+  // Preserve execute permission if it was set.
+  DWORD new_protect = PAGE_READWRITE;
+  if (old & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) {
+    new_protect = PAGE_EXECUTE_READWRITE;
+  }
   DWORD restored = 0;
+  if (!VirtualProtect(reinterpret_cast<void*>(addr), len, new_protect, &old)) {
+    // Restore original protection on failure.
+    VirtualProtect(reinterpret_cast<void*>(addr), len, old, &restored);
+    return false;
+  }
+  std::memcpy(reinterpret_cast<void*>(addr), src, len);
   VirtualProtect(reinterpret_cast<void*>(addr), len, old, &restored);
   return true;
 }
@@ -708,20 +727,17 @@ int LuaMemScanQword(void* L) {
     while (at < limit) {
       const std::size_t room =
           static_cast<std::size_t>(((limit - at) < sizeof(buf)) ? (limit - at) : sizeof(buf));
-      SIZE_T got = 0;
-      if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(at), buf, room,
-                             &got) ||
-          got == 0) {
-        break;
-      }
-      for (std::size_t off = 0; off + 8 <= got; off += static_cast<std::size_t>(step)) {
+            // Use memcpy instead of ReadProcessMemory for same-process reads.
+      // The region was validated by VirtualQuery above, so direct access is safe.
+      std::memcpy(buf, reinterpret_cast<const void*>(at), room);
+      for (std::size_t off = 0; off + 8 <= room; off += static_cast<std::size_t>(step)) {
         std::uint64_t v = 0;
         std::memcpy(&v, buf + off, sizeof(v));
         if (v == static_cast<std::uint64_t>(target)) {
           return LuaPushLightUserdata(L, at + off) ? 1 : 0;
         }
       }
-      at += got;
+      at += room;
     }
     at = (region_end > at) ? region_end : (at + 0x1000);
   }
@@ -920,10 +936,9 @@ int LuaMemFindVtable(void* L) {
       const std::size_t room =
           static_cast<std::size_t>(((region_end - at) < kChunk) ? (region_end - at) : kChunk);
       if (!bounded && scanned >= budget) break;
-      if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(at), buf.data(),
-                             room, nullptr)) {
-        break;
-      }
+             // Use memcpy instead of ReadProcessMemory for same-process reads.
+       // The region was validated by VirtualQuery above, so direct access is safe.
+       std::memcpy(buf.data(), reinterpret_cast<const void*>(at), room);
       scanned += room;
       // Compare 8-byte aligned slots. The chunk start is aligned to 8 bytes by
       // rounding down; a slot that straddles the previous chunk is skipped (the
@@ -2340,20 +2355,29 @@ bool Bootstrap(void* L) {
 }
 
 void Tick(void* L, std::uint64_t frame) {
-  if (g_in_tick != 0) return;
+  int expected_in_tick = 0;
+  if (!g_in_tick.compare_exchange_strong(expected_in_tick, 1, std::memory_order_acquire)) {
+    return;
+  }
   // No mod ever registered OnFrame/OnPost: skip the chunk load and the call.
-  if (g_callback_interest.load(std::memory_order_relaxed) == 0) return;
+  if (g_callback_interest.load(std::memory_order_relaxed) == 0) {
+    g_in_tick.store(0, std::memory_order_release);
+    return;
+  }
   // Measure the frame before running mods, so DBH.Perf.GetFrameTimeMs() inside
   // OnFrame describes the frame that just ended. QPC costs nanoseconds and this
   // is the single place that sees every frame.
   const LONGLONG now_qpc = PerfNow();
-  if (g_last_tick_qpc != 0) {
+  const LONGLONG last_qpc = g_last_tick_qpc.load(std::memory_order_relaxed);
+  if (last_qpc != 0) {
     const double dt_ms =
-        static_cast<double>(now_qpc - g_last_tick_qpc) * 1000.0 /
+        static_cast<double>(now_qpc - last_qpc) * 1000.0 /
         static_cast<double>(PerfFreq());
-    g_frame_ms = static_cast<float>(dt_ms < 1.0 ? 1.0 : (dt_ms > 250.0 ? 250.0 : dt_ms));
+    g_frame_ms.store(
+        static_cast<float>(dt_ms < 1.0 ? 1.0 : (dt_ms > 250.0 ? 250.0 : dt_ms)),
+        std::memory_order_relaxed);
   }
-  g_last_tick_qpc = now_qpc;
+  g_last_tick_qpc.store(now_qpc, std::memory_order_relaxed);
   const int top0 = LuaGetTop(L);
   // The loop itself lives in DBH._tick (defined once in kBootSrc). Only this
   // tiny dispatch expression is compiled per frame; the alternative - a full
@@ -2364,14 +2388,13 @@ void Tick(void* L, std::uint64_t frame) {
   std::snprintf(src, sizeof(src), "if DBH and DBH._tick then DBH._tick(%llu) end",
                 static_cast<unsigned long long>(frame));
   if (LoadChunk(L, src, std::strlen(src), "=dbh_tick") == 0) {
-    ++g_in_tick;
     const int rc = g_pcall(L, 0, 0, 0);
-    --g_in_tick;
     if (rc != 0) {
       LogError("lua_bridge: DBH._tick error: %s", TopError(L));
     }
   }
   LuaSetTop(L, top0);
+  g_in_tick.store(0, std::memory_order_release);
 }
 
 // --- Variable-owner table ---------------------------------------------------
@@ -2567,9 +2590,9 @@ bool RunModUnload(void* L, const std::string& name) {
     LuaSetTop(L, top0);
     return false;
   }
-  ++g_mod_depth;
+  g_mod_depth.fetch_add(1, std::memory_order_relaxed);
   const int rc = g_pcall(L, 0, 0, 0);
-  --g_mod_depth;
+  g_mod_depth.fetch_sub(1, std::memory_order_relaxed);
   if (rc != 0) {
     LogWarn("lua_bridge: OnUnload for '%s' failed: %s", name.c_str(), TopError(L));
     LuaSetTop(L, top0);
@@ -2627,10 +2650,18 @@ bool RunOneMod(void* L, const std::wstring& full, const std::string& name,
     LogWarn("lua_bridge: cannot open mod '%s'", chunk_name.c_str());
     return false;
   }
-  std::fseek(f, 0, SEEK_END);
+  if (std::fseek(f, 0, SEEK_END) != 0) {
+    std::fclose(f);
+    LogWarn("lua_bridge: cannot seek mod '%s'", chunk_name.c_str());
+    return false;
+  }
   const long sz = std::ftell(f);
-  std::fseek(f, 0, SEEK_SET);
-  if (sz <= 0) {
+  if (sz < 0 || std::fseek(f, 0, SEEK_SET) != 0) {
+    std::fclose(f);
+    LogWarn("lua_bridge: cannot read size of mod '%s'", chunk_name.c_str());
+    return false;
+  }
+  if (sz == 0) {
     std::fclose(f);
     LogWarn("lua_bridge: mod '%s' is empty", chunk_name.c_str());
     return false;
@@ -2666,9 +2697,9 @@ bool RunOneMod(void* L, const std::wstring& full, const std::string& name,
       // Stack is [env-wrapper, chunk]; run the wrapper with the chunk as arg.
       // A mod's top-level code is mod code, so the CppCall detour may recover a
       // fault it triggers.
-      ++g_mod_depth;
+      g_mod_depth.fetch_add(1, std::memory_order_relaxed);
       const int rc = g_pcall(L, 1, 0, 0);
-      --g_mod_depth;
+      g_mod_depth.fetch_sub(1, std::memory_order_relaxed);
       if (rc != 0) {
         LogError("lua_bridge: mod '%s' run error: %s", chunk_name.c_str(), TopError(L));
         ok = false;
@@ -3029,7 +3060,7 @@ void LuaBridgeNoteCppFault() {
 
 void LuaBridgeInit(const Runtime& rt, HMODULE self) {
   g_self = self;
-  g_boot_ms = GetTickCount64();
+  g_boot_ms.store(GetTickCount64(), std::memory_order_relaxed);
   g_tolstring = reinterpret_cast<LuaTolStringFn>(rt.lua_tolstring);
   g_pushcclosure = reinterpret_cast<LuaPushCClosureFn>(rt.lua_pushcclosure);
   g_load = reinterpret_cast<LuaLoadFn>(rt.lua_load);
@@ -3049,72 +3080,86 @@ void LuaBridgeOnCppCall(void* L) {
   if (L == nullptr || !g_bound) return;
   // Steady state: the frame dispatcher drives the tick, so there is nothing to
   // do here. This is the common case (thousands of CppCalls per second).
-  if (g_bootstrapped && g_frame_tick_active != 0) return;
+  if (g_bootstrapped.load(std::memory_order_relaxed) &&
+      g_frame_tick_active.load(std::memory_order_relaxed) != 0) {
+    return;
+  }
 
   // Tripwire: see g_cpp_thread. Store the first thread; warn once on a second.
   // No behaviour change - if this never fires the invariant holds; if it does,
   // GuardNoteCall's writer and PublishMainAction need per-thread hardening.
   const DWORD cpp_tid = GetCurrentThreadId();
-  if (g_cpp_thread == 0) {
-    g_cpp_thread = cpp_tid;
-  } else if (g_cpp_thread != cpp_tid && g_cpp_thread_warned == 0) {
-    g_cpp_thread_warned = 1;
-    LogWarn("lua_bridge: CppCall seen on a second thread %lu (first %lu); the guard "
-            "breadcrumb seqlock assumes a single writer",
-            static_cast<unsigned long>(cpp_tid), static_cast<unsigned long>(g_cpp_thread));
+  DWORD expected_thread = 0;
+  if (!g_cpp_thread.compare_exchange_strong(expected_thread, cpp_tid,
+                                            std::memory_order_relaxed)) {
+    if (expected_thread != cpp_tid &&
+        g_cpp_thread_warned.exchange(1, std::memory_order_relaxed) == 0) {
+      LogWarn("lua_bridge: CppCall seen on a second thread %lu (first %lu); the guard "
+              "breadcrumb seqlock assumes a single writer",
+              static_cast<unsigned long>(cpp_tid),
+              static_cast<unsigned long>(expected_thread));
+    }
   }
 
-  if (!g_bootstrapped) {
-    g_bootstrapped = true;  // set first so a failure does not retry every call
+  if (!g_bootstrapped.load(std::memory_order_relaxed)) {
+    g_bootstrapped.store(true, std::memory_order_relaxed);  // set first so a failure does not retry every call
     if (Bootstrap(L)) {
-      g_namespace_ok = true;
-      g_main_state = L;
-      g_lua_thread = GetCurrentThreadId();
+      g_namespace_ok.store(true, std::memory_order_relaxed);
+      g_main_state.store(L, std::memory_order_relaxed);
+      g_lua_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
       LogInfo("lua_bridge: DBH namespace injected (lua_State=0x%llx, thread=%lu)",
               static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(L)),
-              static_cast<unsigned long>(g_lua_thread));
+              static_cast<unsigned long>(g_lua_thread.load(std::memory_order_relaxed)));
       LoadMods(L);
       const char* boot_done = "DBH._booting = nil\n";
       RunLuaSource(L, boot_done, std::strlen(boot_done), "=dbh_boot_done");
-      g_last_tick_frame = HookFrameCount();
+      g_last_tick_frame.store(HookFrameCount(), std::memory_order_relaxed);
     }
     return;
   }
 
   // Fallback: keep ticking from the CppCall cadence until the frame dispatcher
-  // proves it can tick on the Lua thread (see LuaBridgeOnFrame).
-  if (g_frame_tick_active == 0) {
+  // proves it can tick on the Lua thread (see LuaBridgeOnFrame). Bootstrap may
+  // have partially succeeded (defined DBH.OnFrame but failed later), leaving
+  // g_callback_interest non-zero while g_main_state is still null; Tick would
+  // then dereference a null Lua state, so require both.
+  if (g_frame_tick_active.load(std::memory_order_relaxed) == 0 &&
+      g_main_state.load(std::memory_order_relaxed) != nullptr) {
     const std::uint64_t frame = HookFrameCount();
-    if (frame != g_last_tick_frame) {
-      g_last_tick_frame = frame;
+    if (frame != g_last_tick_frame.load(std::memory_order_relaxed)) {
+      g_last_tick_frame.store(frame, std::memory_order_relaxed);
       Tick(L, frame);
     }
   }
 }
 
 void LuaBridgeOnFrame(std::uint64_t frame) {
-  if (!g_bootstrapped || g_main_state == nullptr || !g_bound) return;
+  if (!g_bootstrapped.load(std::memory_order_relaxed) ||
+      g_main_state.load(std::memory_order_relaxed) == nullptr || !g_bound) {
+    return;
+  }
 
-  if (g_lua_thread != 0 && GetCurrentThreadId() != g_lua_thread) {
-    if (g_thread_warned == 0) {
-      g_thread_warned = 1;
+  const DWORD lua_thread = g_lua_thread.load(std::memory_order_relaxed);
+  if (lua_thread != 0 && GetCurrentThreadId() != lua_thread) {
+    if (g_thread_warned.exchange(1, std::memory_order_relaxed) == 0) {
       LogWarn("lua_bridge: frame dispatcher is on thread %lu but the Lua state lives "
               "on %lu; keeping the CppCall-cadence tick.",
               static_cast<unsigned long>(GetCurrentThreadId()),
-              static_cast<unsigned long>(g_lua_thread));
+              static_cast<unsigned long>(lua_thread));
     }
     return;
   }
 
-  if (g_frame_tick_active == 0) {
-    g_frame_tick_active = 1;
+  int expected_tick = 0;
+  if (g_frame_tick_active.compare_exchange_strong(expected_tick, 1,
+                                                   std::memory_order_relaxed)) {
     LogInfo("lua_bridge: frame-event source online (thread %lu).",
             static_cast<unsigned long>(GetCurrentThreadId()));
   }
 
-  if (frame == g_last_tick_frame) return;
-  g_last_tick_frame = frame;
-  Tick(g_main_state, frame);
+  if (frame == g_last_tick_frame.load(std::memory_order_relaxed)) return;
+  g_last_tick_frame.store(frame, std::memory_order_relaxed);
+  Tick(g_main_state.load(std::memory_order_relaxed), frame);
 
   // Republish the variable-owner bindings once the game has made some variable
   // calls, and again whenever the set changes. "Changes" includes bindings going
@@ -3124,11 +3169,12 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
   // rebuild at most every ~10 s.
   if (g_owner_requested.exchange(false, std::memory_order_relaxed)) {
     g_owner_active.store(true, std::memory_order_relaxed);
-    g_owner_due = true;
+    g_owner_due.store(true, std::memory_order_relaxed);
   }
   if (g_owner_active.load(std::memory_order_relaxed) &&
-      (g_owner_due || frame >= g_last_owner_publish_frame + kOwnerPublishIntervalFrames)) {
-    g_owner_due = false;
+      (g_owner_due.load(std::memory_order_relaxed) ||
+       frame >= g_last_owner_publish_frame + kOwnerPublishIntervalFrames)) {
+    g_owner_due.store(false, std::memory_order_relaxed);
     g_last_owner_publish_frame = frame;
     // One snapshot; liveness is deferred to HookVarOwnerLookup, where a mod
     // actually receives a pointer. HookVarOwnerAt used to lock and classify
@@ -3141,7 +3187,7 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
     const LONGLONG owner_t0 = PerfNow();
     const std::uint32_t live = HookVarOwnerCollect(views, 96, &version);
     if ((version != g_published_owner_version || live != g_published_owner_live) &&
-        PublishOwnerTable(g_main_state, views, live, version)) {
+        PublishOwnerTable(g_main_state.load(std::memory_order_relaxed), views, live, version)) {
       g_published_owner_version = version;
       g_published_owner_live = live;
     }
@@ -3160,7 +3206,7 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
     if (now >= g_last_mod_poll_ms + poll_ms) {
       g_last_mod_poll_ms = now;
       const LONGLONG poll_t0 = PerfNow();
-      PollMods(g_main_state);
+      PollMods(g_main_state.load(std::memory_order_relaxed));
       const std::uint64_t poll_us = PerfUs(poll_t0, PerfNow());
       HookPerfNotePoll(poll_us);
       if (poll_us > 2000) {
@@ -3170,7 +3216,7 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
   }
 }
 
-bool LuaBridgeInModCode() { return g_mod_depth > 0; }
+bool LuaBridgeInModCode() { return g_mod_depth.load(std::memory_order_relaxed) > 0; }
 
 bool LuaBridgeOwnerTrackingRequested() {
   return g_owner_active.load(std::memory_order_relaxed) ||

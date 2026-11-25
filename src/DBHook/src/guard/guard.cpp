@@ -196,24 +196,28 @@ void ReportForeignFault(EXCEPTION_POINTERS* ep) {
   const std::uint64_t total = g_foreign_total.fetch_add(1, std::memory_order_relaxed) + 1;
 
   std::uint64_t count = 0;
-  const int used = g_foreign_used.load(std::memory_order_relaxed);
-  int slot = -1;
-  for (int i = 0; i < used && i < kMaxForeignRips; ++i) {
-    if (g_foreign_rips[i].rip == rip) {
-      slot = i;
+  for (;;) {
+    const int used = g_foreign_used.load(std::memory_order_acquire);
+    int slot = -1;
+    for (int i = 0; i < used && i < kMaxForeignRips; ++i) {
+      if (g_foreign_rips[i].rip == rip) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot >= 0) {
+      count = ++g_foreign_rips[slot].count;
       break;
     }
-  }
-  if (slot >= 0) {
-    count = ++g_foreign_rips[slot].count;
-  } else {
+    if (used >= kMaxForeignRips) break;
     int expect = used;
-    if (expect < kMaxForeignRips &&
-        g_foreign_used.compare_exchange_strong(expect, expect + 1)) {
-      g_foreign_rips[expect].rip = rip;
-      g_foreign_rips[expect].count = 1;
+    if (g_foreign_used.compare_exchange_weak(expect, used + 1)) {
+      g_foreign_rips[used].rip = rip;
+      g_foreign_rips[used].count = 1;
       count = 1;
+      break;
     }
+    // CAS failed: another thread inserted a slot. Retry the scan.
   }
   if (count == 0 || (count & (count - 1)) != 0) return;  // 1, 2, 4, 8, ...
   // The log takes a lock, so never do it while another thread is already
@@ -356,6 +360,10 @@ std::uintptr_t CurrentRsp() {
   __asm__ __volatile__("movq %%rsp, %0" : "=r"(sp));
   return sp;
 #else
+  // MSVC: _AddressOfReturnAddress() returns the address of the return address
+  // slot on the stack, which is exactly the current RSP on function entry.
+  // This value is only used for diagnostic logging (f.rsp in TlsFrame); the
+  // actual unwind computes RSP from the frame pointer chain (rbp + 16).
   return reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
 #endif
 }

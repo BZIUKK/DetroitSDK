@@ -18,6 +18,9 @@ struct Subscriber {
 std::mutex g_lock;
 Subscriber g_subs[kEventMaxSubscribers];
 std::size_t g_sub_count = 0;
+// Version counter for the subscriber list. Incremented on every subscribe/unsubscribe.
+// Used by EventsPublish to detect concurrent modifications and retry the snapshot.
+std::atomic<std::uint64_t> g_sub_version{0};
 
 std::atomic<std::uint64_t> g_counts[kEventTypeCount];
 std::atomic<std::uint64_t> g_total{0};
@@ -48,6 +51,7 @@ bool EventsSubscribe(std::uint32_t type, EventFn fn, void* user) {
   }
   g_subs[g_sub_count++] = Subscriber{type, fn, user};
   g_type_subs[type].fetch_add(1, std::memory_order_release);
+  g_sub_version.fetch_add(1, std::memory_order_release);
   return true;
 }
 
@@ -57,9 +61,10 @@ bool EventsUnsubscribe(std::uint32_t type, EventFn fn, void* user) {
   bool removed = false;
   for (std::size_t i = 0; i < g_sub_count; ++i) {
     if (g_subs[i].type == type && g_subs[i].fn == fn && g_subs[i].user == user) {
-      g_subs[i] = g_subs[g_sub_count - 1];
+      if (i != g_sub_count - 1) g_subs[i] = g_subs[g_sub_count - 1];
       --g_sub_count;
       g_type_subs[type].fetch_sub(1, std::memory_order_release);
+      g_sub_version.fetch_add(1, std::memory_order_release);
       removed = true;
       break;
     }
@@ -76,15 +81,23 @@ void EventsPublish(const Event& ev) {
   if (g_type_subs[ev.type].load(std::memory_order_acquire) == 0) return;
 
   // Snapshot the matching subscribers under the lock, then invoke outside it.
+  // Use version counter to detect concurrent modifications and retry.
   // Consequence: a handler that unsubscribes during a publish still receives
   // that in-flight event, and a handler added during one waits for the next.
   Subscriber local[kEventMaxSubscribers];
   std::size_t n = 0;
-  {
-    std::lock_guard<std::mutex> lock(g_lock);
-    for (std::size_t i = 0; i < g_sub_count && n < kEventMaxSubscribers; ++i) {
-      if (g_subs[i].type == ev.type) local[n++] = g_subs[i];
+
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    const std::uint64_t version_before = g_sub_version.load(std::memory_order_acquire);
+    {
+      std::lock_guard<std::mutex> lock(g_lock);
+      for (std::size_t i = 0; i < g_sub_count && n < kEventMaxSubscribers; ++i) {
+        if (g_subs[i].type == ev.type) local[n++] = g_subs[i];
+      }
     }
+    const std::uint64_t version_after = g_sub_version.load(std::memory_order_acquire);
+    if (version_before == version_after) break;  // No concurrent modification
+    n = 0;  // Retry the snapshot
   }
 
   for (std::size_t i = 0; i < n; ++i) {

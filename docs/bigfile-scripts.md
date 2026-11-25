@@ -36,7 +36,7 @@ i32 paddedSize, i32 packageID}`; `packageID` 0 selects `.dat`, otherwise
 (a dependency/partition list); it is **not needed** to locate or read payloads,
 so the reader uses `.idx` alone. The layout is documented by public prior art
 (`Ekey/QD.BIG.Tool`, a C# unpacker); the reader here is written from that
-description and the on-disk bytes. `tools/bigfile/bigfile.py` re-checks the
+description and the on-disk bytes. `tools/qdlua/bigfile.py` re-checks the
 header and that the entry table consumes the file exactly, so a wrong assumption
 fails loudly rather than mis-reading payloads.
 
@@ -90,7 +90,7 @@ full chunk is the body. So ~18.3k chunks ≈ ~9.1k distinct scripts.
 
 ## 4. What a script contains
 
-`tools/bigfile/extract_lua.py dump --entry <n> --chunk <k>` prints the prototype
+`tools/qdlua/extract_lua.py dump --entry <n> --chunk <k>` prints the prototype
 tree and constants. Two representative results:
 
 **A template script** (`{3363d61a91327a55}Amanda Garden Gameplay`):
@@ -159,20 +159,20 @@ the `GC_*` service globals), which is the cross-check the plan wanted.
 
 ```
 # index facts / type histogram
-py -3 tools/bigfile/bigfile.py info
-py -3 tools/bigfile/bigfile.py types
+py -3 tools/qdlua/bigfile.py info
+py -3 tools/qdlua/bigfile.py types
 
 # list script chunks (optionally only those mentioning a symbol)
-py -3 tools/bigfile/extract_lua.py list  --type SCRIPT_COLLECTION --filter CppCall --limit 10
+py -3 tools/qdlua/extract_lua.py list  --type SCRIPT_COLLECTION --filter CppCall --limit 10
 
 # dump one chunk's prototype tree + constants
-py -3 tools/bigfile/extract_lua.py dump  --entry 1308 --chunk 14
+py -3 tools/qdlua/extract_lua.py dump  --entry 1308 --chunk 14
 
 # write every chunk out as a standalone .luac (name = "{tag}_Human Name")
-py -3 tools/bigfile/extract_lua.py write --type SCRIPT_COLLECTION --out out_luac [--filter S]
+py -3 tools/qdlua/extract_lua.py write --type SCRIPT_COLLECTION --out out_luac [--filter S]
 
 # exhaustively stream SEQUENCE + DATA_CONTAINER for embedded Lua (mmap, no RAM load)
-py -3 tools/bigfile/extract_lua.py sweep --types SEQUENCE,DATA_CONTAINER --out out/sweep.tsv
+py -3 tools/qdlua/extract_lua.py sweep --types SEQUENCE,DATA_CONTAINER --out out/sweep.tsv
 ```
 
 `lua51_lundump.py` (in `tools/qdlua/`) now exposes a `Lundump`/`Proto` API (`parse()`, `render()`)
@@ -182,17 +182,15 @@ surface:
 
 ```
 # name -> (type, entry, chunk, offset) index for every script chunk
-py -3 tools/bigfile/script_api.py index --out out/index.tsv
+py -3 tools/qdlua/script_api.py index --out out/index.tsv
 
 # decode every static CppCall(<svc>, "Method", ...) site from the bytecode
-py -3 tools/bigfile/script_api.py cppcalls --out out/calls.tsv --top 30
+py -3 tools/qdlua/script_api.py cppcalls --out out/calls.tsv --top 30
 
 # join the script surface against the documented (live-census) surface
-py -3 tools/bigfile/script_api.py correlate --calls out/calls.tsv \
+py -3 tools/qdlua/script_api.py correlate --calls out/calls.tsv \
     --known docs/lua-api-surface.md --section "## 4."
 ```
-
-See `tools/bigfile/README.md`.
 
 ## 6. Findings and next steps
 

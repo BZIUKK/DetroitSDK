@@ -82,9 +82,15 @@ void LoadConfig() {
   while (pos < data.size()) {
     std::size_t nl = data.find('\n', pos);
     if (nl == std::string::npos) nl = data.size();
-    const std::string line = Trim(data.substr(pos, nl - pos));
+    std::string line = Trim(data.substr(pos, nl - pos));
     pos = nl + 1;
     if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+    // Strip inline # comments (but not ; which is used as rule separator in script_subst/seq_subst).
+    std::size_t hash_pos = line.find('#');
+    if (hash_pos != std::string::npos) {
+      line = Trim(line.substr(0, hash_pos));
+      if (line.empty()) continue;
+    }
     const std::size_t eq = line.find('=');
     if (eq == std::string::npos) continue;
     const std::string key = Lower(Trim(line.substr(0, eq)));

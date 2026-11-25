@@ -21,14 +21,14 @@ S8) — and it does not hook the game itself.
 Today the extraction path stops at **compiled chunks**:
 
 - `BigFile_PC.idx` is id-addressed; there are **no filenames** (`docs/bigfile-scripts.md` S1).
-- `tools/bigfile/extract_lua.py write` emits ~8.6k `*.luac` files named
+- `tools/qdlua/extract_lua.py write` emits ~8.6k `*.luac` files named
   `{tag}Human Name`; each chunk carries its **source name** but not source text,
   and each script appears twice (body + a ~200-byte presence stub; S3).
 - `tools/qdlua/lua51_lundump.py` parses a chunk into a prototype tree + constants (S4);
   it is a dumper, **not a decompiler**.
 
 So an outside developer gets bytecode blobs plus a lookup table
-(`tools/bigfile/script_api.py index`), not `.lua` files. QDLuaTool closes that gap
+(`tools/qdlua/script_api.py index`), not `.lua` files. QDLuaTool closes that gap
 and provides the round trip.
 
 ## 2. Read path

@@ -246,7 +246,9 @@ void PublishBlockedLocked() {
     g_blocked.hashes[i].store(g_custom[i].hash, std::memory_order_relaxed);
     CopyName(g_blocked.names[i], kBlockedNameCap, g_custom[i].name);
   }
-  g_blocked.count.store(n, std::memory_order_relaxed);
+  // Use release to ensure hashes are visible before count is published.
+  // The reader loads count with acquire to synchronize with this store.
+  g_blocked.count.store(n, std::memory_order_release);
 
   g_blocked.seq.store(s + 2, std::memory_order_release);
 }
@@ -265,7 +267,8 @@ bool BlocklistContains(std::uint32_t hash) {
   for (int attempt = 0; attempt < 4; ++attempt) {
     const std::uint32_t s1 = g_blocked.seq.load(std::memory_order_acquire);
     if ((s1 & 1u) != 0) continue;
-    const std::uint32_t count = g_blocked.count.load(std::memory_order_relaxed);
+    // Use acquire to synchronize with the release store in PublishBlockedLocked.
+    const std::uint32_t count = g_blocked.count.load(std::memory_order_acquire);
     std::size_t lo = 0;
     std::size_t hi = count;
     while (lo < hi) {
@@ -370,9 +373,9 @@ void AudioSetInstalled(bool installed) {
     } else {
       LogWarn("audio: native post hook not installed; DBH.Audio.IsAvailable() is false.");
     }
+    LogInfo("audio: script music filter is mod-only (%s at startup).",
+            AudioScriptFilterEnabled() ? "on" : "off");
   }
-  LogInfo("audio: script music filter is mod-only (%s at startup).",
-          AudioScriptFilterEnabled() ? "on" : "off");
 }
 
 bool AudioAvailable() { return g_installed.load(std::memory_order_acquire); }
@@ -403,27 +406,33 @@ std::string AudioConfigure(const char* cmd, const char* arg, const char* owner) 
     const bool on = !(value[0] == '0' || value[0] == 'f' || value[0] == 'F' ||
                       value[0] == 'n' || value[0] == 'N' || value[0] == '\0');
     if (command == "set_script") {
-      g_script_filter.store(on, std::memory_order_relaxed);
+      g_script_filter.store(on, std::memory_order_release);
       LogInfo("audio: script filter %s", on ? "on" : "off");
     } else {
-      g_native_filter.store(on, std::memory_order_relaxed);
+      g_native_filter.store(on, std::memory_order_release);
       LogInfo("audio: native filter %s (policy=%s)", on ? "on" : "off", PolicyName());
     }
-    NoteAudioOwner(owner);
+    {
+      std::lock_guard<std::mutex> lock(g_blocked_write);
+      NoteAudioOwner(owner);
+    }
     return "ok";
   }
 
   if (command == "set_policy") {
     if (std::strcmp(value, "custom") == 0) {
-      g_policy.store(0, std::memory_order_relaxed);
+      g_policy.store(0, std::memory_order_release);
     } else if (std::strcmp(value, "music-play") == 0) {
-      g_policy.store(1, std::memory_order_relaxed);
+      g_policy.store(1, std::memory_order_release);
     } else if (std::strcmp(value, "all-music") == 0) {
-      g_policy.store(2, std::memory_order_relaxed);
+      g_policy.store(2, std::memory_order_release);
     } else {
       return "error policy must be custom, music-play, or all-music";
     }
-    NoteAudioOwner(owner);
+    {
+      std::lock_guard<std::mutex> lock(g_blocked_write);
+      NoteAudioOwner(owner);
+    }
     LogInfo("audio: native policy = %s", PolicyName());
     return "ok";
   }
@@ -431,7 +440,7 @@ std::string AudioConfigure(const char* cmd, const char* arg, const char* owner) 
   if (command == "set_muted") {
     const bool muted = !(value[0] == '0' || value[0] == 'f' || value[0] == 'F' ||
                          value[0] == 'n' || value[0] == 'N' || value[0] == '\0');
-    g_muted.store(muted, std::memory_order_relaxed);
+    g_muted.store(muted, std::memory_order_release);
     if (muted) {
       // The native post hook sees both native score posts and the script
       // PostComSoundEvent path, so it is the complete mute on its own. Only fall
@@ -439,15 +448,18 @@ std::string AudioConfigure(const char* cmd, const char* arg, const char* owner) 
       // filter runs on *every* CppCall (method string read + guard frame), which
       // is far too expensive for a default-on mod.
       const bool native = g_installed.load(std::memory_order_acquire);
-      g_native_filter.store(true, std::memory_order_relaxed);
-      g_script_filter.store(!native, std::memory_order_relaxed);
-      g_policy.store(1, std::memory_order_relaxed);
+      g_native_filter.store(true, std::memory_order_release);
+      g_script_filter.store(!native, std::memory_order_release);
+      g_policy.store(1, std::memory_order_release);
     } else {
-      g_native_filter.store(false, std::memory_order_relaxed);
-      g_policy.store(0, std::memory_order_relaxed);
-      g_script_filter.store(false, std::memory_order_relaxed);
+      g_native_filter.store(false, std::memory_order_release);
+      g_policy.store(0, std::memory_order_release);
+      g_script_filter.store(false, std::memory_order_release);
     }
-    NoteAudioOwner(owner);
+    {
+      std::lock_guard<std::mutex> lock(g_blocked_write);
+      NoteAudioOwner(owner);
+    }
     LogInfo("audio: music muted=%s (native=%s script=%s policy=%s)", muted ? "1" : "0",
             g_native_filter.load() ? "on" : "off", g_script_filter.load() ? "on" : "off",
             PolicyName());
@@ -529,10 +541,10 @@ void AudioReleaseOwner(const char* name) {
     LogInfo("audio: released mod '%s'; %zu audio owner(s) remain.", name, remaining);
     return;
   }
-  g_muted.store(false, std::memory_order_relaxed);
-  g_native_filter.store(false, std::memory_order_relaxed);
-  g_script_filter.store(false, std::memory_order_relaxed);
-  g_policy.store(0, std::memory_order_relaxed);
+  g_muted.store(false, std::memory_order_release);
+  g_native_filter.store(false, std::memory_order_release);
+  g_script_filter.store(false, std::memory_order_release);
+  g_policy.store(0, std::memory_order_release);
   LogInfo("audio: released mod '%s'; no audio owners left, filters/policy/blocklist reset.", name);
 }
 
@@ -728,8 +740,10 @@ void* g_audio_trampoline = nullptr;
 extern "C" bool dbh_audio_on_post(std::uint32_t hash) {
   using namespace dbh;
   g_posts.fetch_add(1, std::memory_order_relaxed);
+  // Use acquire to synchronize with release stores in AudioConfigure.
+  // This ensures we see the latest filter state and blocklist.
   bool drop = false;
-  if (g_native_filter.load(std::memory_order_relaxed)) {
+  if (g_native_filter.load(std::memory_order_acquire)) {
     drop = BlocklistContains(hash) || PolicyContains(hash);
   }
   if (drop) g_native_drops.fetch_add(1, std::memory_order_relaxed);

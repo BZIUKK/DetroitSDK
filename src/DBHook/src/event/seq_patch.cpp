@@ -333,10 +333,17 @@ std::size_t PatchLogicalWindow(const RuleTable* table, std::uint8_t* buf,
 
 // Patches offset rules that intersect the ring window [pos, pos+ahead). The
 // ring may wrap; L % count maps a logical offset to its byte.
+std::size_t CommittedRun(std::uintptr_t addr, std::size_t want);
+
 std::size_t PatchRingOffsets(const RuleTable* table, std::uint8_t* ring,
                              std::uint32_t count, std::uint32_t total,
                              std::uint32_t pos, std::uint32_t ahead) {
   if (ring == nullptr || count == 0 || ahead == 0 || total == 0) return 0;
+  // Validate the whole ring window before writing: the header promises full
+  // commit validation, and a malformed stream must not let an offset rule
+  // write through a bad base. The handler path is rare, so the extra
+  // VirtualQuery is affordable here.
+  if (CommittedRun(reinterpret_cast<std::uintptr_t>(ring), count) < count) return 0;
   const std::uint64_t base = pos;
   const std::uint64_t end = base + ahead;
   std::size_t n = 0;
@@ -405,11 +412,23 @@ std::size_t CommittedRun(std::uintptr_t addr, std::size_t want) {
   return got;
 }
 
+// Rate-limited logging for seq_patch rewrites. The read detour runs millions of
+// times per chapter load; logging every match would flood the log and add
+// lock contention on the hot path. We log only the first few occurrences.
+constexpr std::uint32_t kMaxSeqPatchLogs = 16;
+std::atomic<std::uint32_t> g_seq_patch_log_count{0};
+
 void NoteApplied(std::size_t n, const char* where, std::uintptr_t where_addr) {
   g_applied.fetch_add(n, std::memory_order_relaxed);
-  LogInfo("seq_patch: rewrote %llu byte(s) via %s (ring/stream %p).",
-          static_cast<unsigned long long>(n), where,
-          reinterpret_cast<const void*>(where_addr));
+  const std::uint32_t count = g_seq_patch_log_count.fetch_add(1, std::memory_order_relaxed);
+  if (count < kMaxSeqPatchLogs) {
+    LogInfo("seq_patch: rewrote %llu byte(s) via %s (ring/stream %p).",
+            static_cast<unsigned long long>(n), where,
+            reinterpret_cast<const void*>(where_addr));
+  } else if (count == kMaxSeqPatchLogs) {
+    LogInfo("seq_patch: log limit reached (%u rewrites); further matches counted silently.",
+            kMaxSeqPatchLogs);
+  }
 }
 
 }  // namespace
@@ -487,7 +506,11 @@ void SeqPatchDetourBody(void* stream, void* target) {
   }
 
   auto fn = reinterpret_cast<void (*)(void*, void*)>(g_seq_patch_trampoline);
-  if (fn != nullptr) fn(stream, target);
+  if (fn != nullptr) {
+    fn(stream, target);
+  } else {
+    LogWarn("seq: patch detour has no trampoline; original call skipped");
+  }
 }
 
 // --- Detour 2: the generic stream read primitive (FUN_1405A8040) -------------
@@ -549,7 +572,10 @@ void RunReadPatch(void* ctx) {
 
 void SeqReadDetourBody(void* stream, void* dst, unsigned n) {
   auto fn = reinterpret_cast<void (*)(void*, void*, unsigned)>(g_seq_read_trampoline);
-  if (fn == nullptr) return;
+  if (fn == nullptr) {
+    LogWarn("seq: read detour has no trampoline; read dropped");
+    return;
+  }
 
   const RuleTable* table = g_table.load(std::memory_order_acquire);
   // Fast path: no rules, nothing to do — just call the original. This is also

@@ -219,23 +219,6 @@ bool OwnerLooksLive(std::uintptr_t owner) {
   return p.live;
 }
 
-// The two-step usability rule - recent enough, then structurally alive - in one
-// place. The boolean accessor and HookVarOwnerLookup share it; the latter needs
-// stale vs dead separated for its refusal counters, hence the enum. `now` is
-// passed in so a table walk reads the frame count once.
-enum class OwnerState { Usable, Stale, Dead };
-
-OwnerState ClassifyOwner(const VarOwner& e, std::uint64_t now) {
-  if (e.owner == 0) return OwnerState::Dead;
-  if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) return OwnerState::Stale;
-  if (!OwnerLooksLive(e.owner)) return OwnerState::Dead;
-  return OwnerState::Usable;
-}
-
-bool OwnerUsable(const VarOwner& e) {
-  return ClassifyOwner(e, HookFrameCount()) == OwnerState::Usable;
-}
-
 void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t owner,
                     const char* method) {
   if (name == nullptr || owner == 0) return;
@@ -707,9 +690,18 @@ void FormatResult(std::uintptr_t res, char* out, std::size_t cap) {
   }
 }
 
+#ifndef NDEBUG
 int g_cpp_ret_diag = 0;    // one-shot: report the first call the harvest saw
 int g_cpp_stack_diag = 0;  // bounded: the first few real stack shapes
 constexpr int kMaxStackDiag = 8;
+constexpr int kMaxStackShapes = 32;
+char g_stack_shapes[kMaxStackShapes][160];
+int g_stack_shape_count = 0;
+#else
+// In release builds, these diagnostics are compiled out.
+constexpr int kMaxStackShapes = 0;
+constexpr int kMaxStackDiag = 0;
+#endif
 
 
 void DiagCaptureCppArgs(void* L, int nargs, CppCallSnapshot& out) {
@@ -740,10 +732,8 @@ void DiagCaptureCppArgs(void* L, int nargs, CppCallSnapshot& out) {
 // repeats of the same common method. It now prints each slot once, tagged with
 // whether it is an argument (`^`) or a result (`*`), and skips a shape it has
 // already logged. The dedup set is tiny and bounded.
-constexpr int kMaxStackShapes = 32;
-char g_stack_shapes[kMaxStackShapes][160];
-int g_stack_shape_count = 0;
 
+#ifndef NDEBUG
 void LogStackShape(const CppCallSnapshot& snap, int nargs, int ret,
                    std::intptr_t slots, std::uintptr_t base) {
   if (g_cpp_stack_diag >= kMaxStackDiag) return;
@@ -788,8 +778,15 @@ void LogStackShape(const CppCallSnapshot& snap, int nargs, int ret,
   LogInfo("cppstack[%d]:   slots (^=arg *=result): %s", id,
           (slots_txt[0] != '\0') ? slots_txt : "(none)");
 }
-
+#endif  // NDEBUG
+ 
+#ifndef NDEBUG
 void DiagProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap) {
+#else
+// Release build: no-op stub for the one-shot harvest diagnostic.
+void DiagProbeCppReturn(void* /*L*/, int /*nargs*/, int /*ret*/,
+                        const CppCallSnapshot& /*snap*/) {
+#endif
   if (L == nullptr) return;
   if (nargs < 3 || nargs > kMaxCppArgs) return;  // not a variable-call shape
   if (std::strstr(snap.method, "Variable") == nullptr) return;
@@ -878,6 +875,7 @@ void DiagProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap
     LogInfo("cppret[%d]: %s -> %s", g_cpp_ret_logged, key, value);
   }
 }
+#endif  // NDEBUG
 
 // The crash guard takes a plain `void(*)(void*)` body. This carries the engine
 // call and its return value across GuardRunRecoveringForeign().
@@ -958,10 +956,24 @@ std::uint64_t HookVarOwnerDeadCount() {
 }
 
 std::uint32_t HookVarOwnerLiveCount() {
-  std::lock_guard<std::mutex> lock(CppSigMutex());
+  // Snapshot under the lock, then run the liveness probes outside it: a single
+  // VirtualQuery can take hundreds of microseconds and must not stall the Lua
+  // thread's owner recording (see HookVarOwnerCollect).
+  VarOwner snap[kMaxVarOwners];
+  int count = 0;
+  {
+    std::lock_guard<std::mutex> lock(CppSigMutex());
+    count = g_var_owner_count;
+    for (int i = 0; i < count; ++i) snap[i] = g_var_owners[i];
+  }
+  const std::uint64_t now = HookFrameCount();
   std::uint32_t n = 0;
-  for (int i = 0; i < g_var_owner_count; ++i) {
-    if (OwnerUsable(g_var_owners[i])) ++n;
+  for (int i = 0; i < count; ++i) {
+    const VarOwner& e = snap[i];
+    if (e.owner == 0) continue;
+    if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) continue;
+    if (!OwnerLooksLive(e.owner)) continue;
+    ++n;
   }
   return n;
 }
@@ -1013,15 +1025,26 @@ std::uint32_t HookVarOwnerCollect(HookVarOwnerView* out, std::uint32_t cap,
 // table never carries a pointer the engine could fault on.
 bool HookVarOwnerAt(std::uint32_t index, HookVarOwnerView* out) {
   if (out == nullptr) return false;
-  std::lock_guard<std::mutex> lock(CppSigMutex());
-  if (index >= static_cast<std::uint32_t>(g_var_owner_count)) return false;
-  const VarOwner& e = g_var_owners[index];
-  if (!OwnerUsable(e)) return false;
-  out->service = e.service;
-  out->owner = e.owner;
-  out->hits = e.hits;
-  std::memcpy(out->name, e.name, sizeof(out->name));
-  std::memcpy(out->method, e.method, sizeof(out->method));
+  std::uintptr_t owner = 0;
+  HookVarOwnerView view{};
+  {
+    std::lock_guard<std::mutex> lock(CppSigMutex());
+    if (index >= static_cast<std::uint32_t>(g_var_owner_count)) return false;
+    const VarOwner& e = g_var_owners[index];
+    // owner == 0 and the TTL check are cheap and stay under the lock; the
+    // liveness probe (VirtualQuery) runs after the lock is dropped.
+    if (e.owner == 0) return false;
+    const std::uint64_t now = HookFrameCount();
+    if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) return false;
+    owner = e.owner;
+    view.service = e.service;
+    view.owner = e.owner;
+    view.hits = e.hits;
+    std::memcpy(view.name, e.name, sizeof(view.name));
+    std::memcpy(view.method, e.method, sizeof(view.method));
+  }
+  if (!OwnerLooksLive(owner)) return false;
+  *out = view;
   return true;
 }
 
@@ -1033,66 +1056,90 @@ bool HookVarOwnerAt(std::uint32_t index, HookVarOwnerView* out) {
 // while the lock is still held.
 bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner) {
   if (name == nullptr) return false;
-  bool refused = false;
-  bool refused_stale = false;
-  std::uint64_t refused_age = 0;
-  std::uintptr_t refused_owner = 0;
-  std::uintptr_t refused_service = 0;
-  char refused_name[80] = {0};
-  {
-    std::lock_guard<std::mutex> lock(CppSigMutex());
-    for (int i = 0; i < g_var_owner_count; ++i) {
-      VarOwner& e = g_var_owners[i];
-      if (e.service != service || std::strcmp(e.name, name) != 0) continue;
 
-      const std::uint64_t now = HookFrameCount();
-      // ClassifyOwner is the one predicate both accessors share (T16); owner == 0
-      // maps to Dead there, so there is no separate early-out here.
-      switch (ClassifyOwner(e, now)) {
-        case OwnerState::Stale:
-          ++g_var_owner_stale;
-          if (!e.refused_logged) {
-            e.refused_logged = true;
-            refused = true;
-            refused_stale = true;
-            refused_age = now - e.last_frame;
-            refused_owner = e.owner;
-            refused_service = e.service;
-            std::memcpy(refused_name, e.name, sizeof(refused_name));
-          }
-          break;
-        case OwnerState::Dead:
-          ++g_var_owner_dead;
-          if (!e.refused_logged) {
-            e.refused_logged = true;
-            refused = true;
-            refused_owner = e.owner;
-            refused_service = e.service;
-            std::memcpy(refused_name, e.name, sizeof(refused_name));
-          }
-          break;
-        case OwnerState::Usable:
-          if (owner != nullptr) *owner = e.owner;
-          return true;
+  // Snapshot the matching binding under the lock, then classify it OUTSIDE the
+  // lock. ClassifyOwner ends in OwnerLooksLive, which walks page tables; doing
+  // that while holding CppSigMutex would stall every CppCall that records an
+  // owner (HookVarOwnerCollect deliberately avoids liveness for this reason).
+  // If the entry changes during the liveness check (rare race), retry once.
+  std::uintptr_t found_owner = 0;
+  std::uint64_t found_last_frame = 0;
+  bool found = false;
+
+  for (int retry = 0; retry < 2; ++retry) {
+    {
+      std::lock_guard<std::mutex> lock(CppSigMutex());
+      for (int i = 0; i < g_var_owner_count; ++i) {
+        VarOwner& e = g_var_owners[i];
+        if (e.service != service || std::strcmp(e.name, name) != 0) continue;
+        found = true;
+        found_owner = e.owner;
+        found_last_frame = e.last_frame;
+        break;  // the first match decides
       }
-      break;  // the first match decides
     }
-  }
-  if (refused) {
-    if (refused_stale) {
-      LogInfo("cppvar: owner for \"%s\" is %llu frames old (ttl %llu); read refused "
-              "(svc=0x%llx)",
-              refused_name, static_cast<unsigned long long>(refused_age),
-              static_cast<unsigned long long>(kOwnerTtlFrames),
-              static_cast<unsigned long long>(refused_service));
-    } else {
-      LogInfo("cppvar: owner 0x%llx for \"%s\" is no longer a live object; read refused "
-              "(svc=0x%llx)",
-              static_cast<unsigned long long>(refused_owner), refused_name,
-              static_cast<unsigned long long>(refused_service));
+    if (!found) return false;
+
+    const std::uint64_t now = HookFrameCount();
+    const bool stale = found_owner != 0 && now > found_last_frame &&
+                       (now - found_last_frame) > kOwnerTtlFrames;
+    // owner == 0 maps to Dead without probing; otherwise the liveness check runs
+    // here, outside the lock.
+    const bool dead = found_owner == 0 || (!stale && !OwnerLooksLive(found_owner));
+    if (!dead && !stale) {
+      if (owner != nullptr) *owner = found_owner;
+      return true;
     }
+
+    // Re-lock to bump the counters and preserve the one-shot refusal report. If
+    // the binding changed while the probe ran, retry (unless this is the last attempt).
+    bool refused = false;
+    const bool refused_stale = stale;
+    const std::uint64_t refused_age = stale ? (now - found_last_frame) : 0;
+    const std::uintptr_t refused_owner = found_owner;
+    const std::uintptr_t refused_service = service;
+    char refused_name[80] = {0};
+    std::snprintf(refused_name, sizeof(refused_name), "%s", name);
+    {
+      std::lock_guard<std::mutex> lock(CppSigMutex());
+      for (int i = 0; i < g_var_owner_count; ++i) {
+        VarOwner& e = g_var_owners[i];
+        if (e.service != service || std::strcmp(e.name, name) != 0) continue;
+        // If the entry changed during our liveness check, retry from the start.
+        if (e.owner != found_owner || e.last_frame != found_last_frame) {
+          if (retry == 0) break;  // will retry due to loop
+          return false;  // last attempt, give up
+        }
+        if (stale) {
+          ++g_var_owner_stale;
+        } else {
+          ++g_var_owner_dead;
+        }
+        if (!e.refused_logged) {
+          e.refused_logged = true;
+          refused = true;
+        }
+        break;
+      }
+    }
+    if (refused) {
+      if (refused_stale) {
+        LogInfo("cppvar: owner for "%s" is %llu frames old (ttl %llu); read refused "
+                "(svc=0x%llx)",
+                refused_name, static_cast<unsigned long long>(refused_age),
+                static_cast<unsigned long long>(kOwnerTtlFrames),
+                static_cast<unsigned long long>(refused_service));
+      } else {
+        LogInfo("cppvar: owner 0x%llx for "%s" is no longer a live object; read refused "
+                "(svc=0x%llx)",
+                static_cast<unsigned long long>(refused_owner), refused_name,
+                static_cast<unsigned long long>(refused_service));
+      }
+    }
+    // If we get here and the entry didn't change, we're done.
+    return false;
   }
-  return false;
+  return false;  // Retry exhausted
 }
 
 void LogCppCallCensus(int top_n) {
