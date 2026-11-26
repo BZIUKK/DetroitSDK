@@ -1,257 +1,288 @@
--- ContentRestored: unlock the Police Works "Waiting For Hank" THANKS choice.
+-- ContentRestored: restore two choice unlocks that shipped content never grants.
 --
--- The THANKS choice record carries three condition slots. The game gates the
--- DESK option with slot A, and the shipped THANKS record leaves slot A empty
--- (no availability condition) while putting `(bHankHelpedInterrogation) ==
--- (false)` in slot C. Nothing ever sets the flag, so that condition is always
--- true and THANKS is offered on every run.
+-- 1) Police Works, "Waiting For Hank" - THANKS
+--    A choice record carries three condition slots, in file order: Visible,
+--    Default, Locked. THANKS ships with Visible=true, Default=true and
+--    Locked=(bHankHelpedInterrogation)==false, so it is always visible and
+--    permanently greyed out: nothing in normal play writes the flag (only the
+--    "CrossScene 01" debug cheat does). The flag is declared by the Police
+--    Works bank and lives on GO_d219b70d2142240, which does not exist in The
+--    Interrogation, so the write has to happen in Police Works. The mod latches
+--    the branch the game itself uses for Hank's intervention (topJauge_Hanksave)
+--    and keeps the outcome in mods/ContentRestored/state.cfg as "hanksave", so a
+--    session boundary cannot lose it. The value is cleared when The Interrogation
+--    starts, which is the only place a replay can reset it: the conclusion switch
+--    is reused by later steps (TopStressTo50, ...), so their values say nothing
+--    about the rescue.
 --
--- This mod fills THANKS slot A with the bank's *node* for
--- `(bHankHelpedInterrogation) == (true)` (the sibling of the node in slot C),
--- and also swaps slot C to the same node so both slots agree.
--- Nothing on disk is modified.
+-- 2) Russian Roulette, Amanda's garden - DEVIANT
+--    CHOICE02_DEVIANT ships locked by GM 0501CRuppertIDFound == false. That
+--    global is read by the garden sequence but never written: the fake ID clue
+--    in The Nest (zShelterCardID) only sets its scene-local "examined" flag,
+--    while the diary (zShelterPoster) and the RA9 signs (zShelterWritings)
+--    both set their cross-scene GM. The mod adds that missing write when the
+--    ID clue reports examined, on the shared GM holder GO_15d77ed32e94a855
+--    like the other clues, and remembers it in state.cfg as "rupertid". The
+--    engine persists the global with the save; the remembered bit only restores
+--    it when the loaded save predates the clue (chapter select, older checkpoint).
 --
--- The offset form is required: the parser reads the ids 4 bytes at a time, so a
--- contiguous 17-byte pattern rule can never match. See docs/sequence-patch.md
--- for the entry layout and the verification rules.
+-- Neither restore patches a SEQUENCE or replaces a shipped script: both add
+-- just the write the content is missing, and both only act in the chapter that
+-- can observe the outcome. No unconditional unlock is installed.
 --
 -- This file is the entry point of a folder mod: every .lua under
--- mods\ContentRestored runs under the same mod name ("ContentRestored"), and
--- unloading/renaming the folder releases the rules below.
+-- mods\ContentRestored runs under the same mod name ("ContentRestored").
 
-local ENTRY_SIZE = 177086         -- fileID 10168, uncompressed entry size
-
--- THANKS record (choice table count 4 @0x538e, name length @0x5467, record
--- 0x5491):
---   +8  slot A flag (already 1)   +9  slot A payload: alias id + condition id
---   +25 slot B flag (1, empty)    +43 slot C flag (1)
---   +44 slot C payload: alias id + condition id
-local SLOT_A_OFFSET = 0x549A      -- 16-byte slot A payload (shipped: zeros)
-local SLOT_C_ID_OFFSET = 0x54C5   -- 8-byte condition id in slot C
-
-local ALIAS = "f65f9b15b5a649a9"            -- "Expressions - Alias" namespace
-local SHIPPED_ID = "9b02d3a93db84d84"       -- node: bHankHelpedInterrogation == false
-local LIVE_ID = "5cd47534348169c0"          -- node: bHankHelpedInterrogation == true
-local EMPTY_SLOT = string.rep("00", 16)
-
--- The ids are *nodes* in the bank expression graph (tag 89 73 41 fd 08), not
--- bare expressions: the slot's first id names the alias container and the
--- second is resolved inside it. The two nodes are siblings - same record shape,
--- same child slot - and their child expressions are `== (false)` and
--- `== (true)` respectively.
-if DBH.Sequence.Patch(ENTRY_SIZE, SLOT_A_OFFSET, EMPTY_SLOT, ALIAS .. LIVE_ID) then
-  DBH.Log("ContentRestored: SEQUENCE 10168 THANKS availability condition enabled")
-else
-  DBH.Log("ContentRestored: could not register the THANKS availability rule")
-end
-
-if DBH.Sequence.Patch(ENTRY_SIZE, SLOT_C_ID_OFFSET, SHIPPED_ID, LIVE_ID) then
-  DBH.Log("ContentRestored: SEQUENCE 10168 THANKS slot C condition inverted")
-else
-  DBH.Log("ContentRestored: could not register the THANKS slot C rule")
-end
-
--- The game never writes bHankHelpedInterrogation during normal play (only the
--- "CrossScene 01" debug cheat does). `bHankHelpedInterrogation` is declared by
--- the Police Works scene bank (GAME_OBJECT_GROUP 739 / fileID 4577) and only
--- exists once that scene is loaded: a write from The Interrogation's scripts
--- is silently ignored, which is why the earlier in-script flag write never
--- showed up. So the value is carried across the chapter boundary in mod state
--- instead: watch the interrogation's own conclusion switch for the branch the
--- game uses for Hank's intervention, then write the flag in Police Works, where
--- the variable is known.
---
--- The write is verified with a readback instead of trusting SetBool: the bridge
--- reports success whenever the engine call does not throw, and the scene
--- rebuilds its variable container while a chapter loads. The watcher therefore
--- keeps checking for the whole chapter, rewrites if the value drifts, and only
--- logs a stable value once GetBool agrees.
---
--- Writing every Police Works entry (true or false) also makes replays
--- deterministic: an interrogation run without the intervention clears a stale
--- `true` from an earlier run in the same save. Loading Police Works directly
--- (chapter select) after leaving the chapter is left untouched.
 local CHAPTER_INTERRO = "0401C The Interrogation"
 local CHAPTER_POLICE = "0301C Police Works"
+local CHAPTER_NEST = "0501C The Nest"
+local CHAPTER_GARDEN = "0601C Russian Roulette"
 
--- DBH.Game.GetChapterId()/GetSceneName() return the chapter of the last save
--- path, not the live scene: game_state.cpp only updates them when the save
--- system writes Game/Chapters/... or Game/Checkpoints/... . During normal play
--- the value can stay on the previous chapter while the next one is already
--- running, so the watcher never saw Police Works. Read GM strSceneName
--- directly instead; the storyboard sets it to the label of the scene it
--- launches ("0401C The Interrogation", "0301C Police Works"). The save-path
--- chapter is kept only for the diagnostic log line.
+-- DBH.Game.GetChapterId()/GetSceneName() report the chapter of the last save
+-- path, not the live scene (game_state.cpp only updates them when the save
+-- system writes Game/Chapters/... or Game/Checkpoints/...), so they lag by a
+-- whole chapter. Read GM strSceneName instead: the storyboard writes it to the
+-- label of the scene it launches.
 local SCENE_VAR = "e0ceec34-3cc2-4ae8-b5b2-bd7477dc9fed" -- GM strSceneName
 local SCENE_OBJ = "GO_4d4a19cbbd3d106e"                  -- storyboard variable holder
 
-local SWITCH_VAR = "b75dfad0-7e30-45d7-8601-73294d43731c" -- conclusion branch string
-local SWITCH_OBJ = "GO_2e6ee68a2ba03afa"                  -- ZInterrogationDoor object
-local HANK_BRANCH = "topJauge_Hanksave"                   -- Hank intervenes for Connor
-local RESET_BRANCH = "ResetCloth_Hank"                    -- conclusion (re)starts
+-- Interrogation switch (ZInterrogationDoor). It holds one branch name at a
+-- time: the room choice being played before the conclusion, then the
+-- conclusion result. HANK_BRANCH is the "Hank saves Connor" case, the only one
+-- that means the intervention happened.
+local SWITCH_VAR = "b75dfad0-7e30-45d7-8601-73294d43731c"
+local SWITCH_OBJ = "GO_2e6ee68a2ba03afa"
+local HANK_BRANCH = "topJauge_Hanksave"
 
 local FLAG = "5585cafa-d839-433c-b476-decbae0b0b6f"       -- bHankHelpedInterrogation
 local POLICE_OBJ = "GO_d219b70d2142240"                   -- Police Works variable holder
 
--- Do not touch the variable container while Police Works is still loading: the
--- engine rebuilds it during the transition (docs/dbh-namespace.md 4.1). The
--- sequence itself only streams about 12 s after chapter entry, so a short
--- settle delay is free. Reads stay on every frame; GetBool returning nil is
--- treated as "not there yet" and keeps the write back a little longer.
-local WRITE_SETTLE_FRAMES = 180
-local WRITE_RETRY_FRAMES = 15
-local NIL_DISARM_FRAMES = 120
+-- The Nest: zShelterCardID sets CLUE_VAR when the fake ID movie ends; the
+-- garden reads ID_FLAG through the shared cross-scene GM holder.
+local CLUE_VAR = "028d2932-438c-4e98-984c-8077e5feb8d0"   -- "CardID examined"
+local CLUE_OBJ = "GO_7fef79180c4315de"
+local ID_FLAG = "ff98405d-b412-4ddf-b370-1e0ee264747e"    -- GM 0501CRuppertIDFound
+local GM_OBJ = "GO_15d77ed32e94a855"                      -- cross-scene GM holder
 
-local last_scene = nil
-local nil_frames = 0
-local armed = false
-local hank_helped = false
-local police_frames = 0
-local stable_value = nil
-local last_write_frame = -1000
-local wait_logged = false
-local write_error_logged = false
-local drift_logged = false
-local stuck_logged_at = 0
+-- Do not touch the Police Works variable container while the chapter is still
+-- loading: the engine rebuilds it during the transition (docs/dbh-namespace.md
+-- 4.1). The desk conversation only becomes available long after entry, so a
+-- short settle delay costs nothing. A nil read means "not built yet".
+local SETTLE_FRAMES = 120 -- ~2 s at 60 fps
+
+local CFG_NAME = "ContentRestored/state.cfg"
+local CFG_HEADER = table.concat({
+  "-- ContentRestored state",
+  "-- hanksave = true when Hank intervened in The Interrogation.",
+  "-- rupertid = true when the fake ID clue was examined in The Nest.",
+  "-- Written by the mod; delete the file to forget both outcomes.",
+}, "\n")
 
 local function log(message)
   DBH.Log("ContentRestored: " .. message)
 end
 
-if DBH.OnFrame and DBH.Game and DBH.Game.Vars then
-  DBH.OnFrame(function()
-    -- Save-path chapter: diagnostic only, it lags the live scene.
-    local chapter = DBH.Game.GetChapterId and DBH.Game.GetChapterId() or nil
-    if chapter == "" then
-      chapter = nil
-    end
-
-    -- Live scene label written by the storyboard when it launches a scene.
-    -- It can be nil before the first launch and briefly during a transition;
-    -- only a long nil stretch counts as leaving the story.
-    local scene = nil
-    local scene_ok, scene_value = pcall(DBH.Game.Vars.GetString, SCENE_VAR, SCENE_OBJ)
-    if scene_ok and type(scene_value) == "string" and scene_value ~= "" then
-      scene = scene_value
-    end
-    if scene == nil then
-      nil_frames = nil_frames + 1
-      if nil_frames > NIL_DISARM_FRAMES then
-        armed = false
-        stable_value = nil
-        last_scene = nil
-      end
-      return
-    end
-    nil_frames = 0
-
-    if scene ~= last_scene then
-      log("scene=" .. scene .. " (save-path chapter=" .. tostring(chapter) .. ")")
-      if scene == CHAPTER_INTERRO then
-        armed = true
-        hank_helped = false
-        police_frames = 0
-        stable_value = nil
-        wait_logged = false
-        write_error_logged = false
-        drift_logged = false
-        stuck_logged_at = 0
-        log("The Interrogation started; waiting for the Hank branch")
-      elseif scene == CHAPTER_POLICE then
-        police_frames = 0
-        stable_value = nil
-        wait_logged = false
-        write_error_logged = false
-        drift_logged = false
-        stuck_logged_at = 0
-        if armed then
-          log("Police Works entered; confirming bHankHelpedInterrogation")
-        end
-      else
-        -- Left the interrogation without reaching Police Works, or left Police
-        -- Works. Forget the run so a later chapter-select load is not written.
-        armed = false
-        police_frames = 0
-        stable_value = nil
-      end
-      last_scene = scene
-    end
-
-    if scene == CHAPTER_INTERRO then
-      local ok, value = pcall(DBH.Game.Vars.GetString, SWITCH_VAR, SWITCH_OBJ)
-      if ok and type(value) == "string" then
-        if value == HANK_BRANCH then
-          if not hank_helped then
-            hank_helped = true
-            log("Hank intervened (topJauge_Hanksave)")
-          end
-        elseif value == RESET_BRANCH and hank_helped then
-          hank_helped = false
-          log("conclusion restarted; Hank intervention cleared")
-        end
-      end
-      return
-    end
-
-    if scene ~= CHAPTER_POLICE or not armed then
-      return
-    end
-
-    police_frames = police_frames + 1
-
-    local ok, current = pcall(DBH.Game.Vars.GetBool, FLAG, POLICE_OBJ)
-    if not ok then
-      if not wait_logged then
-        wait_logged = true
-        log("waiting for the Police Works variable container")
-      end
-      return
-    end
-
-    if current == hank_helped then
-      if stable_value ~= hank_helped then
-        stable_value = hank_helped
-        log("bHankHelpedInterrogation = " .. tostring(hank_helped) ..
-            " (readback=" .. tostring(current) .. ")")
-      end
-      return
-    end
-
-    if stable_value ~= nil and not drift_logged then
-      drift_logged = true
-      log("bHankHelpedInterrogation drifted to " .. tostring(current) ..
-          "; rewriting " .. tostring(hank_helped))
-    end
-
-    -- Give the scene time to finish building its container. A nil readback
-    -- means the variable is not there yet either, so keep waiting a little.
-    if police_frames < WRITE_SETTLE_FRAMES then
-      return
-    end
-    if current == nil and police_frames < WRITE_SETTLE_FRAMES * 2 then
-      return
-    end
-    if police_frames - last_write_frame < WRITE_RETRY_FRAMES then
-      return
-    end
-
-    last_write_frame = police_frames
-    local wrote, written, why = pcall(DBH.Game.Vars.SetBool, FLAG, POLICE_OBJ, hank_helped)
-    if (not wrote) or written == false then
-      if not write_error_logged then
-        write_error_logged = true
-        log("could not write bHankHelpedInterrogation: " ..
-            tostring((not wrote) and written or why))
-      end
-    end
-
-    if stable_value == nil and police_frames >= WRITE_SETTLE_FRAMES * 2 and
-       police_frames - stuck_logged_at >= 1800 then
-      stuck_logged_at = police_frames
-      log("bHankHelpedInterrogation still reads " .. tostring(current) ..
-          " (want " .. tostring(hank_helped) .. "); still retrying")
-    end
-  end)
-else
-  log("DBH.OnFrame/DBH.Game.Vars missing; THANKS stays locked")
+-- Persisted outcome. DBH.Config coerces values to the type of the default, so
+-- an edited file cannot turn this into a string or number. When the API is
+-- missing the mod still works for the session, it just forgets on quit.
+local state = { hanksave = false, rupertid = false }
+local have_config = DBH.Config and DBH.Config.Load and DBH.Config.Save
+if have_config then
+  local ok, loaded = pcall(DBH.Config.Load, CFG_NAME,
+      { hanksave = false, rupertid = false }, CFG_HEADER)
+  if ok and type(loaded) == "table" then
+    state.hanksave = loaded.hanksave == true
+    state.rupertid = loaded.rupertid == true
+  end
 end
+
+local function save_state()
+  if not have_config then
+    return
+  end
+  local ok, saved = pcall(DBH.Config.Save, CFG_NAME, state, CFG_HEADER)
+  if not ok or saved == false then
+    log("could not save " .. CFG_NAME)
+  end
+end
+
+local V = DBH.Game and DBH.Game.Vars
+if not (DBH.OnFrame and V and V.GetString and V.GetBool and V.SetBool) then
+  log("DBH.OnFrame/DBH.Game.Vars missing; nothing restored")
+  return
+end
+
+local last_scene = nil
+local police_frames = 0
+local garden_frames = 0
+local thanks_reported = nil      -- last value whose write was logged
+local thanks_failed = false      -- this visit already reported a failed write
+local rupert_reported = false    -- this visit already reported a restore attempt
+local nest_state = "waiting"     -- "waiting" | "written" | "failed"
+
+local function set_hank_helped(value, branch)
+  if state.hanksave == value then
+    return
+  end
+  state.hanksave = value
+  save_state()
+  if value then
+    log("Hank intervened (" .. branch .. "); saved")
+  else
+    log("Hank intervention cleared (" .. branch .. ")")
+  end
+end
+
+local function watch_conclusion()
+  local ok, value = pcall(V.GetString, SWITCH_VAR, SWITCH_OBJ)
+  if not ok or type(value) ~= "string" or value == "" then
+    return -- no decision yet; an empty switch must not erase a saved outcome
+  end
+  -- The switch is reused by later conclusion steps (TopStressTo50 and friends),
+  -- so a non-intervention value says nothing about the rescue. Latch only; the
+  -- outcome is cleared when the chapter starts, which is where a replay resets.
+  if value == HANK_BRANCH then
+    set_hank_helped(true, value)
+  end
+end
+
+-- Keep the engine flag equal to the observed outcome, in both directions. The
+-- write is only attempted once the container answers, and it retries on later
+-- frames if the engine dropped it (scene reload, save restore).
+local function reconcile_thanks()
+  local ok, current = pcall(V.GetBool, FLAG, POLICE_OBJ)
+  if not ok or current == nil then
+    return -- container not built yet
+  end
+  if current == state.hanksave then
+    return
+  end
+  local wrote, result, why = pcall(V.SetBool, FLAG, POLICE_OBJ, state.hanksave)
+  if wrote and result ~= false then
+    if thanks_reported ~= state.hanksave then
+      thanks_reported = state.hanksave
+      log("bHankHelpedInterrogation = " .. tostring(state.hanksave))
+    end
+  elseif not thanks_failed then
+    thanks_failed = true
+    log("could not write bHankHelpedInterrogation: " .. tostring(why or result))
+  end
+end
+
+local function remember_rupert_id(reason)
+  if state.rupertid then
+    return
+  end
+  state.rupertid = true
+  save_state()
+  log("rupertid=true (" .. reason .. "); saved")
+end
+
+-- The fake ID is the one clue whose script never writes its cross-scene GM.
+-- Mirror what the diary and RA9 clues do: set it once the clue reports
+-- examined, on the same shared holder, and remember it in state.cfg.
+local function watch_clue()
+  local ok, examined = pcall(V.GetBool, CLUE_VAR, CLUE_OBJ)
+  if not ok or examined ~= true then
+    return
+  end
+  local ok2, current = pcall(V.GetBool, ID_FLAG, GM_OBJ)
+  if not ok2 or current == nil then
+    return
+  end
+  if current == true then
+    if nest_state == "waiting" then
+      nest_state = "written"
+      log("fake ID clue examined; GM 0501CRuppertIDFound already set")
+    end
+    remember_rupert_id("clue already set")
+    return
+  end
+  local wrote, result, why = pcall(V.SetBool, ID_FLAG, GM_OBJ, true)
+  if wrote and result ~= false then
+    if nest_state ~= "written" then
+      nest_state = "written"
+      log("fake ID clue examined; GM 0501CRuppertIDFound = true")
+    end
+    remember_rupert_id("clue examined")
+  elseif nest_state ~= "failed" then
+    nest_state = "failed"
+    log("could not write GM 0501CRuppertIDFound: " .. tostring(why or result))
+  end
+end
+
+-- The garden only reads the clue flag. If the save the player loaded predates
+-- the clue (chapter select, older checkpoint), re-apply the remembered value so
+-- CHOICE02_DEVIANT still unlocks. A flag found set without a remembered value
+-- means the clue was examined before this mod existed: adopt it.
+local function reconcile_rupert()
+  local ok, current = pcall(V.GetBool, ID_FLAG, GM_OBJ)
+  if not ok or current == nil then
+    return
+  end
+  if current == true then
+    remember_rupert_id("garden sees the clue set")
+    return
+  end
+  if not state.rupertid then
+    return
+  end
+  local wrote, result, why = pcall(V.SetBool, ID_FLAG, GM_OBJ, true)
+  if wrote and result ~= false then
+    if not rupert_reported then
+      rupert_reported = true
+      log("GM 0501CRuppertIDFound restored from " .. CFG_NAME)
+    end
+  elseif not rupert_reported then
+    rupert_reported = true
+    log("could not restore GM 0501CRuppertIDFound: " .. tostring(why or result))
+  end
+end
+
+log("loaded; hanksave=" .. tostring(state.hanksave) ..
+    " rupertid=" .. tostring(state.rupertid) ..
+    (have_config and " (persisted)" or " (session only)"))
+
+DBH.OnFrame(function()
+  local ok, scene = pcall(V.GetString, SCENE_VAR, SCENE_OBJ)
+  if not ok or type(scene) ~= "string" or scene == "" then
+    return -- main menu / between scenes; keep the last known scene
+  end
+
+  if scene ~= last_scene then
+    last_scene = scene
+    police_frames = 0
+    garden_frames = 0
+    thanks_failed = false
+    rupert_reported = false
+    nest_state = "waiting"
+    log("scene=" .. scene)
+    -- A new interrogation run invalidates the previous outcome. Clearing here
+    -- (not on every non-intervention branch) keeps a replay that fails the
+    -- rescue locked without erasing a result the switch has since overwritten.
+    if scene == CHAPTER_INTERRO then
+      set_hank_helped(false, "chapter start")
+    elseif scene == CHAPTER_POLICE then
+      log("Police Works entered; bHankHelpedInterrogation wants " ..
+          tostring(state.hanksave))
+    elseif scene == CHAPTER_GARDEN then
+      log("Russian Roulette entered; rupertid=" .. tostring(state.rupertid))
+    end
+  end
+
+  if scene == CHAPTER_INTERRO then
+    watch_conclusion()
+  elseif scene == CHAPTER_POLICE then
+    police_frames = police_frames + 1
+    if police_frames > SETTLE_FRAMES then
+      reconcile_thanks()
+    end
+  elseif scene == CHAPTER_NEST then
+    watch_clue()
+  elseif scene == CHAPTER_GARDEN then
+    garden_frames = garden_frames + 1
+    if garden_frames > SETTLE_FRAMES then
+      reconcile_rupert()
+    end
+  end
+end)
