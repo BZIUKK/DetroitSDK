@@ -28,10 +28,18 @@ std::atomic<std::uint64_t> g_total{0};
 // registry lock and the (much more expensive) guard frame around it. The task
 // event fires ~144 times per frame, so this is the hot case.
 std::atomic<std::size_t> g_type_subs[kEventTypeCount];
+// Cleared by EventsBeginShutdown so in-flight detours stop delivering during
+// teardown. Subscriptions remain valid; publishes just become no-ops.
+std::atomic<bool> g_publish_enabled{true};
 
 }  // namespace
 
+void EventsBeginShutdown() {
+  g_publish_enabled.store(false, std::memory_order_release);
+}
+
 void EventsShutdown() {
+  g_publish_enabled.store(false, std::memory_order_release);
   std::lock_guard<std::mutex> lock(g_lock);
   g_sub_count = 0;
   for (auto& n : g_type_subs) n.store(0, std::memory_order_release);
@@ -74,6 +82,7 @@ bool EventsUnsubscribe(std::uint32_t type, EventFn fn, void* user) {
 
 void EventsPublish(const Event& ev) {
   if (ev.type == kEventNone || ev.type >= kEventTypeCount) return;
+  if (!g_publish_enabled.load(std::memory_order_acquire)) return;
   g_counts[ev.type].fetch_add(1, std::memory_order_relaxed);
   g_total.fetch_add(1, std::memory_order_relaxed);
 

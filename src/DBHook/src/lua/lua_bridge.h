@@ -36,6 +36,11 @@ void LuaBridgeOnCppCall(void* L);
 // state captured at bootstrap. Independent of script activity.
 void LuaBridgeOnFrame(std::uint64_t frame);
 
+// Called when the frame-dispatcher hook is disabled (DBHook_SetHookMask). The
+// CppCall fast path stops trusting the frame source and falls back to ticking
+// from CppCalls instead of freezing every mod callback.
+void LuaBridgeOnFrameSourceDisabled();
+
 // True while a mod callback (or a mod's top-level chunk) is on the stack. The
 // CppCall detour uses this to decide whether a fault inside the engine may be
 // recovered as a Lua error (a mod issued it) or must be left to the game.

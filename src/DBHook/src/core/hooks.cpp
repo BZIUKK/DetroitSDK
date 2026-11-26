@@ -79,14 +79,20 @@ struct FramePerf {
   std::uint64_t lua_us = 0;
   std::uint64_t lua_max_us = 0;
   std::uint64_t lua_last_us = 0;
-  std::uint64_t owner_last_us = 0;
-  std::uint64_t poll_last_us = 0;
+  // Written by HookPerfNoteOwner/HookPerfNotePoll, which run on the Lua thread,
+  // and reset by FramePerfBegin on the frame thread. Atomic so `perf_log=1`
+  // does not introduce a data race when those threads differ.
+  std::atomic<std::uint64_t> owner_last_us{0};
+  std::atomic<std::uint64_t> poll_last_us{0};
   std::uint64_t prev_cpp = 0;
   std::uint64_t prev_cpp_frame = 0;
   std::uint64_t prev_tasks = 0;
   std::uint64_t prev_audio = 0;
 };
 FramePerf g_frame_perf;
+// Throttles the per-slow-frame warning so a sustained stutter does not force a
+// log flush every frame.
+std::uint64_t g_last_slow_log_ms = 0;
 
 bool PerfEnabled() {
   static const bool enabled = ConfigGetBool("perf_log", "DBH_PERF_LOG", false);
@@ -145,12 +151,20 @@ void FramePerfBegin(std::uint32_t frame) {
     if (us > 1000000) us = 1000000;  // clamped: loading screens are not stutter
     const std::uint64_t cpp_now = g_cpp_call_count.load(std::memory_order_relaxed);
     if (us >= 33000) {
-      LogWarn("perf: slow frame %u: %llu us; lua=%llu us owner=%llu us poll=%llu us cpp=+%llu",
-              frame, static_cast<unsigned long long>(us),
-              static_cast<unsigned long long>(g_frame_perf.lua_last_us),
-              static_cast<unsigned long long>(g_frame_perf.owner_last_us),
-              static_cast<unsigned long long>(g_frame_perf.poll_last_us),
-              static_cast<unsigned long long>(cpp_now - g_frame_perf.prev_cpp_frame));
+      // Rate-limit: LogWarn flushes the async log, so an unthrottled warning
+      // would turn a 20 fps stutter into ~20 disk flushes per second.
+      const std::uint64_t now_ms = GetTickCount64();
+      if (now_ms - g_last_slow_log_ms >= 5000) {
+        g_last_slow_log_ms = now_ms;
+        LogWarn("perf: slow frame %u: %llu us; lua=%llu us owner=%llu us poll=%llu us cpp=+%llu",
+                frame, static_cast<unsigned long long>(us),
+                static_cast<unsigned long long>(g_frame_perf.lua_last_us),
+                static_cast<unsigned long long>(
+                    g_frame_perf.owner_last_us.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(
+                    g_frame_perf.poll_last_us.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(cpp_now - g_frame_perf.prev_cpp_frame));
+      }
     }
     g_frame_perf.prev_cpp_frame = cpp_now;
     g_frame_perf.samples[g_frame_perf.count++] = static_cast<std::uint32_t>(us);
@@ -161,8 +175,8 @@ void FramePerfBegin(std::uint32_t frame) {
   }
   g_frame_perf.last = now;
   g_frame_perf.lua_begin = now;
-  g_frame_perf.owner_last_us = 0;
-  g_frame_perf.poll_last_us = 0;
+  g_frame_perf.owner_last_us.store(0, std::memory_order_relaxed);
+  g_frame_perf.poll_last_us.store(0, std::memory_order_relaxed);
 }
 
 void FramePerfLuaEnd() {
@@ -591,6 +605,11 @@ void SetHookMask(unsigned mask) {
   // Report what is enabled now, not what was requested: the guard is whatever
   // GuardSetEnabled left in place, and the hook bits come from the engine.
   const unsigned applied = HookMask();
+  if ((applied & kHookFrameDispatcher) == 0) {
+    // No frame source any more: let the Lua bridge fall back to the CppCall
+    // cadence instead of trusting a tick that will never arrive.
+    LuaBridgeOnFrameSourceDisabled();
+  }
   LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
           "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u audio=%u "
           "seqpatch=%u)",
@@ -608,10 +627,10 @@ unsigned HookMask() {
 }
 
 void HookPerfNoteOwner(std::uint64_t us) {
-  if (PerfEnabled()) g_frame_perf.owner_last_us = us;
+  if (PerfEnabled()) g_frame_perf.owner_last_us.store(us, std::memory_order_relaxed);
 }
 void HookPerfNotePoll(std::uint64_t us) {
-  if (PerfEnabled()) g_frame_perf.poll_last_us = us;
+  if (PerfEnabled()) g_frame_perf.poll_last_us.store(us, std::memory_order_relaxed);
 }
 
 }  // namespace dbh

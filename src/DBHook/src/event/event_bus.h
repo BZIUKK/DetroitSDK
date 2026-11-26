@@ -37,6 +37,11 @@ constexpr std::size_t kEventMaxSubscribers = 64;
 
 void EventsShutdown();
 
+// Stop delivering events while teardown is in progress. Called after the hooks
+// are removed but before the plugin host shuts down, so an already-entered
+// detour cannot publish into a plugin whose shutdown callback has run.
+void EventsBeginShutdown();
+
 // Subscribe/unsubscribe `fn` for `type`. Returns false on bad input or a full
 // table. Subscriptions are process-wide and may be added from any thread.
 bool EventsSubscribe(std::uint32_t type, EventFn fn, void* user);

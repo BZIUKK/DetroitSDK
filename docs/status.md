@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.13.1`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.13.2`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -202,6 +202,8 @@ the code wins — and `tools/check_docs.py` will flag it.
   `DBH.SetGlobalVariable` with no external file. Undocumented script features
   now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
   `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
+
+- **0.13.2** — **resilience and allocation cleanup.** The Lua bridge now keeps ticking from the CppCall cadence when the frame-dispatcher hook is disabled (or stalls) instead of freezing every mod callback, and checks a shutdown flag so an in-flight detour cannot enter Lua after teardown. Shutdown now removes hooks first and stops event delivery before the plugin host and Lua bridge are torn down. `FramePerf`'s owner/poll timings are atomic, and slow-frame warnings are throttled to one per 5 s so a stutter no longer forces a log flush per frame. The per-frame dispatch loop snapshots subscriber keys into reusable tables instead of allocating a table per entry, `DBH.File.Write` is capped at 16 MB, the mods directory is resolved once, and `DBHook_TargetLabel` reports the version entry actually resolved.
 
 - **0.13.1** — **tick-cache crash fix.** The cached frame-dispatch chunk is now read from the correct Lua stack slot (`top - 16`), so `DBH._tick` no longer receives a stale function pointer and crashes in the engine's closure setup. This release also bundles the 0.13.0 review fixes: the guard compile flags now apply to the real `guard.cpp`, CppCall diagnostics and GameState parsing are corrected, the asm thunks preserve SSE registers, Lua memory writes are page-safe, plugin subscriptions are tracked accurately, and the mod loader validates paths and quarantine state more carefully.
 

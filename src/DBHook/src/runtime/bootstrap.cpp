@@ -24,6 +24,9 @@ namespace dbh {
 namespace {
 
 std::atomic<bool> g_shutdown{false};
+// Label of the version-DB entry this session actually resolved, published for
+// DBHook_TargetLabel. Empty until Bootstrap identifies the host build.
+std::atomic<const char*> g_target_label{""};
 // Serializes the whole lifecycle. Bootstrap can be mid-install when the launcher
 // (or DllMain's teardown path) asks for shutdown; without this, hooks could be
 // installed after MinHook was uninitialized and the log closed underneath the
@@ -49,8 +52,12 @@ void ShutdownLocked() {
           static_cast<unsigned long long>(HookCppCallCount()),
           static_cast<unsigned long long>(HookLuaLoadCount()),
           static_cast<unsigned long long>(GuardFaultCount()));
-  PluginHostShutdown();
+  // Order matters: stop producing first (RemoveHooks), then stop delivering
+  // (EventsBeginShutdown), then tear down the consumers. An in-flight detour
+  // that already entered cannot reach a plugin whose shutdown callback has run.
   RemoveHooks();
+  EventsBeginShutdown();
+  PluginHostShutdown();
   LuaBridgeShutdown();
   HooksShutdown();
   EventsShutdown();
@@ -130,6 +137,7 @@ void Bootstrap(HMODULE self) {
 
   const std::uintptr_t base = MainModuleBase();
   LogInfo("bootstrap: using version entry '%s'", tv->label);
+  g_target_label.store(tv->label, std::memory_order_release);
 
   Runtime rt;
   const bool core_ok = ResolveRuntime(base, *tv, rt);
@@ -240,6 +248,10 @@ void RequestShutdown() {
     return;
   }
   ShutdownLocked();
+}
+
+const char* ResolvedTargetLabel() {
+  return g_target_label.load(std::memory_order_acquire);
 }
 
 }  // namespace dbh

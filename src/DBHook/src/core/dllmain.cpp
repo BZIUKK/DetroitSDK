@@ -44,8 +44,7 @@ extern "C" __declspec(dllexport) const char* DBHook_SdkVersion(void) {
 }
 
 extern "C" __declspec(dllexport) const char* DBHook_TargetLabel(void) {
-  const dbhsdk::TargetVersion* tv = dbhsdk::KnownTargetVersion();
-  return (tv != nullptr) ? tv->label : "";
+  return dbh::ResolvedTargetLabel();
 }
 
 // Engine frame counter last seen by the dispatcher (0 before the first frame).

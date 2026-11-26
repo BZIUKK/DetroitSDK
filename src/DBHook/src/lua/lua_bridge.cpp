@@ -124,6 +124,14 @@ std::atomic<DWORD> g_lua_thread{0};
 // Set to 1 the first time a frame tick runs on the Lua thread; until then the
 // CppCall path keeps ticking (fallback cadence).
 std::atomic<int> g_frame_tick_active{0};
+// Wall-clock time of the last LuaBridgeOnFrame call. The CppCall fast path only
+// trusts the frame dispatcher while this is recent, so disabling the frame hook
+// (or a stalled dispatcher) falls back to the CppCall cadence instead of
+// freezing every OnFrame/OnPost/OnEvent callback.
+std::atomic<std::uint64_t> g_last_frame_tick_ms{0};
+// Set by LuaBridgeShutdown. In-flight detours can still reach the bridge after
+// RemoveHooks returns, so every entry point checks this before touching Lua.
+std::atomic<bool> g_bridge_shutdown{false};
 std::atomic<int> g_thread_warned{0};
 
 // Tripwire for the single-thread CppCall assumption. The guard's breadcrumb
@@ -1076,19 +1084,25 @@ int LuaMemFindVtable(void* L) {
 // validated (no `..`, no absolute path, no drive letter, no separators inside a
 // component beyond the path separators themselves), so a mod cannot read or
 // write anywhere else in the install.
-std::wstring ModsDirPath() {
+// Resolved once: the DLL path cannot change while the module is loaded, and a
+// mod may call DBH.File from inside OnFrame. Returning a reference avoids a
+// GetModuleFileNameW + string allocation per call.
+const std::wstring& ModsDirPath() {
   // Resolve from the DLL, not the game executable: the mod loader (ResolveModDir)
   // uses g_self too, and DBH.File must see the same folder the loader scans even
   // when the DLL is injected from elsewhere.
-  wchar_t dll[MAX_PATH * 2] = {0};
-  const DWORD n = GetModuleFileNameW(g_self, dll, static_cast<DWORD>(std::size(dll)));
-  if (n == 0 || n >= std::size(dll)) return std::wstring();
-  std::wstring p(dll, n);
-  const std::size_t slash = p.find_last_of(L"\\/");
-  if (slash == std::wstring::npos) return std::wstring();
-  p.resize(slash + 1);
-  p += L"mods\\";
-  return p;
+  static const std::wstring path = [] {
+    wchar_t dll[MAX_PATH * 2] = {0};
+    const DWORD n = GetModuleFileNameW(g_self, dll, static_cast<DWORD>(std::size(dll)));
+    if (n == 0 || n >= std::size(dll)) return std::wstring();
+    std::wstring p(dll, n);
+    const std::size_t slash = p.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return std::wstring();
+    p.resize(slash + 1);
+    p += L"mods\\";
+    return p;
+  }();
+  return path;
 }
 
 // Windows reserves the DOS device names in every directory; a mod writing to
@@ -1169,7 +1183,7 @@ int LuaFileRead(void* L) {
     LuaPushNil(L);
     return 1;
   }
-  const std::wstring dir = ModsDirPath();
+  const std::wstring& dir = ModsDirPath();
   if (dir.empty()) {
     LuaPushNil(L);
     return 1;
@@ -1194,12 +1208,17 @@ int LuaFileRead(void* L) {
 
 // DBH.File.Write(name, text) -> true|false.
 int LuaFileWrite(void* L) {
+  // Cap a single write at the same 16 MB the mod loader accepts, so a buggy mod
+  // cannot fill the disk (or stall the Lua thread) with one call.
+  constexpr std::size_t kMaxFileWrite = 16u * 1024 * 1024;
   const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
   std::size_t len = 0;
   const char* text = (g_tolstring != nullptr) ? g_tolstring(L, 2, &len) : nullptr;
   std::wstring leaf;
-  if (text == nullptr || !ModFileName(name, leaf)) return LuaPushBool(L, false) ? 1 : 0;
-  const std::wstring dir = ModsDirPath();
+  if (text == nullptr || len > kMaxFileWrite || !ModFileName(name, leaf)) {
+    return LuaPushBool(L, false) ? 1 : 0;
+  }
+  const std::wstring& dir = ModsDirPath();
   if (dir.empty()) return LuaPushBool(L, false) ? 1 : 0;
   const std::wstring path = dir + leaf;
   FILE* f = _wfopen(path.c_str(), L"wb");
@@ -1215,7 +1234,7 @@ int LuaFileExists(void* L) {
   const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
   std::wstring leaf;
   if (!ModFileName(name, leaf)) return LuaPushBool(L, false) ? 1 : 0;
-  const std::wstring dir = ModsDirPath();
+  const std::wstring& dir = ModsDirPath();
   if (dir.empty()) return LuaPushBool(L, false) ? 1 : 0;
   const std::wstring path = dir + leaf;
   return LuaPushBool(L, GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) ? 1 : 0;
@@ -1226,7 +1245,7 @@ int LuaFileDelete(void* L) {
   const char* name = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
   std::wstring leaf;
   if (!ModFileName(name, leaf)) return LuaPushBool(L, false) ? 1 : 0;
-  const std::wstring dir = ModsDirPath();
+  const std::wstring& dir = ModsDirPath();
   if (dir.empty()) return LuaPushBool(L, false) ? 1 : 0;
   const std::wstring path = dir + leaf;
   return LuaPushBool(L, DeleteFileW(path.c_str()) != 0) ? 1 : 0;
@@ -1343,7 +1362,7 @@ int LuaSequenceApplied(void* L) {
 int LuaScriptsReplace(void* L) {
   const char* owner = LuaArgText(L, 1);
   const char* match = LuaArgText(L, 2);
-  const std::wstring dir = ModsDirPath();
+  const std::wstring& dir = ModsDirPath();
   std::wstring leaf;
   if (owner == nullptr || match == nullptr || match[0] == '\0' || dir.empty() ||
       !ModFileName(LuaArgText(L, 3), leaf)) {
@@ -2465,10 +2484,12 @@ const char* const kBootSrc =
     // CppCall it issues is recognised as mod-issued (and a fault inside the
     // engine becomes a Lua error instead of a crash). A failing callback is
     // reported once per session, not once per frame.
-    "local function dbh_snapshot(t)\n"
-    "  local out = {}\n"
-    "  for k, v in pairs(t) do out[#out + 1] = {k, v} end\n"
-    "  return out\n"
+    "local snap_mods, snap_audio, snap_game = {}, {}, {}\n"
+    "local function dbh_keys(t, out)\n"
+    "  local n = 0\n"
+    "  for k in pairs(t) do n = n + 1; out[n] = k end\n"
+    "  for i = n + 1, #out do out[i] = nil end\n"
+    "  return n\n"
     "end\n"
     "function DBH._tick(f)\n"
     "  if not DBH._mods then return end\n"
@@ -2479,25 +2500,29 @@ const char* const kBootSrc =
     "  if DBH.Audio and next(DBH.Audio._subs) ~= nil then\n"
     "    local posts = DBH.Audio._drain(32)\n"
     "    if #posts > 0 then\n"
-    "      for _, e in ipairs(dbh_snapshot(DBH.Audio._subs)) do\n"
-    "        local name, list = e[1], e[2]\n"
-    "        for i = 1, #list do\n"
-    "          DBH._enter_mod()\n"
-    "          local prev = DBH._loading\n"
-    "          DBH._loading = name\n"
-    "          for j = 1, #posts do\n"
-    "            local ok, e = pcall(list[i], posts[j])\n"
-    "            if not ok then\n"
-    "              local k = name .. '#post#' .. i\n"
-    "              if not DBH._errs[k] then\n"
-    "                DBH._errs[k] = true\n"
-    "                DBH.Log('DBH.Audio.OnPost[' .. name .. '] callback ' .. i ..\n"
-    "                  ' error (reported once): ' .. tostring(e))\n"
+    "      local sn = dbh_keys(DBH.Audio._subs, snap_audio)\n"
+    "      for si = 1, sn do\n"
+    "        local name = snap_audio[si]\n"
+    "        local list = DBH.Audio._subs[name]\n"
+    "        if list then\n"
+    "          for i = 1, #list do\n"
+    "            DBH._enter_mod()\n"
+    "            local prev = DBH._loading\n"
+    "            DBH._loading = name\n"
+    "            for j = 1, #posts do\n"
+    "              local ok, e = pcall(list[i], posts[j])\n"
+    "              if not ok then\n"
+    "                local k = name .. '#post#' .. i\n"
+    "                if not DBH._errs[k] then\n"
+    "                  DBH._errs[k] = true\n"
+    "                  DBH.Log('DBH.Audio.OnPost[' .. name .. '] callback ' .. i ..\n"
+    "                    ' error (reported once): ' .. tostring(e))\n"
+    "                end\n"
     "              end\n"
     "            end\n"
+    "            DBH._loading = prev\n"
+    "            DBH._leave_mod()\n"
     "          end\n"
-    "          DBH._loading = prev\n"
-    "          DBH._leave_mod()\n"
     "        end\n"
     "      end\n"
     "    end\n"
@@ -2507,44 +2532,52 @@ const char* const kBootSrc =
     "  if DBH.Game and next(DBH.Game._subs) ~= nil then\n"
     "    local evs = DBH.Game._drain(32)\n"
     "    if #evs > 0 then\n"
-    "      for _, e in ipairs(dbh_snapshot(DBH.Game._subs)) do\n"
-    "        local name, list = e[1], e[2]\n"
-    "        for i = 1, #list do\n"
-    "          DBH._enter_mod()\n"
-    "          local prev = DBH._loading\n"
-    "          DBH._loading = name\n"
-    "          for j = 1, #evs do\n"
-    "            local ok, e = pcall(list[i], evs[j])\n"
-    "            if not ok then\n"
-    "              local k = name .. '#game#' .. i\n"
-    "              if not DBH._errs[k] then\n"
-    "                DBH._errs[k] = true\n"
-    "                DBH.Log('DBH.Game.OnEvent[' .. name .. '] callback ' .. i ..\n"
-    "                  ' error (reported once): ' .. tostring(e))\n"
+    "      local gn = dbh_keys(DBH.Game._subs, snap_game)\n"
+    "      for gi = 1, gn do\n"
+    "        local name = snap_game[gi]\n"
+    "        local list = DBH.Game._subs[name]\n"
+    "        if list then\n"
+    "          for i = 1, #list do\n"
+    "            DBH._enter_mod()\n"
+    "            local prev = DBH._loading\n"
+    "            DBH._loading = name\n"
+    "            for j = 1, #evs do\n"
+    "              local ok, e = pcall(list[i], evs[j])\n"
+    "              if not ok then\n"
+    "                local k = name .. '#game#' .. i\n"
+    "                if not DBH._errs[k] then\n"
+    "                  DBH._errs[k] = true\n"
+    "                  DBH.Log('DBH.Game.OnEvent[' .. name .. '] callback ' .. i ..\n"
+    "                    ' error (reported once): ' .. tostring(e))\n"
+    "                end\n"
     "              end\n"
     "            end\n"
+    "            DBH._loading = prev\n"
+    "            DBH._leave_mod()\n"
     "          end\n"
-    "          DBH._loading = prev\n"
-    "          DBH._leave_mod()\n"
     "        end\n"
     "      end\n"
     "    end\n"
     "  end\n"
-    "  for _, e in ipairs(dbh_snapshot(DBH._mods)) do\n"
-    "    local name, list = e[1], e[2]\n"
-    "    for i = 1, #list do\n"
-    "      DBH._enter_mod()\n"
-    "      local prev = DBH._loading\n"
-    "      DBH._loading = name\n"
-    "      local ok, e = pcall(list[i], f)\n"
-    "      DBH._loading = prev\n"
-    "      DBH._leave_mod()\n"
-    "      if not ok then\n"
-    "        local k = name .. '#' .. i\n"
-    "        if not DBH._errs[k] then\n"
-    "          DBH._errs[k] = true\n"
-    "          DBH.Log('DBH.OnFrame[' .. name .. '] callback ' .. i ..\n"
-    "            ' error (reported once): ' .. tostring(e))\n"
+    "  local mn = dbh_keys(DBH._mods, snap_mods)\n"
+    "  for mi = 1, mn do\n"
+    "    local name = snap_mods[mi]\n"
+    "    local list = DBH._mods[name]\n"
+    "    if list then\n"
+    "      for i = 1, #list do\n"
+    "        DBH._enter_mod()\n"
+    "        local prev = DBH._loading\n"
+    "        DBH._loading = name\n"
+    "        local ok, e = pcall(list[i], f)\n"
+    "        DBH._loading = prev\n"
+    "        DBH._leave_mod()\n"
+    "        if not ok then\n"
+    "          local k = name .. '#' .. i\n"
+    "          if not DBH._errs[k] then\n"
+    "            DBH._errs[k] = true\n"
+    "            DBH.Log('DBH.OnFrame[' .. name .. '] callback ' .. i ..\n"
+    "              ' error (reported once): ' .. tostring(e))\n"
+    "          end\n"
     "        end\n"
     "      end\n"
     "    end\n"
@@ -2577,6 +2610,10 @@ bool Bootstrap(void* L) {
 void Tick(void* L, std::uint64_t frame) {
   int expected_in_tick = 0;
   if (!g_in_tick.compare_exchange_strong(expected_in_tick, 1, std::memory_order_acquire)) {
+    return;
+  }
+  if (g_bridge_shutdown.load(std::memory_order_relaxed)) {
+    g_in_tick.store(0, std::memory_order_release);
     return;
   }
   // No mod ever registered OnFrame/OnPost: skip the chunk load and the call.
@@ -3337,6 +3374,13 @@ void LuaBridgeNoteCppFault() {
 void LuaBridgeInit(const Runtime& rt, HMODULE self) {
   g_self = self;
   g_boot_ms.store(GetTickCount64(), std::memory_order_relaxed);
+  g_bridge_shutdown.store(false, std::memory_order_relaxed);
+  g_bootstrapped.store(false, std::memory_order_relaxed);
+  g_main_state.store(nullptr, std::memory_order_relaxed);
+  g_lua_thread.store(0, std::memory_order_relaxed);
+  g_frame_tick_active.store(0, std::memory_order_relaxed);
+  g_last_frame_tick_ms.store(0, std::memory_order_relaxed);
+  g_thread_warned.store(0, std::memory_order_relaxed);
   g_tolstring = reinterpret_cast<LuaTolStringFn>(rt.lua_tolstring);
   g_pushcclosure = reinterpret_cast<LuaPushCClosureFn>(rt.lua_pushcclosure);
   g_load = reinterpret_cast<LuaLoadFn>(rt.lua_load);
@@ -3396,10 +3440,17 @@ void PublishOwnersIfDue(void* L, std::uint64_t frame) {
 
 void LuaBridgeOnCppCall(void* L) {
   if (L == nullptr || !g_bound) return;
+  if (g_bridge_shutdown.load(std::memory_order_relaxed)) return;
   // Steady state: the frame dispatcher drives the tick, so there is nothing to
-  // do here. This is the common case (thousands of CppCalls per second).
-  if (g_bootstrapped.load(std::memory_order_relaxed) &&
-      g_frame_tick_active.load(std::memory_order_relaxed) != 0) {
+  // do here. This is the common case (thousands of CppCalls per second). Only
+  // trust it while the dispatcher is recent; disabling kHookFrameDispatcher via
+  // DBHook_SetHookMask must not freeze every mod callback.
+  const std::uint64_t last_frame_ms =
+      g_last_frame_tick_ms.load(std::memory_order_relaxed);
+  const bool frame_tick_recent =
+      g_frame_tick_active.load(std::memory_order_relaxed) != 0 &&
+      last_frame_ms != 0 && (GetTickCount64() - last_frame_ms) < 250;
+  if (g_bootstrapped.load(std::memory_order_relaxed) && frame_tick_recent) {
     return;
   }
 
@@ -3441,7 +3492,7 @@ void LuaBridgeOnCppCall(void* L) {
   // have partially succeeded (defined DBH.OnFrame but failed later), leaving
   // g_callback_interest non-zero while g_main_state is still null; Tick would
   // then dereference a null Lua state, so require both.
-  if (g_frame_tick_active.load(std::memory_order_relaxed) == 0 &&
+  if (!frame_tick_recent &&
       g_main_state.load(std::memory_order_relaxed) != nullptr) {
     const std::uint64_t frame = HookFrameCount();
     if (frame != g_last_tick_frame.load(std::memory_order_relaxed)) {
@@ -3467,6 +3518,7 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
       g_main_state.load(std::memory_order_relaxed) == nullptr || !g_bound) {
     return;
   }
+  if (g_bridge_shutdown.load(std::memory_order_relaxed)) return;
 
   const DWORD lua_thread = g_lua_thread.load(std::memory_order_relaxed);
   if (lua_thread != 0 && GetCurrentThreadId() != lua_thread) {
@@ -3478,6 +3530,10 @@ void LuaBridgeOnFrame(std::uint64_t frame) {
     }
     return;
   }
+
+  // The frame source is alive (even if the engine frame number has not moved
+  // yet). The CppCall fast path uses this to decide whether it can trust it.
+  g_last_frame_tick_ms.store(GetTickCount64(), std::memory_order_relaxed);
 
   int expected_tick = 0;
   if (g_frame_tick_active.compare_exchange_strong(expected_tick, 1,
@@ -3525,12 +3581,32 @@ int LuaBridgeRecoveredCppCall(void* L) {
 
 bool LuaBridgeReady() { return g_namespace_ok.load(std::memory_order_relaxed); }
 
+void LuaBridgeOnFrameSourceDisabled() {
+  // Called by SetHookMask when the frame dispatcher hook is turned off. The
+  // CppCall fast path must stop trusting a source that will no longer run.
+  g_frame_tick_active.store(0, std::memory_order_relaxed);
+  g_last_frame_tick_ms.store(0, std::memory_order_relaxed);
+}
+
 void LuaBridgeShutdown() {
   // No VM calls here: the game's Lua thread is still running and the VM is not
-  // ours to touch from the shutdown thread. Stop reporting ready instead; the
-  // hooks are disabled by the time this runs, so no new frame ticks arrive.
+  // ours to touch from the shutdown thread. Stop reporting ready and clear the
+  // state in-flight detours could still reach; the hooks are disabled by the
+  // time this runs, but an already-entered detour can still call back in.
+  g_bridge_shutdown.store(true, std::memory_order_release);
   g_tick_fn.store(nullptr, std::memory_order_release);
   g_pending_tick_fn.store(nullptr, std::memory_order_release);
+  g_main_state.store(nullptr, std::memory_order_relaxed);
+  g_bootstrapped.store(false, std::memory_order_relaxed);
+  g_frame_tick_active.store(0, std::memory_order_relaxed);
+  g_last_frame_tick_ms.store(0, std::memory_order_relaxed);
+  g_callback_interest.store(0, std::memory_order_relaxed);
+  g_owner_requested.store(false, std::memory_order_relaxed);
+  g_owner_active.store(false, std::memory_order_relaxed);
+  g_owner_due.store(false, std::memory_order_relaxed);
+  g_last_tick_frame.store(0, std::memory_order_relaxed);
+  g_lua_thread.store(0, std::memory_order_relaxed);
+  g_thread_warned.store(0, std::memory_order_relaxed);
   g_namespace_ok.store(false, std::memory_order_relaxed);
 }
 
