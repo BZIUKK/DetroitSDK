@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.13.0`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.13.1`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -202,6 +202,8 @@ the code wins — and `tools/check_docs.py` will flag it.
   `DBH.SetGlobalVariable` with no external file. Undocumented script features
   now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
   `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
+
+- **0.13.1** — **tick-cache crash fix.** The cached frame-dispatch chunk is now read from the correct Lua stack slot (`top - 16`), so `DBH._tick` no longer receives a stale function pointer and crashes in the engine's closure setup. This release also bundles the 0.13.0 review fixes: the guard compile flags now apply to the real `guard.cpp`, CppCall diagnostics and GameState parsing are corrected, the asm thunks preserve SSE registers, Lua memory writes are page-safe, plugin subscriptions are tracked accurately, and the mod loader validates paths and quarantine state more carefully.
 
 - **0.13.0** — **mod-owned SEQUENCE fixes + folder mods + `DBH.Scripts`.** The
   Police Works THANKS rule is no longer compiled into `DBHook.dll`: the general

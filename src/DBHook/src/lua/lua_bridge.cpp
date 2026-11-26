@@ -1373,7 +1373,11 @@ int LuaCacheTick(void* L) {
     return 0;
   }
   void* fn = nullptr;
-  std::memcpy(&fn, reinterpret_cast<const void*>(top), sizeof(fn));
+  std::memcpy(&fn, reinterpret_cast<const void*>(top - lua::kTValueSize), sizeof(fn));
+  if (fn == nullptr) {
+    LuaSetTop(L, top0);
+    return 0;
+  }
   g_pending_tick_fn.store(fn, std::memory_order_release);
   return 2;  // anchor key, compiled chunk
 }

@@ -24,7 +24,7 @@ surface, `docs/bigfile-scripts.md` for the shipped-script extraction,
 `docs/qdlua-tool.md` for the script toolchain plan, and `docs/code-audit.md` for
 the full-repository cleanup/dead-code audit.
 
-**Status (2026-11-07):** build **DBH 0.13.0**. Phases 0-3 are complete and verified
+**Status (2026-11-07):** build **DBH 0.13.1**. Phases 0-3 are complete and verified
 live; the Lua bridge *infrastructure* (injection, the `DBH` namespace, the
 per-frame callback, the loose and folder `mods` loaders and the boot-crash
 quarantine) runs in the shipped Steam build, and the optional `lua_load`
