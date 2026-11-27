@@ -24,7 +24,7 @@ surface, `docs/bigfile-scripts.md` for the shipped-script extraction,
 `docs/qdlua-tool.md` for the script toolchain plan, and `docs/code-audit.md` for
 the full-repository cleanup/dead-code audit.
 
-**Status (2026-11-07):** build **DBH 0.13.1**. Phases 0-3 are complete and verified
+**Status (2026-11-27):** build **DBH 0.14.0**. Phases 0-3 are complete and verified
 live; the Lua bridge *infrastructure* (injection, the `DBH` namespace, the
 per-frame callback, the loose and folder `mods` loaders and the boot-crash
 quarantine) runs in the shipped Steam build, and the optional `lua_load`
@@ -89,6 +89,21 @@ Outputs in `build/bin/`:
 | `DBHLauncher.exe` | Explicit injector: `--wait`, `--pid`, `--launch`, `--shutdown`. |
 | `DXGI_Helper.dll` | Proxy for the game's own helper (seamless Steam launch). |
 | `verify_anchors.exe` | Offline version-DB validation against a game executable. |
+| `dbh_tests.exe` | Engine-independent unit tests (config, event bus, SEQUENCE, game state, version DB). |
+
+## Tests
+
+The engine-independent units build as `dbh_tests` and run under CTest:
+
+```
+ctest --test-dir build --output-on-failure
+```
+
+The same checks run in CI (`.github/workflows/ci.yml`) together with `luac -p`
+over the embedded Lua sources, the native-binding cross-check
+(`tools/check_boot_chunk.py`) and the documentation drift check
+(`tools/check_docs.py`). `verify_anchors` needs a local copy of the game
+executable, so CI builds it but does not run it.
 
 ## Running it (development)
 

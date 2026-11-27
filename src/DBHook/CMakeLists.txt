@@ -23,18 +23,50 @@ add_library(DBHook SHARED
   src/core/hook_engine.cpp
   src/core/hooks.cpp
   src/core/cppcall_diag.cpp
+  src/core/cppcall_owner.cpp
   src/core/game_state.cpp
   src/event/script_trace.cpp
   src/event/seq_patch.cpp
   src/audio/audio.cpp
   src/lua/lua_bridge.cpp
+  src/lua/lua_stack.cpp
+  src/lua/lua_mem.cpp
+  src/lua/lua_files.cpp
   src/lua/perf.cpp
   src/plugin/plugin_host.cpp
   src/runtime/bootstrap.cpp
   ${DBHOOK_ASM_SOURCES}
 )
 
+# The DBH namespace and the per-mod sandbox are maintained as real Lua files so
+# they can be syntax-checked, highlighted and diffed like any other source.
+# tools/embed_lua.cmake turns them into raw-string constants at build time.
+set(DBHOOK_LUA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lua")
+set(DBHOOK_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(DBHOOK_EMBED_LUA "${CMAKE_SOURCE_DIR}/tools/embed_lua.cmake")
+
+function(dbh_embed_lua lua_file out_file symbol)
+  add_custom_command(
+    OUTPUT "${out_file}"
+    COMMAND ${CMAKE_COMMAND}
+            "-DINPUT=${lua_file}"
+            "-DOUTPUT=${out_file}"
+            "-DSYMBOL=${symbol}"
+            -P "${DBHOOK_EMBED_LUA}"
+    DEPENDS "${lua_file}" "${DBHOOK_EMBED_LUA}"
+    COMMENT "Embedding ${lua_file}"
+    VERBATIM)
+endfunction()
+
+dbh_embed_lua("${DBHOOK_LUA_DIR}/boot.lua" "${DBHOOK_GEN_DIR}/boot_lua.h" kBootSrc)
+dbh_embed_lua("${DBHOOK_LUA_DIR}/mod_env.lua" "${DBHOOK_GEN_DIR}/mod_env_lua.h" kModEnvSrc)
+
+add_custom_target(dbh_lua_sources
+  DEPENDS "${DBHOOK_GEN_DIR}/boot_lua.h" "${DBHOOK_GEN_DIR}/mod_env_lua.h")
+add_dependencies(DBHook dbh_lua_sources)
+
 target_include_directories(DBHook PRIVATE
+  "${DBHOOK_GEN_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   src
   src/core

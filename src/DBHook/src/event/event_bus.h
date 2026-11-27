@@ -37,6 +37,11 @@ constexpr std::size_t kEventMaxSubscribers = 64;
 
 void EventsShutdown();
 
+// Reset the bus to a pristine, publishing state (no subscribers, zero counters).
+// The process starts this way; tests call it so each case begins from a known
+// state and a previous EventsShutdown() does not leave publishing disabled.
+void EventsInit();
+
 // Stop delivering events while teardown is in progress. Called after the hooks
 // are removed but before the plugin host shuts down, so an already-entered
 // detour cannot publish into a plugin whose shutdown callback has run.

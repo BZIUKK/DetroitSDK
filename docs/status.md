@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.13.2`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.0`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -202,6 +202,8 @@ the code wins — and `tools/check_docs.py` will flag it.
   `DBH.SetGlobalVariable` with no external file. Undocumented script features
   now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
   `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
+
+- **0.14.0** — **maintainability: real Lua sources, split translation units, and CI.** The embedded `DBH` namespace and mod sandbox now live in `src/DBHook/lua/boot.lua` and `mod_env.lua` and are embedded at build time by `tools/embed_lua.cmake`, so they can be syntax-checked, highlighted and diffed like any other source. The 52 native bindings are generated from one X-macro list (`src/DBHook/src/lua/lua_api.inc`) and the boot chunk looks them up by name, removing the hand-maintained index mapping. `lua_bridge.cpp` is split into `lua_stack.cpp`, `lua_mem.cpp` and `lua_files.cpp`; `cppcall_diag.cpp` is split into `cppcall_diag.cpp` and `cppcall_owner.cpp`. A new `dbh_tests` target covers config parsing, the event bus, SEQUENCE rules, game-state snapshots and version-DB lookup, and CI builds with UCRT64, runs the tests, `luac -p`, the embedded-chunk/API cross-check and the docs drift check.
 
 - **0.13.2** — **resilience and allocation cleanup.** The Lua bridge now keeps ticking from the CppCall cadence when the frame-dispatcher hook is disabled (or stalls) instead of freezing every mod callback, and checks a shutdown flag so an in-flight detour cannot enter Lua after teardown. Shutdown now removes hooks first and stops event delivery before the plugin host and Lua bridge are torn down. `FramePerf`'s owner/poll timings are atomic, and slow-frame warnings are throttled to one per 5 s so a stutter no longer forces a log flush per frame. The per-frame dispatch loop snapshots subscriber keys into reusable tables instead of allocating a table per entry, `DBH.File.Write` is capped at 16 MB, the mods directory is resolved once, and `DBHook_TargetLabel` reports the version entry actually resolved.
 

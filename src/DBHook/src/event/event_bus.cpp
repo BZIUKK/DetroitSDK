@@ -38,6 +38,19 @@ void EventsBeginShutdown() {
   g_publish_enabled.store(false, std::memory_order_release);
 }
 
+void EventsInit() {
+  // Reset to a pristine, publishing state. The process starts this way via the
+  // zero-initialised globals; tests and a future in-process re-init call this
+  // explicitly so a previous EventsShutdown() cannot leave the bus silent.
+  g_publish_enabled.store(true, std::memory_order_release);
+  std::lock_guard<std::mutex> lock(g_lock);
+  g_sub_count = 0;
+  for (auto& n : g_type_subs) n.store(0, std::memory_order_release);
+  for (auto& c : g_counts) c.store(0, std::memory_order_relaxed);
+  g_total.store(0, std::memory_order_relaxed);
+  g_sub_version.fetch_add(1, std::memory_order_release);
+}
+
 void EventsShutdown() {
   g_publish_enabled.store(false, std::memory_order_release);
   std::lock_guard<std::mutex> lock(g_lock);

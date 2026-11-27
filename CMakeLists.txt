@@ -27,6 +27,7 @@ option(DBH_BUILD_LAUNCHER "Build DBHLauncher.exe (injector)" ON)
 option(DBH_BUILD_PROXY "Build DXGI_Helper.dll proxy" ON)
 option(DBH_BUILD_SAMPLE_PLUGIN "Build the sample native plugin" ON)
 option(DBH_BUILD_TOOLS "Build offline helper tools (verify_anchors)" ON)
+option(DBH_BUILD_TESTS "Build the engine-independent unit tests" ON)
 
 # Vendored MinHook (BSD-2-Clause) — the hook engine backing DBHook.
 add_subdirectory(third_party/minhook)
@@ -53,4 +54,9 @@ endif()
 
 if(DBH_BUILD_TOOLS)
   add_subdirectory(tools)
+endif()
+
+if(DBH_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
 endif()

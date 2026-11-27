@@ -1,0 +1,15 @@
+#include <cstdio>
+
+#include "check.h"
+#include "tests.h"
+
+int main() {
+  RunEventBusTests();
+  RunConfigTests();
+  RunSeqPatchTests();
+  RunGameStateTests();
+  RunVersionDbTests();
+
+  std::printf("%d check(s), %d failure(s)\n", dbh_test::g_checks, dbh_test::g_failures);
+  return dbh_test::g_failures == 0 ? 0 : 1;
+}

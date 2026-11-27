@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: Build and test (UCRT64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      # verify_anchors needs a copy of the game executable, which CI does not
+      # have; building it above is the compile check. Run it locally with:
+      #   build/bin/verify_anchors.exe <path-to-DetroitBecomeHuman.exe>
+      - name: Lua syntax (luac -p)
+        run: bash tools/check_lua_syntax.sh
+
+      - name: Embedded Lua and native bindings
+        run: python tools/check_boot_chunk.py
+
+      - name: Documentation drift
+        run: python tools/check_docs.py

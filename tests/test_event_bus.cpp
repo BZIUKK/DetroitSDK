@@ -1,0 +1,110 @@
+#include <cstddef>
+#include <cstdint>
+
+#include "check.h"
+#include "event_bus.h"
+#include "tests.h"
+
+namespace {
+
+int g_calls = 0;
+std::uint64_t g_last_frame = 0;
+bool g_unsubscribed = false;
+
+void CountHandler(const dbh::Event* ev, void* /*user*/) {
+  ++g_calls;
+  g_last_frame = ev->frame;
+}
+
+// Unsubscribes itself on the first delivery. EventsPublish snapshots the
+// subscriber list under the lock and invokes outside it, so this must not
+// deadlock and the in-flight publish must still complete.
+void SelfUnsubscribe(const dbh::Event* /*ev*/, void* /*user*/) {
+  ++g_calls;
+  if (g_unsubscribed) return;
+  g_unsubscribed = true;
+  dbh::EventsUnsubscribe(dbh::kEventFrameBegin, &SelfUnsubscribe, nullptr);
+}
+
+dbh::Event MakeEvent(std::uint32_t type, std::uint64_t frame) {
+  dbh::Event ev{};
+  ev.type = type;
+  ev.frame = frame;
+  return ev;
+}
+
+}  // namespace
+
+void RunEventBusTests() {
+  using namespace dbh;
+
+  EventsInit();
+  CHECK_EQ(EventsSubscriberCount(), std::size_t{0});
+  CHECK(!EventsHasSubscribers(kEventFrameBegin));
+
+  CHECK(EventsSubscribe(kEventFrameBegin, &CountHandler, nullptr));
+  CHECK(EventsHasSubscribers(kEventFrameBegin));
+  CHECK_EQ(EventsSubscriberCount(), std::size_t{1});
+
+  // A duplicate (type, fn, user) is idempotent, not a second subscription.
+  CHECK(EventsSubscribe(kEventFrameBegin, &CountHandler, nullptr));
+  CHECK_EQ(EventsSubscriberCount(), std::size_t{1});
+
+  g_calls = 0;
+  g_last_frame = 0;
+  EventsPublish(MakeEvent(kEventFrameBegin, 42));
+  CHECK_EQ(g_calls, 1);
+  CHECK_EQ(g_last_frame, std::uint64_t{42});
+  CHECK_EQ(EventsPublishCount(kEventFrameBegin), std::uint64_t{1});
+
+  // A different type must not reach this subscriber.
+  EventsPublish(MakeEvent(kEventFrameEnd, 43));
+  CHECK_EQ(g_calls, 1);
+
+  CHECK(EventsUnsubscribe(kEventFrameBegin, &CountHandler, nullptr));
+  CHECK(!EventsHasSubscribers(kEventFrameBegin));
+  CHECK_EQ(EventsSubscriberCount(), std::size_t{0});
+  CHECK(!EventsUnsubscribe(kEventFrameBegin, &CountHandler, nullptr));
+
+  EventsPublish(MakeEvent(kEventFrameBegin, 44));
+  CHECK_EQ(g_calls, 1);
+
+  // Invalid types/functions are rejected.
+  CHECK(!EventsSubscribe(kEventNone, &CountHandler, nullptr));
+  CHECK(!EventsSubscribe(kEventTypeCount, &CountHandler, nullptr));
+  CHECK(!EventsSubscribe(kEventFrameBegin, nullptr, nullptr));
+
+  // The fixed table has a hard cap and refuses the next subscriber.
+  EventsInit();
+  for (std::size_t i = 0; i < kEventMaxSubscribers; ++i) {
+    CHECK(EventsSubscribe(kEventFrameBegin, &CountHandler, reinterpret_cast<void*>(i + 1)));
+  }
+  CHECK_EQ(EventsSubscriberCount(), kEventMaxSubscribers);
+  CHECK(!EventsSubscribe(kEventFrameBegin, &CountHandler, reinterpret_cast<void*>(0x7FFF)));
+
+  // Reentrant unsubscribe from inside a handler.
+  EventsInit();
+  g_calls = 0;
+  g_unsubscribed = false;
+  CHECK(EventsSubscribe(kEventFrameBegin, &SelfUnsubscribe, nullptr));
+  EventsPublish(MakeEvent(kEventFrameBegin, 1));
+  CHECK_EQ(g_calls, 1);
+  CHECK_EQ(EventsSubscriberCount(), std::size_t{0});
+  EventsPublish(MakeEvent(kEventFrameBegin, 2));
+  CHECK_EQ(g_calls, 1);
+
+  // After shutdown starts, publishes are dropped even though subscriptions
+  // still exist; EventsShutdown then clears the table.
+  EventsInit();
+  CHECK(EventsSubscribe(kEventFrameBegin, &CountHandler, nullptr));
+  EventsBeginShutdown();
+  g_calls = 0;
+  EventsPublish(MakeEvent(kEventFrameBegin, 3));
+  CHECK_EQ(g_calls, 0);
+  CHECK_EQ(EventsSubscriberCount(), std::size_t{1});
+  EventsShutdown();
+  CHECK_EQ(EventsSubscriberCount(), std::size_t{0});
+
+  // Leave the bus usable for anything that runs after this suite.
+  EventsInit();
+}
