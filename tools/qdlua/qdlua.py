@@ -2,18 +2,18 @@
 """QDLuaTool CLI — unified entry point for the author-side script toolchain.
 
 Usage:
-    python tools/qdlua.py index   [--idx game/BigFile_PC.idx] [--out index.tsv]
-    python tools/qdlua.py extract --name "Amanda Garden Gameplay" --out out/
-    python tools/qdlua.py extract --all --out out/scripts/
-    python tools/qdlua.py build    <file.lua> [--out file.luac]
-    python tools/qdlua.py decompile <chunk.luac> [--offset 0x0] [--lines] [--out out.lua]
+    python tools/qdlua/qdlua.py index   [--idx game/BigFile_PC.idx] [--out index.tsv]
+    python tools/qdlua/qdlua.py extract --name "Amanda Garden Gameplay" --out out/
+    python tools/qdlua/qdlua.py extract --all --out out/scripts/
+    python tools/qdlua/qdlua.py build    <file.lua> [--out file.luac]
+    python tools/qdlua/qdlua.py decompile <chunk.luac> [--offset 0x0] [--lines] [--out out.lua]
                              [--symbols PATH | --no-symbols]
-    python tools/qdlua.py verify   orig.luac rebuilt.luac [--strict] [--json out.json]
-    python tools/qdlua.py roundtrip chunk.luac
-    python tools/qdlua.py symbols  build|lookup|stats ...
-    python tools/qdlua.py sequence info|choices|strings|find|hex <source> ...
-    python tools/qdlua.py selftest [--verbose]
-    python tools/qdlua.py inject   --name <name> --chunk <file>     (planned; needs DBHook runtime)
+    python tools/qdlua/qdlua.py verify   orig.luac rebuilt.luac [--strict] [--json out.json]
+    python tools/qdlua/qdlua.py roundtrip chunk.luac
+    python tools/qdlua/qdlua.py symbols  build|lookup|stats ...
+    python tools/qdlua/qdlua.py sequence info|choices|strings|find|hex <source> ...
+    python tools/qdlua/qdlua.py selftest [--verbose]
+    python tools/qdlua/qdlua.py inject   --name <name> --chunk <file>     (planned; needs DBHook runtime)
 
 Consolidates the QDLuaTool plan (`docs/qdlua-tool.md` §7) with the scripts now
 co-located under `tools/qdlua/`:

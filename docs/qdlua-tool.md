@@ -508,11 +508,11 @@ symbol id (`eb37453faa8dd51d`) and the GUID for the same variable, plus the
 expression records (`a5b49b6ccb325e4a` = `(bHankHelpedInterrogation) == (true)`).
 
 ```
-py -3 tools/qdlua.py symbols build            # scan every 0x4A38 entry
-py -3 tools/qdlua.py symbols lookup bHankHelpedInterrogation
-py -3 tools/qdlua.py symbols lookup 5585cafa-d839-433c-b476-decbae0b0b6f
-py -3 tools/qdlua.py symbols lookup a5b49b6ccb325e4a
-py -3 tools/qdlua.py symbols stats
+py -3 tools/qdlua/qdlua.py symbols build            # scan every 0x4A38 entry
+py -3 tools/qdlua/qdlua.py symbols lookup bHankHelpedInterrogation
+py -3 tools/qdlua/qdlua.py symbols lookup 5585cafa-d839-433c-b476-decbae0b0b6f
+py -3 tools/qdlua/qdlua.py symbols lookup a5b49b6ccb325e4a
+py -3 tools/qdlua/qdlua.py symbols stats
 ```
 
 `build` writes `out/symbols/symbols.json` (gitignored, ~5 MB, built in about a
@@ -548,7 +548,7 @@ Text diffs cannot answer that (13.4). `verify` compares the two chunks as
 bytecode, prototype by prototype:
 
 ```
-py -3 tools/qdlua.py verify <original.luac> <rebuilt.luac> [--strict]
+py -3 tools/qdlua/qdlua.py verify <original.luac> <rebuilt.luac> [--strict]
                             [--max N] [--no-diff] [--json PATH]
 ```
 
@@ -591,11 +591,11 @@ Choices do not live in Lua at all - they are records in a SEQUENCE
 through the symbol table:
 
 ```
-py -3 tools/qdlua.py sequence info    <source>
-py -3 tools/qdlua.py sequence choices <source> [--name SUBSTR] [--json]
-py -3 tools/qdlua.py sequence strings <source> [--min N]
-py -3 tools/qdlua.py sequence find    <source> <16hex>
-py -3 tools/qdlua.py sequence hex     <source> <offset> <length>
+py -3 tools/qdlua/qdlua.py sequence info    <source>
+py -3 tools/qdlua/qdlua.py sequence choices <source> [--name SUBSTR] [--json]
+py -3 tools/qdlua/qdlua.py sequence strings <source> [--min N]
+py -3 tools/qdlua/qdlua.py sequence find    <source> <16hex>
+py -3 tools/qdlua/qdlua.py sequence hex     <source> <offset> <length>
 ```
 
 `<source>` is a raw `.bin` (for example `out/police/seq_10168.bin`) or a
@@ -657,7 +657,7 @@ from the injection hunks.
 ### 13.12 Self-test (2026-11-09)
 
 ```
-py -3 tools/qdlua.py selftest [--verbose]
+py -3 tools/qdlua/qdlua.py selftest [--verbose]
 ```
 
 Runs the regression suite for the stack, with no fixed paths besides the

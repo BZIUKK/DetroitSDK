@@ -44,7 +44,7 @@ Offline helper tools:
   longer has, mention a DBH version older than the code, or use the non-ASCII
   section-sign glyph. Run `python tools/check_docs.py` (see `docs/status.md`,
   "Doc conventions").
-- `qdlua/` — unified script toolchain (parser `lua51_lundump.py`, disassembler `lua51_disasm.py`, decompiler `lua51_decomp.py`, BigFile reader `bigfile.py`, script extractor `extract_lua.py`, static `CppCall` decoder `script_api.py`). `tools/qdlua.py` is the CLI entry point that imports from `qdlua/`. The old `tools/bigfile/` duplicate directory has been removed; all script extraction lives under `qdlua/`. A full asset pipeline (audio/models/textures/motion) is out of scope.
+- `qdlua/` — unified script toolchain (parser `lua51_lundump.py`, disassembler `lua51_disasm.py`, decompiler `lua51_decomp.py`, BigFile reader `bigfile.py`, script extractor `extract_lua.py`, static `CppCall` decoder `script_api.py`). `tools/qdlua/qdlua.py` is the CLI entry point that imports from `qdlua/`. The old `tools/bigfile/` duplicate directory has been removed; all script extraction lives under `qdlua/`. A full asset pipeline (audio/models/textures/motion) is out of scope.
 
 Planned:
 
