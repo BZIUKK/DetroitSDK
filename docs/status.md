@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.14.0`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.1`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -202,6 +202,21 @@ the code wins — and `tools/check_docs.py` will flag it.
   `DBH.SetGlobalVariable` with no external file. Undocumented script features
   now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
   `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
+
+- **0.14.1** — **live scene, `DBH.Game.Flow`, and the checkpoint-restore fix.**
+  `DBH.Game.GetSceneName()` now returns the live scene label the storyboard
+  publishes (its `SetVariableString`, cached by the CppCall detour) instead of the
+  chapter of the last save path, which could lag by a whole chapter;
+  `GetChapterId()` prefers that label and falls back to the save path, and
+  `GetCheckpoint()` still reports the last save. The flow accessors are grouped
+  under `DBH.Game.Flow` (shortcut `DBH.Flow`) with the `DBH.Game.*` names kept as
+  aliases, and `OnEvent` gained a `scene` event carrying the label. This also
+  fixes the mid-chapter checkpoint restore `ContentRestored` could break: its
+  settle window was keyed only on the scene string, so a checkpoint loaded from
+  the pause menu (same label) skipped the window and wrote into the variable
+  container while the engine was rebuilding it. The mod now re-arms the window on
+  every transition event, gates writes on pause/scene state, and retries a write
+  at most once per window.
 
 - **0.14.0** — **maintainability: real Lua sources, split translation units, and CI.** The embedded `DBH` namespace and mod sandbox now live in `src/DBHook/lua/boot.lua` and `mod_env.lua` and are embedded at build time by `tools/embed_lua.cmake`, so they can be syntax-checked, highlighted and diffed like any other source. The 52 native bindings are generated from one X-macro list (`src/DBHook/src/lua/lua_api.inc`) and the boot chunk looks them up by name, removing the hand-maintained index mapping. `lua_bridge.cpp` is split into `lua_stack.cpp`, `lua_mem.cpp` and `lua_files.cpp`; `cppcall_diag.cpp` is split into `cppcall_diag.cpp` and `cppcall_owner.cpp`. A new `dbh_tests` target covers config parsing, the event bus, SEQUENCE rules, game-state snapshots and version-DB lookup, and CI builds with UCRT64, runs the tests, `luac -p`, the embedded-chunk/API cross-check and the docs drift check.
 

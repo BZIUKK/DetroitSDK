@@ -38,11 +38,11 @@ local CHAPTER_POLICE = "0301C Police Works"
 local CHAPTER_NEST = "0501C The Nest"
 local CHAPTER_GARDEN = "0601C Russian Roulette"
 
--- DBH.Game.GetChapterId()/GetSceneName() report the chapter of the last save
--- path, not the live scene (game_state.cpp only updates them when the save
--- system writes Game/Chapters/... or Game/Checkpoints/...), so they lag by a
--- whole chapter. Read GM strSceneName instead: the storyboard writes it to the
--- label of the scene it launches.
+-- Live scene. DBH.Game.Flow.GetSceneName() (0.14.1+) returns the label the
+-- storyboard published for the scene it launched ("0301C Police Works"). The
+-- core observes that write in the CppCall detour, so reading it costs no
+-- CppCall. Older cores do not have Flow: fall back to reading GM strSceneName
+-- directly. That read is throttled with everything else below.
 local SCENE_VAR = "e0ceec34-3cc2-4ae8-b5b2-bd7477dc9fed" -- GM strSceneName
 local SCENE_OBJ = "GO_4d4a19cbbd3d106e"                  -- storyboard variable holder
 
@@ -64,11 +64,18 @@ local CLUE_OBJ = "GO_7fef79180c4315de"
 local ID_FLAG = "ff98405d-b412-4ddf-b370-1e0ee264747e"    -- GM 0501CRuppertIDFound
 local GM_OBJ = "GO_15d77ed32e94a855"                      -- cross-scene GM holder
 
--- Do not touch the Police Works variable container while the chapter is still
--- loading: the engine rebuilds it during the transition (docs/dbh-namespace.md
--- 4.1). The desk conversation only becomes available long after entry, so a
--- short settle delay costs nothing. A nil read means "not built yet".
+-- Do not touch the variable container while the engine is rebuilding it: it is
+-- rebuilt during scene and save transitions (docs/dbh-namespace.md 4.2). A
+-- scene *change* re-arms the window below, but a checkpoint loaded from the
+-- pause menu keeps the same scene label, so a counter keyed only on the label
+-- was already past the window when the restore began and the write hammered
+-- the container during the rebuild. Every transition event re-arms the window,
+-- and a write retries at most once per window.
 local SETTLE_FRAMES = 120 -- ~2 s at 60 fps
+
+-- Reads are CppCalls too, and the values they watch change over seconds, not
+-- frames. Poll at 4 Hz instead of every frame.
+local READ_POLL_FRAMES = 15
 
 local CFG_NAME = "ContentRestored/state.cfg"
 local CFG_HEADER = table.concat({
@@ -111,10 +118,14 @@ if not (DBH.OnFrame and V and V.GetString and V.GetBool and V.SetBool) then
   log("DBH.OnFrame/DBH.Game.Vars missing; nothing restored")
   return
 end
+local FLOW = DBH.Game and DBH.Game.Flow
 
-local last_scene = nil
-local police_frames = 0
-local garden_frames = 0
+local last_scene = nil           -- last scene the mod acted on
+local current_scene = nil        -- last live label (event or poll)
+local settle_until = 0           -- no writes before this engine frame
+local last_write = -1000000      -- last write attempt (engine frame)
+local scene_active_seen = false  -- IsSceneActive() has answered true once
+local ticks = 0
 local thanks_reported = nil      -- last value whose write was logged
 local thanks_failed = false      -- this visit already reported a failed write
 local rupert_reported = false    -- this visit already reported a restore attempt
@@ -133,6 +144,28 @@ local function set_hank_helped(value, branch)
   end
 end
 
+-- One write attempt per settle window. Called only when the live value already
+-- disagrees, so a dropped write is retried after the window instead of on every
+-- frame during the restore.
+local function writes_allowed(now)
+  if now < settle_until then
+    return false
+  end
+  if DBH.Game.IsPaused and DBH.Game.IsPaused() then
+    return false
+  end
+  -- Only enforce SceneStart/End once it has been seen true: a scene that never
+  -- calls SceneStart must not silently disable the restore.
+  if scene_active_seen and DBH.Game.IsSceneActive and not DBH.Game.IsSceneActive() then
+    return false
+  end
+  if now - last_write < SETTLE_FRAMES then
+    return false
+  end
+  last_write = now
+  return true
+end
+
 local function watch_conclusion()
   local ok, value = pcall(V.GetString, SWITCH_VAR, SWITCH_OBJ)
   if not ok or type(value) ~= "string" or value == "" then
@@ -147,14 +180,18 @@ local function watch_conclusion()
 end
 
 -- Keep the engine flag equal to the observed outcome, in both directions. The
--- write is only attempted once the container answers, and it retries on later
--- frames if the engine dropped it (scene reload, save restore).
-local function reconcile_thanks()
+-- write is only attempted once the container answers and the settle window has
+-- passed; a dropped write retries in the next window (scene reload, save
+-- restore) instead of every frame.
+local function reconcile_thanks(now)
   local ok, current = pcall(V.GetBool, FLAG, POLICE_OBJ)
   if not ok or current == nil then
     return -- container not built yet
   end
   if current == state.hanksave then
+    return
+  end
+  if not writes_allowed(now) then
     return
   end
   local wrote, result, why = pcall(V.SetBool, FLAG, POLICE_OBJ, state.hanksave)
@@ -181,7 +218,7 @@ end
 -- The fake ID is the one clue whose script never writes its cross-scene GM.
 -- Mirror what the diary and RA9 clues do: set it once the clue reports
 -- examined, on the same shared holder, and remember it in state.cfg.
-local function watch_clue()
+local function watch_clue(now)
   local ok, examined = pcall(V.GetBool, CLUE_VAR, CLUE_OBJ)
   if not ok or examined ~= true then
     return
@@ -196,6 +233,9 @@ local function watch_clue()
       log("fake ID clue examined; GM 0501CRuppertIDFound already set")
     end
     remember_rupert_id("clue already set")
+    return
+  end
+  if not writes_allowed(now) then
     return
   end
   local wrote, result, why = pcall(V.SetBool, ID_FLAG, GM_OBJ, true)
@@ -215,7 +255,7 @@ end
 -- the clue (chapter select, older checkpoint), re-apply the remembered value so
 -- CHOICE02_DEVIANT still unlocks. A flag found set without a remembered value
 -- means the clue was examined before this mod existed: adopt it.
-local function reconcile_rupert()
+local function reconcile_rupert(now)
   local ok, current = pcall(V.GetBool, ID_FLAG, GM_OBJ)
   if not ok or current == nil then
     return
@@ -225,6 +265,9 @@ local function reconcile_rupert()
     return
   end
   if not state.rupertid then
+    return
+  end
+  if not writes_allowed(now) then
     return
   end
   local wrote, result, why = pcall(V.SetBool, ID_FLAG, GM_OBJ, true)
@@ -239,50 +282,101 @@ local function reconcile_rupert()
   end
 end
 
+-- Live scene label. The core caches the storyboard's own write, so this is a
+-- table lookup; only an older core falls back to a real CppCall.
+local function poll_scene()
+  local scene = nil
+  if FLOW and FLOW.GetSceneName then
+    scene = FLOW.GetSceneName()
+  end
+  if type(scene) ~= "string" or scene == "" then
+    local ok, value = pcall(V.GetString, SCENE_VAR, SCENE_OBJ)
+    if ok and type(value) == "string" and value ~= "" then
+      scene = value
+    end
+  end
+  if type(scene) == "string" and scene ~= "" then
+    current_scene = scene
+  end
+  return current_scene
+end
+
+local function on_scene_change(scene, now)
+  settle_until = now + SETTLE_FRAMES
+  thanks_failed = false
+  rupert_reported = false
+  nest_state = "waiting"
+  log("scene=" .. scene)
+  -- A new interrogation run invalidates the previous outcome. Clearing here
+  -- (not on every non-intervention branch) keeps a replay that fails the
+  -- rescue locked without erasing a result the switch has since overwritten.
+  if scene == CHAPTER_INTERRO then
+    set_hank_helped(false, "chapter start")
+  elseif scene == CHAPTER_POLICE then
+    log("Police Works entered; bHankHelpedInterrogation wants " ..
+        tostring(state.hanksave))
+  elseif scene == CHAPTER_GARDEN then
+    log("Russian Roulette entered; rupertid=" .. tostring(state.rupertid))
+  end
+end
+
+-- Every transition re-arms the settle window. The scene event carries the new
+-- label, so it also updates the live scene without waiting for the next poll.
+if DBH.Game and DBH.Game.OnEvent then
+  DBH.Game.OnEvent(function(ev)
+    local kind = ev and ev.type
+    if kind == nil then
+      return
+    end
+    if kind == "scene" then
+      if type(ev.arg) == "string" and ev.arg ~= "" then
+        current_scene = ev.arg
+      end
+      return
+    end
+    if kind == "scene_start" or kind == "scene_end" or
+       kind == "subscene_start" or kind == "subscene_end" or
+       kind == "pause_start" or kind == "pause_end" or
+       kind == "chapter" or kind == "checkpoint" then
+      settle_until = (DBH._frame or 0) + SETTLE_FRAMES
+    end
+  end)
+end
+
 log("loaded; hanksave=" .. tostring(state.hanksave) ..
     " rupertid=" .. tostring(state.rupertid) ..
     (have_config and " (persisted)" or " (session only)"))
 
 DBH.OnFrame(function()
-  local ok, scene = pcall(V.GetString, SCENE_VAR, SCENE_OBJ)
-  if not ok or type(scene) ~= "string" or scene == "" then
-    return -- main menu / between scenes; keep the last known scene
+  ticks = ticks + 1
+  if ticks % READ_POLL_FRAMES ~= 0 then
+    return
+  end
+  local now = DBH._frame or ticks
+  if DBH.Game.IsSceneActive and DBH.Game.IsSceneActive() then
+    scene_active_seen = true
   end
 
+  local scene = poll_scene()
+  if scene == nil then
+    return -- main menu / between scenes; keep the last known scene
+  end
   if scene ~= last_scene then
     last_scene = scene
-    police_frames = 0
-    garden_frames = 0
-    thanks_failed = false
-    rupert_reported = false
-    nest_state = "waiting"
-    log("scene=" .. scene)
-    -- A new interrogation run invalidates the previous outcome. Clearing here
-    -- (not on every non-intervention branch) keeps a replay that fails the
-    -- rescue locked without erasing a result the switch has since overwritten.
-    if scene == CHAPTER_INTERRO then
-      set_hank_helped(false, "chapter start")
-    elseif scene == CHAPTER_POLICE then
-      log("Police Works entered; bHankHelpedInterrogation wants " ..
-          tostring(state.hanksave))
-    elseif scene == CHAPTER_GARDEN then
-      log("Russian Roulette entered; rupertid=" .. tostring(state.rupertid))
-    end
+    on_scene_change(scene, now)
+  end
+
+  if now < settle_until then
+    return -- transition in progress; the container is being rebuilt
   end
 
   if scene == CHAPTER_INTERRO then
     watch_conclusion()
   elseif scene == CHAPTER_POLICE then
-    police_frames = police_frames + 1
-    if police_frames > SETTLE_FRAMES then
-      reconcile_thanks()
-    end
+    reconcile_thanks(now)
   elseif scene == CHAPTER_NEST then
-    watch_clue()
+    watch_clue(now)
   elseif scene == CHAPTER_GARDEN then
-    garden_frames = garden_frames + 1
-    if garden_frames > SETTLE_FRAMES then
-      reconcile_rupert()
-    end
+    reconcile_rupert(now)
   end
 end)

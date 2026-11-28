@@ -14,6 +14,7 @@ void RunGameStateTests() {
   CHECK(n > 0);
   CHECK(std::strstr(out, "chapter=") != nullptr);
   CHECK(std::strstr(out, "checkpoint=") != nullptr);
+  CHECK(std::strstr(out, "scene=") != nullptr);
   CHECK(std::strstr(out, "scene_active=0") != nullptr);
   CHECK(std::strstr(out, "frame=0") != nullptr);
   CHECK_EQ(out[n], '\0');
@@ -28,4 +29,19 @@ void RunGameStateTests() {
   CHECK_EQ(GameStateDrain(out, sizeof(out), 16), std::size_t{0});
   CHECK_EQ(GameStateDrain(out, sizeof(out), 0), std::size_t{0});
   CHECK_EQ(GameStateDrain(out, 0, 16), std::size_t{0});
+
+  // The storyboard's live scene write is cached and emits one `scene` event per
+  // change; any other variable name is ignored.
+  const char* kSceneVar = "e0ceec34-3cc2-4ae8-b5b2-bd7477dc9fed";
+  CHECK(!GameStateNoteVariableSet("00000000-0000-0000-0000-000000000000",
+                                  "0301C Police Works", 40));
+  CHECK(GameStateNoteVariableSet(kSceneVar, "0301C Police Works", 41));
+  CHECK(!GameStateNoteVariableSet(kSceneVar, "0301C Police Works", 42));
+  CHECK(GameStateNoteVariableSet(kSceneVar, "0401C The Interrogation", 43));
+  CHECK(GameStateSnapshot(out, sizeof(out)) > 0);
+  CHECK(std::strstr(out, "scene=0401C The Interrogation") != nullptr);
+  const std::size_t queued = GameStateDrain(out, sizeof(out), 16);
+  CHECK(queued > 0);
+  CHECK(std::strstr(out, "scene\t41\t0301C Police Works") != nullptr);
+  CHECK(std::strstr(out, "scene\t43\t0401C The Interrogation") != nullptr);
 }

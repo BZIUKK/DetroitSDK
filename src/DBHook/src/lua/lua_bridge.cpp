@@ -309,7 +309,7 @@ int LuaAudioHash(void* L) {
 // chunk parse it, because this Lua build has no createtable/setfield binding.
 
 int LuaGameState(void* L) {
-  char buf[512];
+  char buf[768];
   const std::size_t n = GameStateSnapshot(buf, sizeof(buf));
   return LuaPushString(L, std::string(buf, n)) ? 1 : 0;
 }

@@ -548,8 +548,8 @@ end
 -- --- DBH.Game ------------------------------------------------------------
 -- Read-only lifecycle state plus GUID-keyed variable access. Lifecycle
 -- events are queued by the CppCall detour (hook bit 32); chapter/checkpoint
--- identity comes from the engine's own save-path strings
--- ("Game/Chapters/..." and "Game/Checkpoints/...").
+-- identity comes from the engine's own strings: the storyboard's live scene
+-- label and the save path ("Game/Chapters/...", "Game/Checkpoints/...").
 DBH.Game = DBH.Game or {}
 local G = DBH.Game
 G._subs = G._subs or {}
@@ -557,6 +557,7 @@ local function game_state()
   local t = parse_kv(text(gamestate))
   t.chapter = (t.chapter ~= '' and t.chapter or nil)
   t.checkpoint = (t.checkpoint ~= '' and t.checkpoint or nil)
+  t.scene = (t.scene ~= '' and t.scene or nil)
   t.scene_active = t.scene_active == '1'
   t.scan = t.scan == '1'
   t.paused = t.paused == '1'
@@ -565,13 +566,33 @@ local function game_state()
   t.generation = tonumber(t.generation) or 0
   return t
 end
-function G.GetState() return game_state() end
-function G.GetChapterId() return game_state().chapter end
-function G.GetCheckpoint() return game_state().checkpoint end
--- In this build GM strSceneName is the chapter label; a distinct sub-scene
--- name is a Lua chunk name and is not exposed through CppCall.
-function G.GetSceneName() return game_state().chapter end
-function G.IsSceneActive() return game_state().scene_active end
+
+-- --- DBH.Game.Flow -------------------------------------------------------
+-- Chapter/scene/checkpoint identity. `scene` is the live label the storyboard
+-- published ("0301C Police Works"), observed by the CppCall detour, so reading
+-- it is a cached lookup rather than a CppCall. `chapter` is the chapter of the
+-- last save path and can lag by a whole chapter; it is only a fallback.
+G.Flow = G.Flow or {}
+local F = G.Flow
+function F.GetState() return game_state() end
+-- Live scene label; nil before the storyboard publishes one (boot, transitions).
+function F.GetSceneName() return game_state().scene end
+function F.GetChapterId()
+  local s = game_state()
+  return s.scene or s.chapter
+end
+function F.GetCheckpoint() return game_state().checkpoint end
+function F.IsSceneActive() return game_state().scene_active end
+function F.OnEvent(fn) return G.OnEvent(fn) end
+-- Shortcut for DBH.Game.Flow.
+DBH.Flow = F
+
+-- Compatibility: the same accessors stay on DBH.Game.
+function G.GetState() return F.GetState() end
+function G.GetChapterId() return F.GetChapterId() end
+function G.GetCheckpoint() return F.GetCheckpoint() end
+function G.GetSceneName() return F.GetSceneName() end
+function G.IsSceneActive() return F.IsSceneActive() end
 function G.IsScanMode() return game_state().scan end
 function G.IsPaused() return game_state().paused end
 function G._drain(cap)

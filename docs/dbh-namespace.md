@@ -3,8 +3,9 @@
 **Status: `DBH.Audio` is implemented in DBH 0.8.0; `DBH.SetGlobalVariable` was
 added in 0.10.0; `DBH.Game.Camera` and `DBH.Input` are implemented in 0.12.4;
 `DBH.Perf` is implemented (planned pieces: `GetCppCallCount`, `GetModPollTimeMs`);
-`DBH.Game.Vars` and `DBH.Config` shipped in 0.12.0 / 0.12.6; the rest of `DBH.Game`
-remains planned.** The native audio proof and the shipped filter are in `docs/audio-hooks.md`. This note
+`DBH.Game.Vars` and `DBH.Config` shipped in 0.12.0 / 0.12.6; `DBH.Game.Flow`
+shipped its read-only half in 0.14.1; the rest of `DBH.Game` remains planned.**
+The native audio proof and the shipped filter are in `docs/audio-hooks.md`. This note
 records what was built and the API shape agreed for the remaining namespaces.
 The current shipped surface is tracked in `docs/status.md`.
 
@@ -396,7 +397,7 @@ script rather than fail loudly. One such loss has been fixed (the
 short-circuit initializer `local f = t[expr] or t.Default`, see
 `docs/qdlua-tool.md` 13.6 and 13.7), but the general rule stands - never assume a
 round-trip preserves behaviour. Validate the rebuilt chunk against the shipped
-one with `py -3 tools/qdlua.py verify <shipped.luac> <rebuilt.luac>` (13.9);
+one with `py -3 tools/qdlua/qdlua.py verify <shipped.luac> <rebuilt.luac>` (13.9);
 it reports every prototype whose code, constants, locals or upvalues differ.
 Prefer observing engine state from `DBH.OnFrame` / `DBH.Game.Vars` when the goal
 is to react to an existing event rather than to change script logic.
@@ -406,7 +407,7 @@ table of 16 slots, matched in registration order.
 
 ---
 
-## 4. `DBH.Game` (0.11.0 read-only core, 0.12.0 `Vars`)
+## 4. `DBH.Game` (0.11.0 read-only core, 0.12.0 `Vars`, 0.14.1 live scene)
 
 **Shipped in 0.11.0: the read-only core.** The runtime trace showed that
 `CppCall` exposes no chapter/scene/choice/QTE getters — only lifecycle
@@ -416,18 +417,24 @@ event- and value-driven facade over the traffic the engine already generates:
 - **Lifecycle events** come from the CppCall detour: `SceneStart/End`,
   `SubSceneStart/End`, `PauseStart/End`, `MindPalaceStart/End`, `Analyze`,
   `Reconstruct`. These are method names, not hardcoded service pointers.
+- **Live scene** is the storyboard's own `SetVariableString` of its scene-label
+  variable (`e0ceec34-3cc2-4ae8-b5b2-bd7477dc9fed` -> `"0301C Police Works"`).
+  The detour caches it, so `GetSceneName()` names the scene that is running now
+  with no polling and no CppCall from Lua.
 - **Chapter/checkpoint identity** comes from the engine's own save-path strings,
   written through `SetVariableString`:
   `Game/Chapters/<chapter>` and `Game/Checkpoints/<chapter>/<checkpoint>`.
   Those are the same values the save system stores in `fInternalSave`. The bare
-  `Game/Checkpoints/Checkpoint` autosave (no chapter segment) is ignored.
+  `Game/Checkpoints/Checkpoint` autosave (no chapter segment) is ignored. The
+  save path is written when the game *saves*, so it can lag the live scene by a
+  whole chapter; `GetChapterId()` therefore prefers the live label.
 
 The implemented surface is deliberately small:
 
 ```lua
-DBH.Game.GetChapterId()      -- "0501C The Nest", or nil before the first save-path write
+DBH.Game.GetSceneName()      -- live scene label, e.g. "0301C Police Works"; nil before one is published
+DBH.Game.GetChapterId()      -- live scene label when known, else the last save-path chapter
 DBH.Game.GetCheckpoint()     -- last saved checkpoint, e.g. "05C START SHELTER"
-DBH.Game.GetSceneName()      -- chapter label in this build (see note below)
 DBH.Game.IsSceneActive()     -- SceneStart/End
 DBH.Game.IsScanMode()        -- MindPalaceStart/End
 DBH.Game.IsPaused()          -- PauseStart/End (player pause, not cutscenes)
@@ -436,22 +443,50 @@ DBH.Game.OnEvent(fn)         -- lifecycle event subscription
 ```
 
 `GetCheckpoint()` is the **last saved** checkpoint, not a live player position:
-the engine writes the path when it saves. `GetChapterId()` is the chapter of
-that path. `GetSceneName()` returns the chapter label because `GM strSceneName`
-is the chapter label in this build; the finer `FOODTRUCK_STREETS` / `02 - SHELTER`
-names are Lua chunk names and are not exposed by `CppCall`.
+the engine writes the path when it saves. `GetSceneName()` is the live label the
+storyboard published for the running scene; it is nil before the first write
+(boot, between scenes). `GetChapterId()` returns that label when it is known and
+falls back to the chapter of the last save path, which can lag by a whole
+chapter; outside the story the label is `MENU`. In this build the scene label
+*is* the chapter label; the finer `FOODTRUCK_STREETS` / `02 - SHELTER` names are
+Lua chunk names and are not exposed by `CppCall`.
 
 Events delivered to `OnEvent` are tables:
 `{ type, frame, arg, arg2 }`, where `type` is one of `scene_start`,
 `scene_end`, `subscene_start`, `subscene_end`, `pause_start`, `pause_end`,
-`scan_start`, `scan_end`, `analyze`, `reconstruct`, `chapter`, `checkpoint`.
-`analyze`/`reconstruct` carry the target and status in `arg`/`arg2`.
+`scan_start`, `scan_end`, `analyze`, `reconstruct`, `chapter`, `checkpoint`,
+`scene`. `analyze`/`reconstruct` carry the target and status in `arg`/`arg2`;
+`scene` carries the live label in `arg`.
 
 `DBH.Game` requires the CppCall hook (bit 32) and the frame dispatcher (bit 1);
 the default mask `0xBF` has both. With CppCall disabled the read-only core has no
 source and returns empty state.
 
-### 4.1 `DBH.Game.Vars` (0.12.0)
+### 4.1 `DBH.Game.Flow` (0.14.1)
+
+Chapter/scene/checkpoint identity as its own category, per the layering below.
+`DBH.Flow` is a shortcut for the same table; the `DBH.Game.*` names remain as
+compatibility aliases.
+
+```lua
+DBH.Game.Flow.GetSceneName()   -- live scene label
+DBH.Game.Flow.GetChapterId()   -- live label when known, else the save-path chapter
+DBH.Game.Flow.GetCheckpoint()  -- last saved checkpoint
+DBH.Game.Flow.IsSceneActive()  -- SceneStart/End
+DBH.Game.Flow.GetState()       -- full snapshot table
+DBH.Game.Flow.OnEvent(fn)      -- lifecycle event subscription
+```
+
+`GetChapters()` / `LoadChapter(id)` remain planned: they need native chapter
+selection, not a `CppCall` getter.
+
+Mods that write into a chapter's variable container must not do it while the
+container is being rebuilt. `scene_start`/`scene_end`, `subscene_*`, `pause_*`,
+`chapter` and `checkpoint` all fire around those rebuilds, and a checkpoint
+loaded from the pause menu keeps the same `scene` label — so key a settle window
+off the events, not off the scene string alone.
+
+### 4.2 `DBH.Game.Vars` (0.12.0)
 
 GUID-keyed access to `GC_VARIABLE_CONTAINER`, the service the game's own scripts
 use for relationship and deviance values. This is a different store from
@@ -586,9 +621,10 @@ DBH.Game.Actors           -- local player/NPCs, noclip, teleport
 DBH.Game.Actors.GetLocal()
 DBH.Game.Actors.SetNoclip(true)
 
-DBH.Game.Flow             -- chapters, scenes, checkpoints
-DBH.Game.Flow.GetChapters()
-DBH.Game.Flow.LoadChapter(id)
+DBH.Game.Flow             -- chapters, scenes, checkpoints (0.14.1: read-only half)
+DBH.Game.Flow.GetSceneName()   -- shipped 0.14.1
+DBH.Game.Flow.GetChapters()    -- planned
+DBH.Game.Flow.LoadChapter(id)  -- planned
 ```
 
 Layering:

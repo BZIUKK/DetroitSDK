@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "cppcall_diag.h"
+#include "log.h"
 #include "lua_abi.h"
 #include "process_util.h"
 
@@ -17,6 +18,7 @@ constexpr std::size_t kEventCap = 128;
 struct State {
   char chapter[kTextCap];
   char checkpoint[kTextCap];
+  char scene[kTextCap];
   char last_event[32];
   bool scene_active;
   bool scan;
@@ -85,9 +87,24 @@ void EmitLocked(const char* type, std::uint64_t frame, const char* arg, const ch
   ++g_state.generation;
 }
 
+// The storyboard publishes the live scene label with
+//   SetVariableString(e0ceec34-…, "<chapter label>", <holder>)
+// Observing that write gives DBH.Game a live scene name for free: no polling,
+// no CppCall from Lua. The save path below stays the source for checkpoint
+// identity because the storyboard never writes it.
+constexpr char kSceneVarGuid[] = "e0ceec34-3cc2-4ae8-b5b2-bd7477dc9fed";
+
+bool NoteSceneLocked(const char* value, std::uint64_t frame) {
+  if (value == nullptr || value[0] == '\0') return false;
+  if (std::strcmp(g_state.scene, value) == 0) return false;
+  CopyText(g_state.scene, value);
+  EmitLocked("scene", frame, g_state.scene, "");
+  return true;
+}
+
 // The save system writes its full path through SetVariableString. That path is
 // the only chapter/checkpoint identity CppCall exposes, and it is already a
-// plain string in the save file, so no game-derived GUID is needed here.
+// plain string in the save file, so no game-derived GUID is needed for it.
 void SetPathLocked(const char* value, std::uint64_t frame) {
   static const char kCheckpointPrefix[] = "Game/Checkpoints/";
   static const char kChapterPrefix[] = "Game/Chapters/";
@@ -258,6 +275,14 @@ void GameStateObserve(void* L, int nargs, std::uint64_t frame) {
     if (nargs < 4) return;
     char value[128] = {0};
     if (!ReadStringValue(base + 3 * lua::kTValueSize, value, sizeof(value) - 1)) return;
+    char name[64] = {0};
+    if (ReadStringValue(base + 2 * lua::kTValueSize, name, sizeof(name) - 1) &&
+        std::strcmp(name, kSceneVarGuid) == 0) {
+      if (NoteSceneLocked(value, frame)) {
+        LogInfo("gamestate: live scene '%s'", g_state.scene);
+      }
+      return;
+    }
     if (!StartsWith(value, "Game/Checkpoints/") && !StartsWith(value, "Game/Chapters/")) return;
     SetPathLocked(value, frame);
     return;
@@ -265,14 +290,23 @@ void GameStateObserve(void* L, int nargs, std::uint64_t frame) {
   OnMethodLocked(method, base, nargs, frame);
 }
 
+bool GameStateNoteVariableSet(const char* name, const char* value,
+                              std::uint64_t frame) {
+  if (name == nullptr || value == nullptr) return false;
+  if (std::strcmp(name, kSceneVarGuid) != 0) return false;
+  std::lock_guard<std::mutex> lock(g_mu);
+  return NoteSceneLocked(value, frame);
+}
+
 std::size_t GameStateSnapshot(char* out, std::size_t cap) {
   if (out == nullptr || cap == 0) return 0;
   std::lock_guard<std::mutex> lock(g_mu);
   const int n = std::snprintf(
       out, cap,
-      "chapter=%s\ncheckpoint=%s\nscene_active=%d\nscan=%d\npaused=%d\n"
+      "chapter=%s\ncheckpoint=%s\nscene=%s\nscene_active=%d\nscan=%d\npaused=%d\n"
       "subscene=%d\nframe=%llu\ngeneration=%u\nlast_event=%s\n",
-      g_state.chapter, g_state.checkpoint, g_state.scene_active ? 1 : 0,
+      g_state.chapter, g_state.checkpoint, g_state.scene,
+      g_state.scene_active ? 1 : 0,
       g_state.scan ? 1 : 0, g_state.paused ? 1 : 0, g_state.subscene,
       static_cast<unsigned long long>(g_state.frame), g_state.generation,
       g_state.last_event);
