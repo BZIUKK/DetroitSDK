@@ -89,7 +89,9 @@ int ApiSubscribe(std::uint32_t type, DBH_EventFn fn, void* user) {
 int ApiUnsubscribe(std::uint32_t type, DBH_EventFn fn, void* user) {
   const int rc = EventsUnsubscribe(type, reinterpret_cast<EventFn>(fn), user) ? 1 : 0;
   // Keep the rejected-plugin cleanup list in sync: a plugin that unsubscribes
-  // itself during init must not leave a stale entry behind.
+  // itself during init must not leave a stale entry behind. The bus call runs
+  // before the tracking lock is taken; LoadOne's reject path collects under the
+  // lock and unsubscribes after releasing it, so both paths share one order.
   if (t_current_plugin != nullptr) {
     std::lock_guard<std::mutex> lock(g_plugin_subs_mutex);
     g_plugin_subs.erase(
@@ -165,20 +167,26 @@ void LoadOne(const std::wstring& full) {
   t_current_plugin = nullptr;
   if (rc == 0) {
     // The plugin rejected the host. Drop any subscriptions it made before
-    // returning 0 so its callbacks stop receiving events. The module itself
-    // stays mapped (FreeLibrary could invalidate pointers the plugin cached),
-    // but it is not tracked for shutdown.
+    // returning 0 so its callbacks stop receiving events. Collect under the
+    // tracking lock, then unsubscribe outside it: holding it across a bus call
+    // here would invert the order used by ApiUnsubscribe.
+    std::vector<PluginSub> stale;
     {
       std::lock_guard<std::mutex> lock(g_plugin_subs_mutex);
       for (auto it = g_plugin_subs.begin(); it != g_plugin_subs.end();) {
         if (it->mod == mod) {
-          EventsUnsubscribe(it->type, reinterpret_cast<EventFn>(it->fn), it->user);
+          stale.push_back(*it);
           it = g_plugin_subs.erase(it);
         } else {
           ++it;
         }
       }
     }
+    for (const PluginSub& s : stale) {
+      EventsUnsubscribe(s.type, reinterpret_cast<EventFn>(s.fn), s.user);
+    }
+    // The module itself stays mapped: FreeLibrary could invalidate pointers the
+    // plugin cached before returning 0. It is simply not tracked for shutdown.
     LogWarn("plugins: '%ls' rejected the host (init returned 0); subscriptions removed, "
             "module left loaded, not tracked.", name.c_str());
     return;

@@ -93,6 +93,7 @@ void EmitLocked(const char* type, std::uint64_t frame, const char* arg, const ch
 // no CppCall from Lua. The save path below stays the source for checkpoint
 // identity because the storyboard never writes it.
 constexpr char kSceneVarGuid[] = "e0ceec34-3cc2-4ae8-b5b2-bd7477dc9fed";
+constexpr std::uint32_t kSceneVarLen = sizeof(kSceneVarGuid) - 1;
 
 bool NoteSceneLocked(const char* value, std::uint64_t frame) {
   if (value == nullptr || value[0] == '\0') return false;
@@ -273,16 +274,28 @@ void GameStateObserve(void* L, int nargs, std::uint64_t frame) {
   std::lock_guard<std::mutex> lock(g_mu);
   if (is_set) {
     if (nargs < 4) return;
+    // The live scene label is the only name this hook looks for. Check the
+    // name's TString length first: a full ReadStringValue costs a readability
+    // probe and a byte-by-byte copy, while every other Set/AddVariableString
+    // (save paths and unrelated variables) fails this 36-byte test.
+    std::uintptr_t name_ts = 0;
+    std::uint32_t name_len = 0;
+    if (SafeReadPtr(base + 2 * lua::kTValueSize, name_ts) && name_ts != 0 &&
+        SafeReadU32(name_ts + lua::kTStringLenOffset, name_len) &&
+        name_len == kSceneVarLen) {
+      char name[64] = {0};
+      if (ReadStringValue(base + 2 * lua::kTValueSize, name, sizeof(name) - 1) &&
+          std::strcmp(name, kSceneVarGuid) == 0) {
+        char value[128] = {0};
+        if (!ReadStringValue(base + 3 * lua::kTValueSize, value, sizeof(value) - 1)) return;
+        if (NoteSceneLocked(value, frame)) {
+          LogInfo("gamestate: live scene '%s'", g_state.scene);
+        }
+        return;
+      }
+    }
     char value[128] = {0};
     if (!ReadStringValue(base + 3 * lua::kTValueSize, value, sizeof(value) - 1)) return;
-    char name[64] = {0};
-    if (ReadStringValue(base + 2 * lua::kTValueSize, name, sizeof(name) - 1) &&
-        std::strcmp(name, kSceneVarGuid) == 0) {
-      if (NoteSceneLocked(value, frame)) {
-        LogInfo("gamestate: live scene '%s'", g_state.scene);
-      }
-      return;
-    }
     if (!StartsWith(value, "Game/Checkpoints/") && !StartsWith(value, "Game/Chapters/")) return;
     SetPathLocked(value, frame);
     return;

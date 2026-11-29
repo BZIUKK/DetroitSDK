@@ -553,7 +553,15 @@ end
 DBH.Game = DBH.Game or {}
 local G = DBH.Game
 G._subs = G._subs or {}
+-- Parsed once per engine frame: every Flow accessor used to re-parse the whole
+-- native snapshot, which is a string push plus a gmatch over ten lines. Mods
+-- poll this at 4 Hz or faster, so the cache is the difference between one parse
+-- per frame and several. The native state only changes between ticks (the
+-- CppCall detour runs on the same thread), so a frame is a safe key.
+local gs_cache, gs_frame = nil, nil
 local function game_state()
+  local f = DBH._frame
+  if f ~= nil and gs_cache ~= nil and gs_frame == f then return gs_cache end
   local t = parse_kv(text(gamestate))
   t.chapter = (t.chapter ~= '' and t.chapter or nil)
   t.checkpoint = (t.checkpoint ~= '' and t.checkpoint or nil)
@@ -564,6 +572,7 @@ local function game_state()
   t.subscene = tonumber(t.subscene) or 0
   t.frame = tonumber(t.frame) or 0
   t.generation = tonumber(t.generation) or 0
+  if f ~= nil then gs_cache, gs_frame = t, f end
   return t
 end
 
@@ -574,7 +583,14 @@ end
 -- last save path and can lag by a whole chapter; it is only a fallback.
 G.Flow = G.Flow or {}
 local F = G.Flow
-function F.GetState() return game_state() end
+function F.GetState()
+  -- A fresh table per call: mods may treat the result as their own, and the
+  -- internal cache must not be mutated through it.
+  local t = game_state()
+  local c = {}
+  for k, v in pairs(t) do c[k] = v end
+  return c
+end
 -- Live scene label; nil before the storyboard publishes one (boot, transitions).
 function F.GetSceneName() return game_state().scene end
 function F.GetChapterId()
@@ -595,9 +611,13 @@ function G.GetSceneName() return F.GetSceneName() end
 function G.IsSceneActive() return F.IsSceneActive() end
 function G.IsScanMode() return game_state().scan end
 function G.IsPaused() return game_state().paused end
+local EMPTY_EVENTS = {}
 function G._drain(cap)
-  local out = {}
   local s = text(gamedrain, tostring(cap or 32))
+  -- No events is the common case: return one shared table instead of allocating
+  -- a fresh (empty) one every tick for every subscribed mod.
+  if s == '' then return EMPTY_EVENTS end
+  local out = {}
   for line in s:gmatch('[^\n]+') do
     local ty, fr, a, b = line:match('^([^\t]*)\t([^\t]*)\t([^\t]*)\t(.*)$')
     if ty then

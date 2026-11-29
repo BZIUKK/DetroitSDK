@@ -46,8 +46,9 @@ constexpr std::uint64_t kLuaLoadLogCap = 8192;
 // The engine calls lua_load the luaL_loadbuffer way: reader = getS, data =
 // LoadS{ const char* s; size_t size } (see dbhsdk/version_db.cpp and the
 // DbhChunkReader/LoadS pair in lua_bridge.cpp). The reader has not consumed the
-// buffer on entry, so reading it here is valid; a bad pointer is trapped by the
-// guard around the trace.
+// buffer on entry, so reading it here is valid. Both readers of `data` (the
+// trace and the substitution probe) run under GuardRun, and the substitution
+// probe is skipped entirely while no rule is active.
 struct LoadSView {
   const char* s;
   std::size_t size;
@@ -58,7 +59,10 @@ struct LoadSView {
 // default since build 0.13.0; see docs/status.md).
 bool TraceEnabled() {
   // DBH_TRACE_SCRIPTS env var, else trace_scripts in DBHook.ini, else off.
-  return ConfigGetBool("trace_scripts", "DBH_TRACE_SCRIPTS", false);
+  // Read once: this is consulted on every lua_load, and ConfigGet() does an
+  // environment lookup, a string lowercase and a map find per call.
+  static const bool enabled = ConfigGetBool("trace_scripts", "DBH_TRACE_SCRIPTS", false);
+  return enabled;
 }
 
 // Optional name filter for the trace (read once; empty means no filter).
@@ -174,6 +178,23 @@ int g_subst_count = 0;  // highest initialised slot + 1 (slots may be inactive)
 bool g_subst_parsed = false;
 std::mutex g_subst_mutex;
 
+// Hot-path copy of "at least one rule is active". DetourLuaLoad reads this
+// before touching the reader's data: with no rules (the default) it must not
+// interpret `data` at all, so a build whose loader passes something other than
+// LoadS cannot fault here. Updated under g_subst_mutex on every mutation.
+std::atomic<bool> g_subst_active{false};
+
+void RefreshSubstActiveLocked() {
+  bool any = false;
+  for (int i = 0; i < g_subst_count; ++i) {
+    if (g_subst[i].active) {
+      any = true;
+      break;
+    }
+  }
+  g_subst_active.store(any, std::memory_order_relaxed);
+}
+
 void ParseSubstRules() {
   if (g_subst_parsed) return;
   g_subst_parsed = true;
@@ -219,6 +240,7 @@ void ParseSubstRules() {
   if (g_subst_count > 0) {
     LogInfo("subst: %d rule(s) configured (script_subst).", g_subst_count);
   }
+  RefreshSubstActiveLocked();
 }
 
 bool SubstEnabled() {
@@ -316,6 +338,27 @@ bool MatchSubstRuleCopy(const char* name, std::vector<char>& out, char* path_out
   return false;
 }
 
+// Reads the chunk name for the subst check. Guarded: this is the only place
+// that interprets the reader's `data` pointer, and it runs on every load while
+// a rule is active.
+struct SubstProbe {
+  const void* data;
+  const char* chunkname;
+  char name[160];
+  std::size_t size;
+  bool have_name;
+};
+
+void RunSubstProbe(void* ctx) {
+  SubstProbe* p = static_cast<SubstProbe*>(ctx);
+  const LoadSView* ls = static_cast<const LoadSView*>(p->data);
+  if (ls == nullptr || ls->s == nullptr || ls->size < 16 || ls->size > kMaxSubstBytes) return;
+  bool binary = false;
+  DescribeChunk(ls->s, ls->size, p->chunkname, p->name, sizeof(p->name), &binary);
+  p->size = ls->size;
+  p->have_name = p->name[0] != '\0';
+}
+
 // Registers a mod-owned replacement. Called on the Lua thread; the slot is
 // reused after the owning mod unloads, so a reload cycle does not exhaust the
 // table. The path is already absolute (resolved under <game>\mods).
@@ -349,6 +392,7 @@ bool ScriptsAddReplaceImpl(const char* owner, const char* match, const char* pat
   r.loaded = false;
   r.ok = false;
   r.active = true;
+  RefreshSubstActiveLocked();
   LogInfo("subst: \"%s\" registered by '%s' (path \"%s\").", match, owner, path);
   return true;
 }
@@ -373,6 +417,7 @@ void ScriptsReleaseOwnerImpl(const char* owner) {
     ++removed;
   }
   if (removed > 0) {
+    RefreshSubstActiveLocked();
     LogInfo("subst: released %d rule(s) owned by '%s'.", removed, owner);
   }
 }
@@ -387,22 +432,28 @@ void ScriptsReleaseOwner(const char* owner) { ScriptsReleaseOwnerImpl(owner); }
 
 extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chunkname) {
   g_lua_load_count.fetch_add(1, std::memory_order_relaxed);
-  TraceBody tb{data, chunkname};
-  GuardRun(&RunTrace, &tb);
+  if (TraceEnabled()) {
+    TraceBody tb{data, chunkname};
+    GuardRun(&RunTrace, &tb);
+  }
   auto fn = reinterpret_cast<LuaLoadFn>(g_lua_load_trampoline);
 
-  // M5: optional substitution at the load path (DBH_SCRIPT_SUBST).
-  const LoadSView* ls = static_cast<const LoadSView*>(data);
-  if (ls != nullptr && ls->s != nullptr && ls->size >= 16 && ls->size <= kMaxSubstBytes) {
-    char name[160];
-    bool binary = false;
-    DescribeChunk(ls->s, ls->size, chunkname, name, sizeof(name), &binary);
-    if (name[0] != '\0') {
+  // M5: optional substitution at the load path (DBH_SCRIPT_SUBST). With no
+  // active rule this must not touch `data` at all: the reader layout is only
+  // known for the shipped builds, and the detour is installed for every
+  // mods-on session. The probe is guarded for the same reason.
+  if (g_subst_active.load(std::memory_order_relaxed)) {
+    SubstProbe probe{};
+    probe.data = data;
+    probe.chunkname = chunkname;
+    GuardRun(&RunSubstProbe, &probe);
+    if (probe.have_name) {
       std::vector<char> repl_bytes;
       char repl_path[480] = {0};
-      if (MatchSubstRuleCopy(name, repl_bytes, repl_path, sizeof(repl_path))) {
+      if (MatchSubstRuleCopy(probe.name, repl_bytes, repl_path, sizeof(repl_path))) {
         LoadSView repl{repl_bytes.data(), repl_bytes.size()};
-        LogInfo("subst: \"%s\" bytes=%zu -> %zu (%s)", name, ls->size, repl.size, repl_path);
+        LogInfo("subst: \"%s\" bytes=%zu -> %zu (%s)", probe.name, probe.size, repl.size,
+                repl_path);
         return fn(L, reader, &repl, chunkname);
       }
     }

@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.14.1`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.2`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -202,6 +202,21 @@ the code wins — and `tools/check_docs.py` will flag it.
   `DBH.SetGlobalVariable` with no external file. Undocumented script features
   now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
   `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
+
+- **0.14.2** — **hardening pass over the hot paths and the mods folder.** The
+  `lua_load` detour no longer interprets the reader's `data` unless a
+  substitution rule is active, and that probe now runs under the crash guard (it
+  was outside it; `trace_scripts` is also read once instead of per load). The
+  plugin host's reject path collects subscriptions under its lock and
+  unsubscribes after releasing it, removing a lock-order inversion with
+  `ApiUnsubscribe`. `DBH.Game` parses the state snapshot once per frame instead
+  of once per accessor, `DBH.Game._drain` returns a shared empty table when
+  nothing is queued, and the snapshot/drain pushes no longer copy through a
+  `std::string`. `GameStateObserve` checks the scene-variable name's TString
+  length before copying, `skip_chapters` contains faults in `node.Run` and
+  forwards its return values, and `freecam` caches its key-twin lookups, stops
+  allocating per frame, and restores the director/dev fields it overwrote.
+  Development probes moved to `mods/archive/`.
 
 - **0.14.1** — **live scene, `DBH.Game.Flow`, and the checkpoint-restore fix.**
   `DBH.Game.GetSceneName()` now returns the live scene label the storyboard

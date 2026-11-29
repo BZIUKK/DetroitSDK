@@ -311,7 +311,7 @@ int LuaAudioHash(void* L) {
 int LuaGameState(void* L) {
   char buf[768];
   const std::size_t n = GameStateSnapshot(buf, sizeof(buf));
-  return LuaPushString(L, std::string(buf, n)) ? 1 : 0;
+  return LuaPushString(L, buf, n) ? 1 : 0;
 }
 
 int LuaGameDrain(void* L) {
@@ -320,7 +320,8 @@ int LuaGameDrain(void* L) {
       (arg != nullptr) ? static_cast<unsigned>(std::strtoul(arg, nullptr, 10)) : 32;
   char buf[8192];
   const std::size_t used = GameStateDrain(buf, sizeof(buf), n);
-  return LuaPushString(L, std::string(buf, used)) ? 1 : 0;
+  if (used == 0) return LuaPushNil(L) ? 1 : 0;
+  return LuaPushString(L, buf, used) ? 1 : 0;
 }
 
 // Called from the Lua registration helpers below (DBH.OnFrame / DBH.Audio.OnPost)

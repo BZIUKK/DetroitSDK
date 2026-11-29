@@ -42,26 +42,12 @@ Active mods:
   re-applies. Live-verified on 2026-10-22 with an Xbox pad on both the 0.9.x
   `CppCall` fallback and DBHook 0.10.0 (`DBH.SetGlobalVariable`). See
   `docs/controller-glyphs.md`.
-- `ContentRestored/` — **folder-mod example.** `init.lua` registers the
-  mod-owned SEQUENCE fix for the chapter's `THANKS` condition (sequence 10168,
-  offset `0x54C5`, dead alias `9b02d3a93db84d84` → `a5b49b6ccb325e4a`) through
-  `DBH.Sequence.Patch` and, when present, replaces script `fConclusion1` via
-  `DBH.Scripts.Replace`. See `docs/sequence-patch.md`.
-- `hello.lua` — bridge smoke test (`DBH.Log` + a `DBH.OnFrame` heartbeat).
-- `gamestate.lua` — reads live game state through the engine's own
-  `QDR.GameManager` / `QDScript` API; this is the read path that currently works.
-- `vars.lua` — sweeps a fixed name list through `DBH.GetVariable` and logs
-  changes; exercises the (still partial) DBH-owned read path.
-- `deepapi.lua` — read-only probe of owner-less `CppCall` methods.
-- `music_filter.lua` — mutes script-posted music while leaving stop/transition
-  events and non-music audio intact. It is the Lua-path companion to the native
-  score work in `docs/audio-hooks.md`; 0.8.0 also has an opt-in native filter
-  through `DBH.Audio`.
-- `audio_example.lua.off` — **not loaded**. A native-filter example that blocks
-  only the chapter-1 score start (`Music_Play_Hostage`, `0x7F759221`) via
-  `DBH.Audio.AddBlockedEvent` + `SetNativeFilter(true)`, with optional `OnPost`
-  and stats logging. Rename to `.lua` to enable; reload the checkpoint so the
-  score start is seen. See `docs/audio-hooks.md`.
+- `ContentRestored/` — restores the cut THANKS/DEVIANT content by writing the
+  cross-scene GM flags the shipped scripts expect (`bHankHelpedInterrogation` in
+  Police Works, `0501CRuppertIDFound` in The Nest) through `DBH.Game.Vars`.
+  Writes are gated on the live scene, the pause state and a settle window that is
+  re-armed by scene/checkpoint/pause events, so they never land while the engine
+  is rebuilding the variable container.
 - `no_music.lua.off` — **not loaded.** Mutes game music with
   `DBH.Audio.SetMusicMuted(true)` (native filter + the generated `music-play`
   policy). Shipped disabled; rename to `no_music.lua` to enable. The mute is not
@@ -72,7 +58,14 @@ Active mods:
 
 `archive/` holds superseded one-shot probes kept for reference
 (`introspect.lua`, `introspect2.lua`, `classmap.lua`, `deepapi-owner-matrix.lua`,
-`probe_options*.lua`). `archive/ps_buttons_probe.lua` is the one-shot diagnostic
+`probe_options*.lua`). The API probes that used to sit at the top level live here
+too: `hello.lua`, `gamestate.lua`, `vars.lua`, `deepapi.lua`, `luna_probe2.lua`,
+`faulttest.lua`, `test_timescale.lua`, `music_volume.lua`, `music_filter.lua`
+(the script-posted music filter experiment), `ThanksProbe/`, and
+`audio_example.lua.off` (the native-filter example: it blocks only the chapter-1
+score start `Music_Play_Hostage`/`0x7F759221` via `DBH.Audio.AddBlockedEvent` +
+`SetNativeFilter(true)`; see `docs/audio-hooks.md`). Nothing in `archive/` is
+loaded. `archive/ps_buttons_probe.lua` is the one-shot diagnostic
 for the controller-glyph switch: it writes `iControllerType` once, then logs
 every later change plus `GameManager:GetMainPad()` and
 `bIsCircleAndCrossInverted`. It is not loaded from `archive/`; copy it into

@@ -168,8 +168,16 @@ local function patch_redirect(nodes, r)
   node.Run = function(self, instance)
     -- Let the original publish first, so any sibling work it does (chapter
     -- save, transition flag, rich presence) still happens, then override the
-    -- destination.
-    orig(self, instance)
+    -- destination. A fault in the original is contained here instead of
+    -- unwinding into the engine's node runner; its return values are forwarded.
+    local ok, r1, r2, r3 = pcall(orig, self, instance)
+    if not ok then
+      if state.unpatched[r.block] ~= "orig" then
+        state.unpatched[r.block] = "orig"
+        say("SKIP: " .. r.name .. " original Run failed: " .. tostring(r1))
+      end
+      return nil
+    end
 
     local svc    = var_svc()
     local holder = QDScript and QDScript[HOLDER_GO]
@@ -204,6 +212,7 @@ local function patch_redirect(nodes, r)
     say(string.format("SKIP: %s -> %s (#%d ok=%s verified=%s%s)",
       r.name, r.to_name, state.redirects, tostring(ok), tostring(verified),
       ok and "" or (" err=" .. tostring(err))))
+    return r1, r2, r3
   end
   node.__skip_redirect = r.name
   say("SKIP: patched " .. r.block .. " (" .. r.name .. ")")
@@ -224,9 +233,17 @@ local function patch_flags(T)
 
   local orig = node.Run
   node.Run = function(self, instance)
-    orig(self, instance)
+    local ok, r1, r2, r3 = pcall(orig, self, instance)
+    if not ok then
+      if state.unpatched[FLAG_BLOCK] ~= "orig" then
+        state.unpatched[FLAG_BLOCK] = "orig"
+        say("SKIP: original " .. FLAG_BLOCK .. " Run failed: " .. tostring(r1))
+      end
+      return nil
+    end
     write_flags("stormy entry")
     state.reassert_left = 600
+    return r1, r2, r3
   end
   node.__skip_flags = true
   say("SKIP: patched " .. FLAG_BLOCK .. " (Kara flags at Stormy Night)")
@@ -259,16 +276,20 @@ end
 local M = { template_uuid = TEMPLATE_UUID, on_template = on_template }
 _G.__skip_chapters = M
 
+-- Lua 5.1 has no table.pack; the engine's constructors are forwarded whole so a
+-- wrapper never swallows a second return value.
+local function pack(...) return { n = select("#", ...), ... } end
+
 local ct = QDR and QDR.Luna and QDR.Luna._create_template
 if type(ct) == "function" and not _G.__skip_ct_wrapped then
   _G.__skip_ct_wrapped = true
   QDR.Luna._create_template = function(guid, runtime_id, name, tbl, ...)
-    local r = ct(guid, runtime_id, name, tbl, ...)
+    local ret = pack(ct(guid, runtime_id, name, tbl, ...))
     local S = _G.__skip_chapters
     if S and guid == S.template_uuid then
       pcall(S.on_template, tbl or QDR[guid], "create_template")
     end
-    return r
+    return unpack(ret, 1, ret.n)
   end
   say("SKIP: _create_template wrapper installed")
 end
@@ -280,13 +301,14 @@ local cti = QDR and QDR.Luna and QDR.Luna._create_template_instance
 if type(cti) == "function" and not _G.__skip_cti_wrapped then
   _G.__skip_cti_wrapped = true
   QDR.Luna._create_template_instance = function(guid, ...)
-    local inst = cti(guid, ...)
+    local ret = pack(cti(guid, ...))
+    local inst = ret[1]
     if guid == TEMPLATE_UUID and type(inst) == "table"
         and type(inst.nodes) == "table" then
       local S = _G.__skip_chapters
       if S then pcall(S.on_template, inst, "instance") end
     end
-    return inst
+    return unpack(ret, 1, ret.n)
   end
   say("SKIP: _create_template_instance wrapper installed")
 end

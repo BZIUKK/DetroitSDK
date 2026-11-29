@@ -134,10 +134,14 @@ bool LuaPushBool(void* L, bool v) {
 // lua_pushlstring, when the version entry resolved. Pushing nil on an
 // unresolved anchor keeps the audio wrappers callable (they treat a non-string
 // result as empty) rather than raising inside a mod callback.
-bool LuaPushString(void* L, const std::string& s) {
+bool LuaPushString(void* L, const char* s, std::size_t n) {
   if (g_pushlstring == nullptr) return LuaPushNil(L);
-  g_pushlstring(L, s.data(), s.size());
+  g_pushlstring(L, s, n);
   return true;
+}
+
+bool LuaPushString(void* L, const std::string& s) {
+  return LuaPushString(L, s.data(), s.size());
 }
 
 std::uintptr_t ParseHex(const char* s) {

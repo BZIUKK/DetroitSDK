@@ -339,6 +339,15 @@ if DBH.Game and DBH.Game.OnEvent then
        kind == "pause_start" or kind == "pause_end" or
        kind == "chapter" or kind == "checkpoint" then
       settle_until = (DBH._frame or 0) + SETTLE_FRAMES
+      -- A checkpoint restore rebuilds the container without changing the scene
+      -- label, so on_scene_change's label-diff reset never runs for it. Re-arm
+      -- the failure latches here as well; otherwise one dropped write keeps the
+      -- mod from retrying for the rest of the session.
+      if kind == "checkpoint" or kind == "scene_start" or kind == "chapter" then
+        thanks_failed = false
+        rupert_reported = false
+        nest_state = "waiting"
+      end
     end
   end)
 end

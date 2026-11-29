@@ -42,6 +42,7 @@ bool LuaPushLightUserdata(void* L, std::uintptr_t p);
 bool LuaPushNil(void* L);
 bool LuaPushBool(void* L, bool v);
 bool LuaPushString(void* L, const std::string& s);
+bool LuaPushString(void* L, const char* s, std::size_t n);
 bool LuaPushNumber(void* L, float v);
 bool LuaPushFunction(void* L, void* fn);
 bool LuaPushPtrOrNil(void* L, std::uintptr_t p);

@@ -83,6 +83,9 @@ local HEADER = [[
 
 local cfg = {}
 local BOUND = {}
+-- Twin/owner resolution is fixed for a given config: cache it so held() does
+-- not run string.upper() and I.Twin() ten times a frame. Cleared on reload.
+local held_cache = {}
 local KEY_FIELDS = {
   'toggle', 'reload', 'forward', 'back', 'left', 'right', 'up', 'down',
   'yaw_left', 'yaw_right', 'pitch_up', 'pitch_down', 'fast_key',
@@ -90,6 +93,7 @@ local KEY_FIELDS = {
 
 local function rebuild_bound()
   BOUND = {}
+  held_cache = {}
   for _, field in ipairs(KEY_FIELDS) do
     local v = cfg[field]
     if type(v) == 'string' and v ~= '' then BOUND[v:upper()] = field end
@@ -107,13 +111,20 @@ end
 -- A bind also accepts its Windows numpad/navigation twin, unless that twin is
 -- bound to a different action: one physical key must never fire two of them.
 local function held(name)
+  if type(name) ~= 'string' then return false end
   if I.IsKeyDown(name) then return true end
-  local alt = I.Twin(name)
-  if alt == nil then return false end
-  local mine = type(name) == 'string' and name:upper() or ''
-  local owner = BOUND[alt]
-  if owner ~= nil and owner ~= BOUND[mine] then return false end
-  return I.IsKeyDown(alt)
+  local c = held_cache[name]
+  if c == nil then
+    local alt = I.Twin(name)
+    local mine = name:upper()
+    -- A bind also accepts its Windows twin unless that twin is bound to a
+    -- different action: one physical key must never fire two of them.
+    local usable = alt ~= nil and (BOUND[alt] == nil or BOUND[alt] == BOUND[mine])
+    c = { alt = alt, usable = usable }
+    held_cache[name] = c
+  end
+  if not c.usable then return false end
+  return I.IsKeyDown(c.alt)
 end
 
 -- ---------------------------------------------------------------- discovery
@@ -210,6 +221,9 @@ local yaw, pitch = 0, 0
 local t = { 0, 0, 0 }
 local calib_next, calib_phase = 0, 99
 local frozen = false
+-- Director/dev fields captured on enable, so disable restores what was there
+-- instead of assuming the engine's defaults.
+local orig_300, orig_304, orig_321, orig_dev
 
 -- Persistent scratch: no table is allocated per frame.
 local ROW = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } }
@@ -273,8 +287,10 @@ end
 
 -- Position (row 3) and the fourth column, for verification.
 local function read_translation()
-  local s = { M.ReadF32s(M.Add(node, 0x198), 16) }
-  if not s[1] then return nil end
+  -- M.ReadF32s already returns a table; wrapping it in { } allocated a second
+  -- one every frame.
+  local s = M.ReadF32s(M.Add(node, 0x198), 16)
+  if type(s) ~= 'table' or not s[1] then return nil end
   return s[13], s[14], s[15], s[4], s[8], s[12]
 end
 
@@ -284,8 +300,13 @@ local function disable(reason)
   if not active then return end
   active = false
   local ok = nil
-  if node then ok = M.WriteU8(M.Add(node, 0x304), 0) end
-  M.WriteU8(DEV_FLAG, 0)
+  if node then
+    if orig_304 ~= nil then ok = M.WriteU8(M.Add(node, 0x304), orig_304) end
+    if orig_300 ~= nil then M.WriteF32(M.Add(node, 0x300), orig_300) end
+    if orig_321 ~= nil then M.WriteU8(M.Add(node, 0x321), orig_321) end
+  end
+  if orig_dev ~= nil then M.WriteU8(DEV_FLAG, orig_dev) end
+  orig_300, orig_304, orig_321, orig_dev = nil, nil, nil, nil
   log(TAG .. ' off (' .. tostring(reason) .. ') node=' .. tostring(ok))
   if flush then flush() end
 end
@@ -296,12 +317,17 @@ local function enable()
     log(TAG .. ' enable refused: director not found')
     return
   end
-  local s = { M.ReadF32s(M.Add(n, 0x198), 16) }
-  if not s[1] then
+  local s = M.ReadF32s(M.Add(n, 0x198), 16)
+  if type(s) ~= 'table' or not s[1] then
     log(TAG .. ' enable refused: state unreadable')
     return
   end
   node = n
+  -- Remember what enable is about to overwrite; disable/unload restore it.
+  orig_300 = M.ReadF32(M.Add(node, 0x300))
+  orig_304 = M.ReadU8(M.Add(node, 0x304))
+  orig_321 = M.ReadU8(M.Add(node, 0x321))
+  orig_dev = M.ReadU8(DEV_FLAG)
   for i = 1, 16 do R0[i] = s[i] end
   yaw, pitch = 0, 0
   t = { 0, 0, 0 }
@@ -350,12 +376,14 @@ local function calibrate(now)
   if flush then flush() end
 end
 
+local function fmt2(x) return x and string.format('%.2f', x) or 'nil' end
+
 local function update()
   local dt = frame_dt()
-  local now = now_ms()
   local px, py, pz, cx, cy, cz = read_translation()
 
   if calib_phase <= 4 then
+    local now = now_ms()
     if now >= calib_next then calibrate(now) end
     update_rows()
     write_state()
@@ -393,13 +421,12 @@ local function update()
     return
   end
 
-  local function v(x) return x and string.format('%.2f', x) or 'nil' end
   -- Read at the top of the frame: this is what the engine kept from the last
   -- write, so a mismatch against t is the interesting case.
   if DBH.LogRate('freecam', LOG_MS,
       '%s yaw=%.0f pitch=%.0f t=(%.2f,%.2f,%.2f) pos=(%s,%s,%s) col4=(%s,%s,%s) spd=%.0f dt=%.1fms keys=%s',
       TAG, math.deg(yaw), math.deg(pitch), t[1], t[2], t[3],
-      v(px), v(py), v(pz), v(cx), v(cy), v(cz),
+      fmt2(px), fmt2(py), fmt2(pz), fmt2(cx), fmt2(cy), fmt2(cz),
       speed, dt * 1000, moving ~= '' and moving or '-') then
     if flush then flush() end
   end
@@ -410,9 +437,7 @@ end
 -- Teardown the loader owns: hot reload and mods\disabled both drop this chunk
 -- and every function in it, so undoing the patch has to live in DBH.OnUnload.
 DBH.OnUnload(function()
-  if node then M.WriteU8(M.Add(node, 0x304), 0) end
-  M.WriteU8(DEV_FLAG, 0)
-  active = false
+  disable('unload')
   log(TAG .. ' unloaded, camera restored')
 end)
 
