@@ -1,0 +1,41 @@
+name: Feature request
+description: Suggest an API, tool, mod or documentation improvement
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that is awkward or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What would you like to see? Name the API, tool or doc if you can.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Workarounds you tried, or other designs you considered.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Lua API
+        - Mod loader / lifecycle
+        - Audio
+        - qdlua / tools
+        - Documentation
+        - Build / distribution
+        - Other
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This is for offline single-player use only.
+          required: true

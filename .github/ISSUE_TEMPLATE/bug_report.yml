@@ -1,0 +1,61 @@
+name: Bug report
+description: Something in DBHook, the tools, or a shipped mod is broken
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Do **not** attach the game executable, extracted
+        or decompiled scripts, or any other game-derived data.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The symptom, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch with ...
+        2. Load checkpoint ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: dbh-version
+    attributes:
+      label: DBHook version
+      description: The `DBHook loaded. version=...` line from the log banner.
+    validations:
+      required: true
+  - type: input
+    id: game-hash
+    attributes:
+      label: Game build SHA-256
+      description: The `bootstrap: host sha256=...` line from DBHook.log, or `Get-FileHash game\DetroitBecomeHuman.exe -Algorithm SHA256`.
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Mods and config
+      description: Which mods were enabled, and the non-default keys in DBHook.ini.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Paste the relevant DBHook.log section. The log is truncated at startup, so it only holds the current run.
+      render: text
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Checklist
+      options:
+        - label: I reproduced this with the latest release.
+          required: true
+        - label: I have not attached game-derived data.
+          required: true

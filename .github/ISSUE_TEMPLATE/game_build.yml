@@ -1,0 +1,52 @@
+name: New game build
+description: Offer support for a Detroit: Become Human build that is not in the version DB
+title: "[build] "
+labels: ["game build"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        DBHook is keyed on the SHA-256 of `DetroitBecomeHuman.exe`. An unknown
+        build is safe but inert. See
+        [docs/contributing-builds.md](https://github.com/OWNER/REPO/blob/main/docs/contributing-builds.md)
+        for the full process. Do not attach the executable or extracted scripts.
+  - type: input
+    id: sha
+    attributes:
+      label: Executable SHA-256
+      description: Output of `Get-FileHash game\DetroitBecomeHuman.exe -Algorithm SHA256`.
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Steam build / date / storefront
+      placeholder: e.g. Steam build 12345678, 2026-11-01, Epic
+    validations:
+      required: true
+  - type: textarea
+    id: banner
+    attributes:
+      label: DBHook.log banner
+      description: The `DBHook loaded...` and `bootstrap: host sha256=...` / `bootstrap: unknown target...` lines.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: anchors
+    attributes:
+      label: verify_anchors output
+      description: Run `build\bin\verify_anchors.exe game\DetroitBecomeHuman.exe` and paste the summary and the failing anchors.
+      render: text
+  - type: textarea
+    id: tested
+    attributes:
+      label: What works, what does not
+      description: Which features you could test (mods load, live scene, checkpoint load, audio hook) and what failed.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contribution
+      options:
+        - label: I can build the repo and test a version-DB entry.
+        - label: I can help recover anchors with REA/Ghidra.
