@@ -46,17 +46,18 @@ investigation:
 ## 2. Script path: `CppCall` -> `PostComSoundEvent`
 
 The shipped filter is `FilterPostComSoundEvent` in
-`src/DBHook/src/core/hooks.cpp:1329`. It is called from `DetourCppCall` at
-`src/DBHook/src/core/hooks.cpp:1404`, before the trampoline runs the engine call.
+`src/DBHook/src/audio/audio.cpp:673`. It is called from `DetourCppCall` at
+`src/DBHook/src/core/hooks.cpp:330`, before the trampoline runs the engine call.
 
 It only acts when all of these are true:
 
-- at least 120 frames have elapsed (`g_frame_count >= 120`);
+- at least 120 frames have elapsed (`HookFrameCount() >= 120`);
 - the Lua call has at least three arguments;
 - the method string is exactly `PostComSoundEvent`;
 - argument 3 is Lua userdata;
 - the userdata's event pointer (`userdata + 0x30`) is readable;
-- the event type at `event + 0x04` is `0x03FF` (`COM_SOUND_EVENT`).
+- the event type at `event + 0x04` is `0x03FF` (`COM_SOUND_EVENT`);
+- the event ID at `event + 0x08` is non-zero.
 
 The event layout used by the filter is:
 
@@ -66,24 +67,16 @@ The event layout used by the filter is:
 | `event + 0x04` | type tag; `0x03FF` = `COM_SOUND_EVENT` |
 | `event + 0x08` | `ComSoundEvent` ID (`u32`) |
 
-`IsMusicEventId` binary-searches the sorted `kMusicEventIds[]` array in
-`src/DBHook/src/audio/music_events.h:12`. The array currently holds 595 IDs generated
-from the `COM_SOUND_EVENT` metadata in BigFile. It deliberately excludes
-stop/mute/silence/none/fade-out/pause events; those must still reach the engine
-so a track that is already playing can be ended.
+`IsMusicEventId` (`src/DBHook/src/audio/audio.cpp:656`) binary-searches the
+sorted `kMusicEventIds[]` array in `src/DBHook/src/audio/music_events.h:12`.
+The array currently holds 489 IDs generated from the `COM_SOUND_EVENT`
+metadata in BigFile. It deliberately excludes stop/mute/silence/none/fade-out/pause
+events; those must still reach the engine so a track that is already playing
+can be ended.
 
-The name policy lives next to the filter:
-
-- `IsMusicEventName` (`src/DBHook/src/core/hooks.cpp:1274`) matches `music`, `song`,
-  `soundtrack`, or `menu_pgw_background`, case-insensitively.
-- `IsMusicStopName` (`src/DBHook/src/core/hooks.cpp:1283`) matches `stop`, `mute`,
-  `silence`, `none`, `fadeout`, `fade_out`, or `pause`.
-- `ShouldDropSoundEvent` (`src/DBHook/src/core/hooks.cpp:1290`) drops only a music
-  name that is not also a stop name.
-
-This is the path that fixed the menu loop. It is also the reason the filter is
-sometimes called the "native music filter" in code comments; despite the name,
-it is a **script-path** filter and does not intercept native Wwise posts.
+This is the path that fixed the menu loop. It is a **script-path** filter: it
+sees Lua `PostComSoundEvent` calls only and does not intercept native Wwise
+posts.
 
 ---
 
@@ -511,16 +504,15 @@ See `docs/hooks.md` S8 and S10 for the loader description and limitations.
 
 ## 11. Open work
 
-1. **Integrate the native block into DBHook.** Add a version-keyed native hook
-   at the engine vtable `+0x50` slot (or detour the outer `FUN_1406aeca0`),
-   resolve `DAT_142a17508` at runtime, and add a separate native-hash list.
-   The Frida patch is only a proof. The planned Lua/API shape is in
-   `docs/dbh-namespace.md`.
+1. **Native block integrated in 0.8.0.** The version-keyed native hook, the
+   runtime engine pointer and the separate native-hash list ship in
+   `src/DBHook/src/audio/`; the Frida patch was the proof. The Lua/API shape is
+   in `docs/dbh-namespace.md`.
 2. **Discover per-chapter score events.** Use the recipe in S7; do not ship
    `0x7F759221` as a global mute. Add a table keyed by chapter/scene if the
    events are stable.
-3. **Keep stop/state transitions alive.** The native filter should follow the
-   same policy as `ShouldDropSoundEvent`: drop play/start music only, allow
+3. **Keep stop/state transitions alive.** The native filter follows the same
+   policy as the generated `music-play` list: drop play/start music only, allow
    stop/mute/silence/none/fade-out/pause.
 4. **Mod poll timing - done in 0.9.0.** The fixed 120-frame interval is now the
    wall-clock `mod_poll_ms` (S10). Directory enumeration still runs on the game
@@ -534,7 +526,6 @@ See `docs/hooks.md` S8 and S10 for the loader description and limitations.
 ## 12. Provenance and confidence
 
 - **Observed in code:** `FilterPostComSoundEvent`, `IsMusicEventId`,
-  `IsMusicEventName`, `IsMusicStopName`, `ShouldDropSoundEvent`,
   `kMusicEventIds`, and the mod-scan poll.
 - **Observed in Ghidra:** `FUN_1409f0df0`, `FUN_1406aeca0`,
   `FUN_1406af9a0`, `FUN_1409f26c0`, and the engine vtable slots.

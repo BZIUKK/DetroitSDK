@@ -10,7 +10,7 @@
 namespace dbhsdk {
 
 // The exact Steam build this SDK is version-keyed to. Update when the game
-// executable changes (see docs/phase0-baseline.md, "Version key").
+// executable changes (see docs/history/phase0-baseline.md, "Version key").
 inline constexpr const char* kTargetExeSha256 =
     "ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF";
 

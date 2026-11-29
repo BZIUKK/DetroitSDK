@@ -372,8 +372,8 @@ table stores `module_base + RVA`.
 **Verification.** `tools/verify_anchors` resolves every named field anchor and
 every table row through the real DBHSDK path (`ModuleImageSize` +
 `ParseBytePattern` + `VerifyAnchor`/`ScanModule`), then re-locates each
-signature with its RVA forced to 0. Result: **99/99 anchors resolve (83 recon +
-16 hook anchors), all 95 signature-bearing anchors are image-unique, failures
+signature with its RVA forced to 0. Result: **101/101 anchors resolve (83 recon +
+18 hook anchors), all 97 signature-bearing anchors are image-unique, failures
 0.** The two 0.8.0 additions are `lua_pushlstring` (`0x6B3440`) and the native
 audio wrapper `FUN_1406aeca0` (`0x6AECA0`, `audio_post`).
 
@@ -393,7 +393,7 @@ handler under several names: `QDT_Error`/`QDT_Warning` share the stock
 stub `FUN_140131250`.
 
 **Out of scope / still unresolved.** `QDScript` class-method mapping (S2,
-2,872 singletons) and the hot `GetCI` call (`docs/archive/phase3-journal.md` S20) are
+2,872 singletons) and the hot `GetCI` call (`docs/history/phase3-journal.md` S20) are
 **not** part of this slice. `GetCI` is observed only on per-object `GO_*`
 receivers (S4) with no single statically-readable handler, so it is left
 explicitly unresolved rather than guessed.

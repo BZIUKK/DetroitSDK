@@ -7,7 +7,7 @@ project(DetroitSDK LANGUAGES C CXX)
 # Toolchain: intentionally generator-agnostic. Verified to build with
 # MinGW-w64 UCRT (gcc 16). The MSVC path is retained but unverified on this
 # machine; note the two assembly-thunk hooks (thunks.S) are GNU-assembler only
-# and are omitted from MSVC builds. See docs/phase0-baseline.md.
+# and are omitted from MSVC builds. See docs/history/phase0-baseline.md.
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

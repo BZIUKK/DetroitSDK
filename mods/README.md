@@ -6,12 +6,9 @@ from multi-file mod folders (`<game>\mods\<Name>\`, every `.lua` inside run in
 lexical order, up to three levels deep) at bootstrap and hot-reloaded while the
 game runs (polled every `mod_poll_ms`, 1500 ms of wall-clock time; a changed file
 is reloaded in place, an added one loaded, a deleted one unloaded). The interval
-no longer depends on frame rate, so uncapping the FPS does not make the scan more
-frequent. See `docs/hooks.md` for the loader and the `DBH` surface; the 0.7.0
-loader design (per-mod `setfenv`, hot reload) is in
-`docs/archive/phase3-journal.md` S26. Folder mods run each file as an independent
-entry point with its own Lua environment; files share the folder identity, not
-globals.
+does not depend on frame rate, so uncapping the FPS does not make the scan more
+frequent. See [`docs/modding.md`](../docs/modding.md) for the author guide and
+[`docs/hooks.md`](../docs/hooks.md) for the loader internals.
 
 Each mod runs in its **own environment** (`setfenv`, reads falling through to the
 real globals), so a mod's globals cannot clobber another mod's or the engine's.
@@ -21,64 +18,65 @@ error (catchable with `pcall`) instead of taking the process down.
 
 Active mods:
 
-- `unlock_fps.lua` — **the first real mod.** Lifts the PC frame-rate cap by
-  writing the cap *setting* (`SetFrameRateLimit(4)` = Unlimited) once, re-applying
-  only if it reverts. The engine's cap enum was measured live as
-  `{0=30, 1=60, 2=90, 3=144, 4=Unlimited}`; the PC menu only exposes `0/1`.
-  It deliberately never calls `UnlockFrameRate()`: the pause menu drives the same
-  frame-rate lock (`GameManager` also has `PauseGame`/`ResumeGame`/`SetPauseMode`),
-  so a periodic `UnlockFrameRate()` un-pauses the game by itself. Verified live:
-  the game boots at setting `0`, the mod raises it to `4` for the whole session
-  (133-1286 fps measured, VSync off), and `GraphicOptions.JSON` stays the game's
-  own file (it kept `0`), so the mod re-applies each launch. Needs VSync off / a
-  >60 Hz panel for the increase to be visible.
-- `ps_buttons.lua` — shows PlayStation button glyphs on a PC gamepad. The UI
-  already ships both sets and selects one from the owner-less global
-  `iControllerType` (`PS4=0`, `XBOX=1`, `KEYBOARD=2`, `MOUSE=3`); the mod
-  rewrites only `XBOX` to `PS4` by default, so keyboard/mouse prompts keep their
-  key hints. Set `OVERRIDE_KEYBOARD = true` to force PS4 glyphs for every device.
-  No UI asset patch or hook is involved. The engine can rewrite the value back
-  to `XBOX` while a pad is active, so the mod re-checks every 15 frames and
-  re-applies. Live-verified on 2026-10-22 with an Xbox pad on both the 0.9.x
-  `CppCall` fallback and DBHook 0.10.0 (`DBH.SetGlobalVariable`). See
-  `docs/controller-glyphs.md`.
 - `ContentRestored/` — restores the cut THANKS/DEVIANT content by writing the
   cross-scene GM flags the shipped scripts expect (`bHankHelpedInterrogation` in
   Police Works, `0501CRuppertIDFound` in The Nest) through `DBH.Game.Vars`.
   Writes are gated on the live scene, the pause state and a settle window that is
   re-armed by scene/checkpoint/pause events, so they never land while the engine
-  is rebuilding the variable container.
+  is rebuilding the variable container. This is the reference for a stateful mod:
+  folder layout, `state.cfg`, event handling and throttled reads.
+- `freecam.lua` — a free camera with position/orientation controls, freeze and a
+  debug dev-flag write. The reference for `DBH.Input`, `DBH.Mem` and the
+  `DBH.Game.Camera` helpers; it caches its key bindings and restores every
+  engine field it touched on unload.
+- `skip_chapters.lua` — redirects selected storyboard nodes so a chapter can be
+  skipped (for example Hostage to Partners, From The Dead to Police Works) and
+  seeds the Kara flags. The reference for wrapping storyboard template nodes and
+  writing engine variables with a read-back check.
+- `ps_buttons.lua` — shows PlayStation button glyphs on a PC gamepad. The UI
+  already ships both sets and selects one from the owner-less global
+  `iControllerType` (`PS4=0`, `XBOX=1`, `KEYBOARD=2`, `MOUSE=3`); the mod
+  rewrites only `XBOX` to `PS4` by default, so keyboard/mouse prompts keep their
+  key hints. Set `OVERRIDE_KEYBOARD = true` to force PS4 glyphs for every device.
+  The engine can rewrite the value back to `XBOX` while a pad is active, so the
+  mod re-checks every 15 frames and re-applies. See
+  [`docs/controller-glyphs.md`](../docs/controller-glyphs.md).
 - `no_music.lua.off` — **not loaded.** Mutes game music with
   `DBH.Audio.SetMusicMuted(true)` (native filter + the generated `music-play`
   policy). Shipped disabled; rename to `no_music.lua` to enable. The mute is not
   retroactive, and a checkpoint written while it is active can load silent later,
-  so test on a throwaway save (recover via an earlier checkpoint, a chapter
-  restart, or a new game). Removing or renaming the file while the game runs
-  releases its audio configuration automatically in DBH 0.10.1.
+  so test on a throwaway save. Removing or renaming the file while the game runs
+  releases its audio configuration automatically (0.10.1+).
 
-`archive/` holds superseded one-shot probes kept for reference
-(`introspect.lua`, `introspect2.lua`, `classmap.lua`, `deepapi-owner-matrix.lua`,
-`probe_options*.lua`). The API probes that used to sit at the top level live here
-too: `hello.lua`, `gamestate.lua`, `vars.lua`, `deepapi.lua`, `luna_probe2.lua`,
-`faulttest.lua`, `test_timescale.lua`, `music_volume.lua`, `music_filter.lua`
-(the script-posted music filter experiment), `ThanksProbe/`, and
-`audio_example.lua.off` (the native-filter example: it blocks only the chapter-1
-score start `Music_Play_Hostage`/`0x7F759221` via `DBH.Audio.AddBlockedEvent` +
-`SetNativeFilter(true)`; see `docs/audio-hooks.md`). Nothing in `archive/` is
-loaded. `archive/ps_buttons_probe.lua` is the one-shot diagnostic
-for the controller-glyph switch: it writes `iControllerType` once, then logs
-every later change plus `GameManager:GetMainPad()` and
-`bIsCircleAndCrossInverted`. It is not loaded from `archive/`; copy it into
-`mods/` and disable `ps_buttons.lua` for a clean run.
+`archive/` holds retired mods and one-shot probes kept for reference; nothing in
+it is loaded:
+
+- `unlock_fps.lua` — the first real mod: raises the frame-rate cap setting to
+  Unlimited without calling `UnlockFrameRate()`. Verified live; the PC menu only
+  exposes 30/60. Needs VSync off and a high-refresh panel to matter.
+- `music_filter.lua` — the `COM_SOUND_MANAGER` script-post filter experiment.
+- `music_volume.lua` — sound-event volume experiment.
+- `audio_example.lua.off` — native-filter example: blocks only the chapter-1
+  score start `Music_Play_Hostage` via `DBH.Audio.AddBlockedEvent` +
+  `SetNativeFilter(true)`; see [`docs/audio-hooks.md`](../docs/audio-hooks.md).
+- API probes: `hello.lua`, `gamestate.lua`, `vars.lua`, `deepapi.lua`,
+  `luna_probe2.lua`, `faulttest.lua`, `test_timescale.lua`, `ThanksProbe/`.
+- Earlier RE probes: `introspect.lua`, `introspect2.lua`, `classmap.lua`,
+  `deepapi-owner-matrix.lua`, `probe_options*.lua`.
+- `ps_buttons_probe.lua` — the one-shot diagnostic for the controller-glyph
+  switch: writes `iControllerType` once, then logs every later change plus
+  `GameManager:GetMainPad()` and `bIsCircleAndCrossInverted`. Copy it into
+  `mods/` and disable `ps_buttons.lua` for a clean run.
 
 Note: `DBHook.log` is **truncated at startup** — one file per run — so it only
 ever holds the current session's lines.
 
 Performance note: the hot-reload poll enumerates `mods\*.lua` and executes
-changed files synchronously on the game thread. That scan is still directory I/O
-and can hitch with many mods or antivirus interference, but its frequency is now
-wall-clock (`mod_poll_ms`, 1500 ms), not frame-rate dependent. This is separate
-from the game's in-game scan-mode hitch. See `docs/audio-hooks.md` S10.
+changed files synchronously on the game thread. That scan is directory I/O and
+can hitch with many mods or antivirus interference, but its frequency is
+wall-clock (`mod_poll_ms`, 1500 ms), not frame-rate dependent. Keep `OnFrame`
+callbacks short and never issue engine `CppCall`s every frame; see
+[`docs/modding.md`](../docs/modding.md) for the cost model.
 
 Kill switches:
 

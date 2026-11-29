@@ -57,7 +57,7 @@ audio thread.
 ```lua
 DBH.Audio.IsAvailable()
 
--- existing script-path filter (595 COM IDs)
+-- existing script-path filter (489 COM IDs)
 DBH.Audio.SetScriptFilter(true)
 
 -- native engine-path filter
@@ -454,9 +454,9 @@ Lua chunk names and are not exposed by `CppCall`.
 Events delivered to `OnEvent` are tables:
 `{ type, frame, arg, arg2 }`, where `type` is one of `scene_start`,
 `scene_end`, `subscene_start`, `subscene_end`, `pause_start`, `pause_end`,
-`scan_start`, `scan_end`, `analyze`, `reconstruct`, `chapter`, `checkpoint`,
-`scene`. `analyze`/`reconstruct` carry the target and status in `arg`/`arg2`;
-`scene` carries the live label in `arg`.
+`scan_start`, `scan_end`, `chapter`, `checkpoint`, `scene`. `scene` carries the
+live label in `arg`; `chapter` and `checkpoint` carry the save path in `arg`;
+`subscene_start` carries the index in `arg`.
 
 `DBH.Game` requires the CppCall hook (bit 32) and the frame dispatcher (bit 1);
 the default mask `0xBF` has both. With CppCall disabled the read-only core has no
@@ -700,8 +700,11 @@ assumed to fix scan mode.
 - **Default policy:** resolved to **custom-only with an empty list**. The
   generated `music-play` set is explicit opt-in (or part of
   `SetMusicMuted(true)`).
-- **API scope:** `DBH.Audio` is done. `DBH.Perf` and `DBH.Game` remain planned;
-  do not start `DBH.Game` write operations in the audio pass.
+- **API scope:** `DBH.Audio`, `DBH.Perf`, `DBH.Input`, `DBH.Game.Vars`,
+  `DBH.Game.Flow` (read-only half) and `DBH.Game.Camera` are implemented; the
+  remaining `DBH.Game` submodules (`Actors`, `Choices`, `QTE`, `GetChapters` /
+  `LoadChapter`) are planned. Do not start `DBH.Game` write operations in the
+  audio pass.
 - **Write gating (open):** whether mutating `DBH.Game` calls need an explicit
   opt-in flag, or whether clear submodule names and documentation are enough.
 
@@ -715,11 +718,10 @@ assumed to fix scan mode.
   `src/DBHook/src/core/hooks.cpp` (`InstallHooks`, `FilterPostComSoundEvent`).
 - Generator: `tools/gen_audio_events.py` (BigFile `COM_SOUND_EVENT` metadata).
 - Lua surface: `src/DBHook/src/lua/lua_bridge.cpp` (`kBootSrc`, audio closures).
-- Script filter: `src/DBHook/src/core/hooks.cpp:1329`,
+- Script filter: `src/DBHook/src/audio/audio.cpp:673`,
   `src/DBHook/src/audio/music_events.h:12`.
-- Mod loader timing: `src/DBHook/src/lua/lua_bridge.cpp:754`,
-  `src/DBHook/src/lua/lua_bridge.cpp:1081`.
-- Working read path for future `DBH.Game`: `mods/gamestate.lua`.
+- Mod loader timing: `src/DBHook/src/lua/lua_bridge.cpp:1003`.
+- Working read path for future `DBH.Game`: `mods/archive/gamestate.lua`.
 
 ---
 Update 2026-10-29: audio_events.h garbled event name corrected; docs/status.md formatting corruption removed; DBH.Perf marked implemented (only GetCppCallCount/GetModPollTimeMs remain planned); audit extended to audio + docs; HookEnabledBits/GuardEnabled/HookMask preserved.

@@ -3,77 +3,73 @@
 Tooling to mod **Detroit: Become Human** (Steam build, app 1222140) offline,
 single-player only.
 
-Three eventual products, built **hook-first**:
+The project is built hook-first: a version-keyed DLL injects into the retail
+game, publishes a small event bus, and runs Lua mods from a `mods` folder. The
+same tree contains the offline tools used to recover and rebuild the game's own
+Luna scripts.
 
 | Artifact | Role |
 |---|---|
-| `DBHook.dll` | Injection + signature scanner + hook engine + event bus + Lua bridge. The spine. |
-| `DBHSDK` | Native C++ interface layer to recovered engine classes. Grows underneath DBHook. |
-| `QDLuaTool` | Author-side script toolchain: extract the game's Luna scripts from `BigFile`, decompile to named `.lua`, recompile, inject. **Scripts only** — a full asset pipeline is out of scope (prior art covers it). **M1-M6 done**: extraction, decompilation, recompilation, load-path injection, and the first real mod (`unlock_fps.lua`); see `docs/qdlua-tool.md`. |
+| `DBHook.dll` | Injection, signature scanning, hook engine, event bus, Lua bridge, mod loader. |
+| `DBHSDK` | Native C++ layer over recovered engine structures and the target version DB. |
+| `tools/qdlua` | Script toolchain: extract `BigFile` chunks, decompile, disassemble, recompile, verify. |
+| `DBHLauncher.exe` | Explicit injector (`--wait`, `--pid`, `--launch`, `--shutdown`). |
+| `DXGI_Helper.dll` | Proxy DLL for a seamless Steam launch. |
+| `DBHPluginSample.dll` | Minimal native plugin consuming the event bus. |
 
-See `docs/status.md` for the current build and phase state, `docs/hooks.md` for
-the hook framework, `docs/audio-hooks.md` for the script and native audio paths
-(including the chapter-score proof), `docs/dbh-namespace.md` for the planned
-`DBH.Audio` / `DBH.Perf` / `DBH.Game` surfaces, `docs/controller-glyphs.md` for
-the `iControllerType` controller-glyph switch, `docs/DetroitSDK-Plan.md` for the plan
-(decisions, target fingerprint, risks), `docs/phase0-baseline.md` for the tooling
-baseline, `docs/script-model.md` for the scripting/frame model,
-`docs/phase2-injection.md` for injection + bootstrap,
-`docs/lua-api-surface.md` for the observed Lua-visible `CppCall`/engine API
-surface, `docs/bigfile-scripts.md` for the shipped-script extraction,
-`docs/qdlua-tool.md` for the script toolchain plan, and `docs/code-audit.md` for
-the full-repository cleanup/dead-code audit.
+## Status
 
-**Status (2026-11-27):** build **DBH 0.14.0**. Phases 0-3 are complete and verified
-live; the Lua bridge *infrastructure* (injection, the `DBH` namespace, the
-per-frame callback, the loose and folder `mods` loaders and the boot-crash
-quarantine) runs in the shipped Steam build, and the optional `lua_load`
-script-load trace logs the name of every shipped script the engine loads when
-enabled (the mod-author discovery surface; see `docs/qdlua-tool.md` S11). Phase
-4's goal — a mapped, validated call/API surface — is **in progress**: the
-`CppCall` census is not yet saturated and DBH's own read layer is thin, though
-the engine-return harvest was verified live in 0.6.3. 0.13.0 makes
-event-specific binary fixes mod-owned through `DBH.Sequence`, adds multi-file
-folder mods and `DBH.Scripts` script replacement. Earlier releases added the
-static-linked DXGI Helper proxy (0.10.2), mod-owned/self-cleaning audio
-configuration (0.10.1), and `DBH.SetGlobalVariable` plus the PlayStation Buttons
-mod (0.10.0, live-verified with an Xbox pad; see `docs/controller-glyphs.md`).
-The game's own
-Luna scripts are now extractable from `BigFile` via `tools/bigfile/` (18,258 Lua
-chunks). Current state, open work, and limitations are tracked in `docs/status.md`.
+- **Current build: DBH 0.14.2.** See [`docs/status.md`](docs/status.md) for the
+  phase table, open work and limitations; [`CHANGELOG.md`](CHANGELOG.md) has the
+  release history.
+- Phases 0-3 (baseline, script model, injection, hook framework) are done and
+  were verified live on the supported build.
+- Phase 4 (Lua bridge) infrastructure ships: the `DBH` namespace, per-frame
+  callbacks, folder mods, hot reload, boot-crash quarantine and the script-load
+  trace. Its goal - a fully mapped and validated engine call surface - is still
+  in progress.
+- Phase 5 (hardening and distribution) is in progress.
+- **One target build is supported**: `DetroitBecomeHuman.exe` SHA-256
+  `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
+  (Steam app 1222140, ICE `8.0.4.Fix` retail). Other builds load safely but the
+  hooks stay inert. Adding a build is documented in
+  [`docs/contributing-builds.md`](docs/contributing-builds.md).
 
 ## Legal / ethical scope
 
 - Single-player, offline modding only. No multiplayer, no anti-cheat
   circumvention, no DRM bypass.
-- Clean-room from **shipped artifacts** + public documentation. Do not read
-  leaked proprietary sources.
-- Third-party tools and prior art are credited, never vendored without license.
-- **License: MIT** (the root `LICENSE` file is to be added). Third-party notices
-  are kept — MinHook is BSD-2 (`third_party/minhook/LICENSE.txt`).
-- **Game-derived data is never committed.** Extracted/decompiled scripts and any
-  game assets stay under gitignored paths (`game/`, `out/`).
+- Clean-room work from **shipped artifacts** and public documentation. Do not
+  read leaked proprietary sources.
+- **No game-derived data is committed.** Extracted or decompiled scripts and
+  any game assets stay under gitignored paths (`game/`, `out/`). You need your
+  own copy of the game for static analysis and live testing.
+- **License: MIT** - see [`LICENSE`](LICENSE). Third-party notices are kept;
+  MinHook is BSD-2 (`third_party/minhook/LICENSE.txt`).
 
 ## Layout
 
 ```
-docs/               Plan, baselines, recovered script model, injection notes
-src/DBHook/         The injected DLL (spine): hooks, events, plugin host
-src/DBHSDK/         Recovered engine interface library
-src/DBHPluginSample/ A sample native plugin (consumes DBHook's event bus)
-src/DBHLauncher/    Explicit injector (DBHLauncher.exe)
-src/DBHProxy/       DXGI_Helper.dll proxy (seamless Steam launch)
-third_party/        Vendored MinHook (BSD-2)
-tools/              Offline tools + install_proxy.ps1 + verify_anchors + bigfile/
-mods/               Lua mods authored against DBHook
-analysis/           Local REA/Ghidra evidence and snapshots (gitignored)
-game/               A local copy of the game used for static analysis (gitignored)
+src/DBHook/          The injected DLL: core hooks, guard, audio, Lua bridge, plugins
+src/DBHSDK/          Recovered engine interface library + version DB
+src/DBHPluginSample/ Sample native plugin
+src/DBHLauncher/     Explicit injector
+src/DBHProxy/        DXGI_Helper.dll proxy
+tools/               Offline tools: qdlua, comui, anchor verification, install scripts
+tools/qdlua/         BigFile extraction, Lua 5.1 decompiler/disassembler, verifier
+tools/comui/         Read-only UI/ABC tooling (COM_CONT, menu patching experiments)
+mods/                Shipped Lua mods; mods/archive/ holds probes and retired mods
+docs/                Living docs, reference docs, and docs/history/
+tests/               Engine-independent unit tests (dbh_tests)
+third_party/         Vendored MinHook (BSD-2) and Lua 5.1.5 sources
+analysis/            Local reverse-engineering evidence (gitignored)
+game/                Local game copy for analysis (gitignored)
 ```
 
 ## Build
 
-Toolchain-agnostic CMake (verified with MinGW-w64 UCRT; the MSVC path is retained
-but not currently verified on this machine):
+Toolchain-agnostic CMake. Verified with MinGW-w64 UCRT (gcc/g++ 16.1.0); the
+MSVC path is retained but not currently verified on this machine.
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -84,49 +80,67 @@ Outputs in `build/bin/`:
 
 | File | Purpose |
 |---|---|
-| `DBHook.dll` | The hook (version-keyed bootstrap + frame/script hooks + plugin host). |
-| `DBHPluginSample.dll` | Sample native plugin (frame + script event consumer). |
-| `DBHLauncher.exe` | Explicit injector: `--wait`, `--pid`, `--launch`, `--shutdown`. |
-| `DXGI_Helper.dll` | Proxy for the game's own helper (seamless Steam launch). |
-| `verify_anchors.exe` | Offline version-DB validation against a game executable. |
-| `dbh_tests.exe` | Engine-independent unit tests (config, event bus, SEQUENCE, game state, version DB). |
+| `DBHook.dll` | The hook: version-keyed bootstrap, frame/script hooks, Lua bridge, plugin host. |
+| `DBHPluginSample.dll` | Sample native plugin. |
+| `DBHLauncher.exe` | Explicit injector. |
+| `DXGI_Helper.dll` | Steam-launch proxy. |
+| `verify_anchors.exe` | Offline anchor/version-DB validation against a game executable. |
+| `dbh_tests.exe` | Unit tests for config, event bus, SEQUENCE, game state and the version DB. |
 
 ## Tests
-
-The engine-independent units build as `dbh_tests` and run under CTest:
 
 ```
 ctest --test-dir build --output-on-failure
 ```
 
-The same checks run in CI (`.github/workflows/ci.yml`) together with `luac -p`
-over the embedded Lua sources, the native-binding cross-check
+CI (`.github/workflows/ci.yml`) runs the unit tests, the Lua syntax check over
+the embedded sources and the shipped mods, the qdlua self-test (including
+bytecode round-trips), the native-binding cross-check
 (`tools/check_boot_chunk.py`) and the documentation drift check
-(`tools/check_docs.py`). `verify_anchors` needs a local copy of the game
-executable, so CI builds it but does not run it.
+(`tools/check_docs.py`). `verify_anchors` needs a game executable, so CI builds
+it but does not run it.
 
 ## Running it (development)
 
-Development (no game files touched):
-
 ```
 build\bin\verify_anchors.exe game\DetroitBecomeHuman.exe   # offline anchor check
-build\bin\DBHLauncher.exe            # inject into the running game
-build\bin\DBHLauncher.exe --wait 60  # wait for it, then inject
+build\bin\DBHLauncher.exe                                  # inject into the running game
+build\bin\DBHLauncher.exe --wait 60                        # wait, then inject
 ```
 
-Native plugins are DLLs dropped in a `plugins\` folder next to `DBHook.dll`;
-each exports `DBH_PluginInit` (see `src/DBHook/include/dbh/plugin_api.h`). To
-try the sample plugin, copy `build\bin\DBHPluginSample.dll` into
-`<game>\plugins\` before injecting.
+Native plugins are DLLs in a `plugins\` folder next to `DBHook.dll`; each
+exports `DBH_PluginInit` (see `src/DBHook/include/dbh/plugin_api.h`).
 
-Seamless (proxy; game must be closed to install):
+Seamless launch (close the game first):
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\install_proxy.ps1 install
 ```
 
-`DBHook.log` (next to the DLL) gets a versioned banner, resolved anchors, a
-`DBHook: online. N hook(s), M plugin(s), CFG=…` line, and the sample plugin's per-frame
-summary. See `docs/hooks.md` for the hook set and evidence; injection
-details are in `docs/phase2-injection.md`.
+`DBHook.log`, next to the DLL, gets a versioned banner, resolved anchors, a
+`DBHook: online. N hook(s), M plugin(s)` line, and any mod or plugin output.
+`DBHook.ini.example` documents the runtime switches.
+
+## Mods
+
+Mods are plain Lua files or folders dropped in `<game>\mods`. The shipped set
+is the best starting point; [`docs/modding.md`](docs/modding.md) explains the
+lifecycle, the API categories, and the pitfalls, and points at each mod (and at
+`mods/archive/` for probes and retired experiments).
+
+## Contributing
+
+Contributions are welcome as pull requests - bug reports, docs fixes, mods, and
+especially support for additional game builds. See
+[`CONTRIBUTING.md`](CONTRIBUTING.md) for the build/test loop and
+[`docs/contributing-builds.md`](docs/contributing-builds.md) for the version-DB
+process. Security issues: [`SECURITY.md`](SECURITY.md).
+
+## Documentation
+
+Start at [`docs/README.md`](docs/README.md). The living set is
+[`docs/status.md`](docs/status.md), [`docs/modding.md`](docs/modding.md),
+[`docs/hooks.md`](docs/hooks.md), [`docs/dbh-namespace.md`](docs/dbh-namespace.md)
+and [`docs/qdlua-tool.md`](docs/qdlua-tool.md). Dated plans, audits and the
+engineering journal live under [`docs/history/`](docs/history/) and are not
+current.

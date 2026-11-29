@@ -1,5 +1,8 @@
 # Detroit: Become Human — SDK / Script Hook — Project Plan
 
+> **Historical document.** This is the original plan; it is not current. See
+> [`../status.md`](../status.md) for the current build and open work.
+
 **Current status and phase state live in `docs/status.md`.** This document holds
 the things that do not change session to session: the locked decisions, the
 target fingerprint, the architecture, the risks, and the scope boundaries.
@@ -9,12 +12,12 @@ Target: Detroit: Become Human, **Steam** (single build, app 1222140), x64,
 offline single-player only.
 
 Doc map: `docs/status.md` (current state), `docs/hooks.md` (hook framework),
-`docs/phase0-baseline.md` (tooling/version-key baseline), `docs/script-model.md`
+`docs/history/phase0-baseline.md` (tooling/version-key baseline), `docs/script-model.md`
 (scripting/frame model), `docs/phase2-injection.md` (injection + bootstrap),
 `docs/lua-api-surface.md` (observed Lua surface), `docs/bigfile-scripts.md`
 (shipped-script extraction), `docs/qdlua-tool.md` (script toolchain plan),
-`docs/code-audit.md` (repository audit), and
-`docs/archive/phase3-journal.md` (the chronological engineering journal).
+`docs/history/code-audit.md` (repository audit), and
+`docs/history/phase3-journal.md` (the chronological engineering journal).
 
 ---
 

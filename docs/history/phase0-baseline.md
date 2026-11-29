@@ -1,5 +1,9 @@
 # Phase 0 — Tooling & baseline
 
+> **Historical document.** This baseline describes the project at the start of
+> Phase 0 and is not current. See [`../status.md`](../status.md) for the current
+> build and open work.
+
 Status: **complete** (see `docs/status.md`)
 Date: 2026-10-15
 Target: Detroit: Become Human, Steam build, x64, offline single-player
@@ -46,7 +50,7 @@ adds DUT;DAN;FIN;NOR;SWE;GRE;CZE;HUN;TUR;CRO;CHI;KOR).
 | **vcpkg** | ❌ absent | plan expected vcpkg deps |
 | clang / LLVM | ❌ absent | |
 
-> ⚠️ The original plan (`docs/DetroitSDK-Plan.md`) assumed VS 2022 + vcpkg.
+> ⚠️ The original plan (`docs/history/DetroitSDK-Plan.md`) assumed VS 2022 + vcpkg.
 > Neither is installed.
 >
 > **Decision (user, 2026-10-15): proceed with the installed MinGW-w64**
@@ -137,7 +141,7 @@ Both `.idx` and `.dep` begin with the 20-byte magic `QUANTICDREAMTABINDEX`
 followed by a little-endian `u32` (`0x00000012` = 18). Filenames are not stored
 in plaintext (ID/hash-addressed). Full parsing is deferred; the project's only
 container scope is **extracting the game's Lua scripts** (see
-`docs/DetroitSDK-Plan.md`).
+`docs/history/DetroitSDK-Plan.md`).
 
 ---
 

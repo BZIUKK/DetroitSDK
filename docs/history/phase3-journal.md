@@ -558,7 +558,7 @@ Third session: **the entire first chapter, ~13 min** (19:35:48–19:48:53).
 
 **Correction (2026-10-17): the census is a running measurement, not a saturated
 surface.** These counts are one session's snapshot. A later full-chapter run
-(`docs/archive/phase3-journal.md` S24) reached **428 signatures / 76 methods** and was still
+(`docs/history/phase3-journal.md` S24) reached **428 signatures / 76 methods** and was still
 climbing when the log ended; `0 overflow` only means the current cap was not hit,
 not that the surface is complete. Read "complete" here as "complete for this
 chapter".

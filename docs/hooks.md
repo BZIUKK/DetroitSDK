@@ -3,7 +3,7 @@
 What `DBHook.dll` installs, how the detours are built, and what the plugin / mod
 surfaces look like. This is the **current** reference; the chronological history
 (dated sessions, incidents, superseded findings) is in
-`docs/archive/phase3-journal.md`, and the current build/phase status is in
+`docs/history/phase3-journal.md`, and the current build/phase status is in
 `docs/status.md`.
 
 - Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
@@ -55,11 +55,12 @@ accessor `0x4341B0`, `CppCall` `0x549E90`, `SendEvent` `0x549C30`, runtime conte
 `0x2A171E8`, Luna VM manager `0x2A14978`, GS VM service `0x2A14110`,
 `GCP_SCRIPT_EVENT` `0x2A14358`.
 
-The database now holds **99 anchors** (the Phase-4 recon added the Lua 5.1 C API
+The database now holds **101 anchors** (the Phase-4 recon added the Lua 5.1 C API
 anchors and 83 table-driven `NamedAnchor` rows — the literal signature bytes live
 in `tools/recon_named_anchors.cpp`; 0.8.0 added `lua_pushlstring` at `0x6B3440`
-and the native audio wrapper `audio_post` at `0x6AECA0`). `verify_anchors` reports
-**99/99 resolve, 95/95 signature-bearing anchors `sig-unique`, 0 failures** (the
+and the native audio wrapper `audio_post` at `0x6AECA0`, and 0.13.0 added the
+SEQUENCE chunk handler and the ring-stream read). `verify_anchors` reports
+**101/101 resolve, 97/97 signature-bearing anchors `sig-unique`, 0 failures** (the
 four `.data` globals are RVA-only by nature).
 
 ---

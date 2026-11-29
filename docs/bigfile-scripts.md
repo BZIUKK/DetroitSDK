@@ -5,9 +5,9 @@ bundle is extractable** (18,258 chunks / 8,593 scripts); the **name index** is
 built and the static **`CppCall` surface is decoded and correlated** against the
 live census (S7); and the **override-feasibility question is decided** on the
 evidence available, pending one live experiment (S8). A read-only reader
-(`tools/bigfile/`) walks `BigFile_PC.idx`, pulls the script containers out of the
-`.dat`/`.dNN` payloads, and every embedded Lua 5.1 chunk is found, parsed and
-dumpable with `tools/qdlua/lua51_lundump.py`. The scripts are the **authoritative
+(`tools/qdlua/bigfile.py`, `tools/qdlua/extract_lua.py`) walks `BigFile_PC.idx`,
+pulls the script containers out of the `.dat`/`.dNN` payloads, and every embedded
+Lua 5.1 chunk is found, parsed and dumpable with `tools/qdlua/lua51_lundump.py`. The scripts are the **authoritative
 statement of the engine's intended API** — method names, arities, owners and
 variable names — which is exactly what the live `CppCall` census
 (`docs/lua-api-surface.md`) is reconstructing by observation.
@@ -241,7 +241,7 @@ site with `nargs = B - 1`, the method is the string in R(k+2)). Result over
 | sites with a non-constant method | 0 |
 
 The **hottest method is `GetCI` (60,061 sites)** — the same call S20.1 of
-`docs/archive/phase3-journal.md` flagged as unexplained (it is the per-object "current
+`docs/history/phase3-journal.md` flagged as unexplained (it is the per-object "current
 interface" fetch). Next: `ActivateObject` 45,849, `RegisterObject` 27,169,
 `InstantiateObjectPack` 27,167, `RegisterScriptEventOverride` 26,872,
 `GetVariableComInstance` 26,318.

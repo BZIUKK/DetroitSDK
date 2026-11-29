@@ -11,9 +11,9 @@ Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-
 > `QDR.GameManager` method list, the `QDScript` class registry) are *complete*
 > enumerations read from the live VM. The `CppCall`-derived material (the
 > method-by-receiver census in S4) is **not** complete - the census was still
-> growing at the end of a full chapter. See `docs/archive/phase3-journal.md` S13.6 and S24.
+> growing at the end of a full chapter. See `docs/history/phase3-journal.md` S13.6 and S24.
 
-> **Harvest note (2026-10-17, `docs/archive/phase3-journal.md` S25).** The 0.6.3 engine-return
+> **Harvest note (2026-10-17, `docs/history/phase3-journal.md` S25).** The 0.6.3 engine-return
 > harvest was verified live and settled one route: `GAME_ENGINE_SERVICE.GetGlobalVariableInt`
 > returns **no** result (`ret=0`), so the owner-less reader is
 > `GS_GLOBAL_VARIABLES.GetVariableInt` (`0x83b95ca0`, the 2-arg `(str)` form), which
@@ -426,7 +426,7 @@ Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-
 ## 5. Live engine behaviour (runtime mod findings)
 
 These come from live mod probes (`mods/archive/probe_options*.lua`,
-`mods/unlock_fps.lua`), not the static census.
+`mods/archive/unlock_fps.lua`), not the static census.
 
 ### 5.1 The frame-rate cap is a five-value enum; the PC menu exposes two
 `GS_3D_ENGINE:GetFrameRateLimit` / `SetFrameRateLimit(<int>)` read/write the cap.
@@ -452,7 +452,7 @@ the frame-rate lock. A mod calling `UnlockFrameRate()` every 600 frames **un-pau
 the game by itself** while sitting in the menu (and left the pause music duck
 stuck). There is no pause getter (`IsPaused`/`GetPauseMode` do not exist). A working
 FPS-uncap mod therefore writes the cap *setting* once and never touches the runtime
-lock (`mods/unlock_fps.lua`).
+lock (`mods/archive/unlock_fps.lua`).
 
 ### 5.3 `GameManager` volume API is inert in this build
 `SetUserMasterVolume`, `SetUserMusicVolume`, `SetUserSoundVolume`,

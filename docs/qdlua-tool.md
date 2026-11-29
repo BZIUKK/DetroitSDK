@@ -127,7 +127,7 @@ The load path is already localised: `runScript`/`scriptFile`/`scriptName`, the
   (gitignored), exactly like `game/`.
 - Prior art (`Ekey/QD.BIG.Tool`, the `.idx`-rewrite randomizer) is **credited**, and
   the container reader is a clean reimplementation from the format description
-  (`docs/bigfile-scripts.md` S1, `docs/DetroitSDK-Plan.md` S6).
+  (`docs/bigfile-scripts.md` S1, `docs/history/DetroitSDK-Plan.md` S6).
 
 ## 7. CLI (planned) and GUI (later)
 
@@ -139,9 +139,10 @@ qdlua build     out/scripts/<name>.lua               # -> chunk (+ round-trip ch
 qdlua inject    --name <name> --chunk <file>         # runtime substitution (S5)
 ```
 
-A GUI, if built, wraps this CLI; the CLI is the contract. Planned entry point:
-`tools/qdlua/` (a new package; the existing readers under `tools/bigfile/` and
-`tools/qdlua/lua51_lundump.py` are reused, not replaced).
+A GUI, if built, wraps this CLI; the CLI is the contract. The entry point is
+`tools/qdlua/`: `bigfile.py` and `extract_lua.py` read the container,
+`lua51_lundump.py` parses chunks, and the rest of the package decompiles,
+recompiles and verifies.
 
 ## 8. Milestones
 
@@ -679,7 +680,7 @@ repository:
    `THANKS` in slot 2, and the condition id at `0x54c5` - the exact offset
    the SEQUENCE patch rewrites.
 
-Exit code 0 when every check passes (currently `OK - 13 checks, 0 failure(s)`),
+Exit code 0 when every check passes (currently `OK - 16 checks, 0 failure(s)`),
 1 otherwise. The suite is the quickest way to confirm a decompiler change did
 not regress a shipped-chunk workflow; run it before rebuilding a replacement
 chunk.
@@ -708,7 +709,7 @@ collapses that layout to the one-line form, so the sole remaining round-trip
 noise is comparison operand order (`x > 0` vs `0 < x`), which is equivalent
 Lua.
 
-Validation: `selftest` 13/13; the 18-script corpus still decompiles to valid
+Validation: `selftest` 16/16; the 18-script corpus still decompiles to valid
 Lua (all `broken=0`); the 24-chunk round-trip sample is unchanged in pass/fail
 counts while one script's diff shrank from 13 to 8 lines; and the shipped
 `ZInterrogationDoor` source still differs from a fresh decompile only by the

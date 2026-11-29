@@ -14,9 +14,15 @@ DBHook.log
 DBHProxy.log
 
 # Analysis artifacts (large / machine-specific)
-analysis/*.snapshot
+analysis/*
+!analysis/README.md
 *.gpr
 *.rep
+
+# Crash dumps, compiled Lua, mod state written at run time
+*.dmp
+*.luac
+mods/**/state.cfg
 
 # Game binaries are never committed
 game/
