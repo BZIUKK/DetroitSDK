@@ -30,7 +30,7 @@ _REPO = os.path.dirname(os.path.dirname(_HERE))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from verify import luac_path                      # noqa: E402
+from verify import luac_path, load as load_chunk, flatten, pair_prototypes, compare  # noqa: E402
 from lua51_decomp import decompile, Options       # noqa: E402
 
 # name -> (source, [substrings that must appear], [substrings that must not])
@@ -90,7 +90,40 @@ FIXTURES = {
         ["local a, b = f()"],
         [],
     ),
+    "vararg-multi": (
+        "local function f(...)\n"
+        "  local a, b = ...\n"
+        "  return a, b\n"
+        "end\n"
+        "return f\n",
+        ["local a, b = ..."],
+        ["local a, b\n"],
+    ),
+    "vararg-three": (
+        "local function f(...)\n"
+        "  local a, b, c = ...\n"
+        "  return a, b, c\n"
+        "end\n"
+        "return f\n",
+        ["local a, b, c = ..."],
+        ["local a, b, c\n"],
+    ),
+    "vararg-one": (
+        "local function f(...)\n"
+        "  local a = ...\n"
+        "  return a\n"
+        "end\n"
+        "return f\n",
+        ["local a = ..."],
+        [],
+    ),
 }
+
+# Fixtures whose recovered source must recompile to the same bytecode. Only
+# constructs the emitter reproduces exactly belong here; the rest are checked
+# for shape and validity.
+ROUNDTRIP = {"vararg-multi", "vararg-three", "vararg-one", "multi-return",
+             "table-ctor", "nested-call"}
 
 # rule: a call that is used inline must be emitted once
 COUNT_ONCE = {"nested-call": "g()"}
@@ -108,6 +141,30 @@ THANKS_COND_OFFSET = 0x54C5
 
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def check_roundtrip(name, original, rebuilt_src, work, luac):
+    """Recompile the recovered source and compare the bytecode trees.
+
+    Substring checks prove a construct was emitted; this proves the emitted
+    program still computes the same thing. Only `code`/`consts` differences
+    count: decompiled sources routinely change locvar ranges and statement
+    order without changing behaviour.
+    """
+    rebuilt = os.path.join(work, name + ".rebuilt.luac")
+    built = run([luac, "-o", rebuilt, rebuilt_src])
+    if built.returncode != 0:
+        return "recompile failed: " + built.stderr.strip()
+    pairs, only_a, only_b = pair_prototypes(flatten(load_chunk(original)),
+                                            flatten(load_chunk(rebuilt)))
+    if only_a or only_b:
+        return "prototype tree changed"
+    for result in (compare(p, False) for p in pairs):
+        hard = [d for d in result["diffs"]
+                if d.startswith("code:") or d.startswith("consts:")]
+        if hard:
+            return "; ".join(hard)
+    return None
 
 
 def check_decompiler(luac, work, verbose):
@@ -148,6 +205,11 @@ def check_decompiler(luac, work, verbose):
             failures.append((name, "recovered source does not compile: " +
                              parsed.stderr.strip()))
             continue
+        if name in ROUNDTRIP:
+            why = check_roundtrip(name, chunk, rebuilt_src, work, luac)
+            if why:
+                failures.append((name, "roundtrip: " + why))
+                continue
         if verbose:
             print("    %-16s %d bytes -> %d chars" % (name, len(data), len(text)))
     return failures
@@ -261,10 +323,10 @@ def check_sequence(verbose):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     verbose = "--verbose" in argv or "-v" in argv
-    try:
-        luac = luac_path()
-    except RuntimeError as exc:
-        print("selftest: %s" % exc)
+    luac = luac_path()
+    if not luac:
+        print("selftest: no float-ABI luac found; run "
+              "tools/build_luac_float.ps1 or set DBH_LUAC")
         return 1
     print("selftest: luac = %s" % luac)
     work = tempfile.mkdtemp(prefix="qdlua_selftest_")

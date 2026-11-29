@@ -37,6 +37,13 @@ jobs:
       # verify_anchors needs a copy of the game executable, which CI does not
       # have; building it above is the compile check. Run it locally with:
       #   build/bin/verify_anchors.exe <path-to-DetroitBecomeHuman.exe>
+      - name: Float-ABI luac (qdlua fixtures)
+        shell: powershell
+        run: tools/build_luac_float.ps1
+
+      - name: qdlua self-test
+        run: python tools/qdlua/qdlua.py selftest
+
       - name: Lua syntax (luac -p)
         run: bash tools/check_lua_syntax.sh
 

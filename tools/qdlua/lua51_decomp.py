@@ -755,8 +755,14 @@ class Fn:
                 put(a, Multi("..."))
             elif b == 1:
                 pass
-            else:
+            elif b == 2:
+                # B-1 == 1: a single result.
                 put(a, E("..."))
+            else:
+                # B-1 > 1: the vararg fills A..A+B-2. A Multi makes declare()
+                # fold the whole run into `local a, b, ... = ...`; a single E()
+                # would leave every register after A nil.
+                put(a, Multi("..."))
         elif nm == "CLOSURE":
             child = self.p.protos[bx]
             put(a, self.closure(child, depth))

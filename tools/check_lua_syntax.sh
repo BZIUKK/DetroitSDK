@@ -21,4 +21,12 @@ rm -f "$out/lua.c"  # the standalone interpreter is not needed
 
 gcc -O2 -std=gnu99 -o "$out/luac" "$out"/*.c -lm
 "$out/luac" -p "$root/src/DBHook/lua/boot.lua" "$root/src/DBHook/lua/mod_env.lua"
+
+# Mods are ordinary Lua 5.1 sources; a syntax error in one is a runtime failure
+# that only shows up when the loader scans the folder. Active mods only: the
+# archive is historical and may hold deliberately broken probes.
+mods=("$root"/mods/*.lua "$root"/mods/*/init.lua)
+if [[ -e "${mods[0]}" ]]; then
+  "$out/luac" -p "${mods[@]}"
+fi
 echo "Lua syntax OK"

@@ -192,6 +192,9 @@ def compare(pair, show_diff):
 # ---------------------------------------------------------------- commands
 
 def luac_path():
+    override = os.environ.get("DBH_LUAC")
+    if override:
+        return override
     for candidate in LUAC_CANDIDATES:
         if os.path.exists(candidate):
             return candidate
