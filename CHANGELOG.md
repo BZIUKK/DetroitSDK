@@ -178,8 +178,10 @@ Version history, newest first. Current state and open work live in
   nothing is queued, and the snapshot/drain pushes no longer copy through a
   `std::string`. `GameStateObserve` checks the scene-variable name's TString
   length before copying, `skip_chapters` contains faults in `node.Run` and
-  forwards its return values, and `freecam` caches its key-twin lookups, stops
-  allocating per frame, and restores the director/dev fields it overwrote.
+  forwards its return values, and `freecam` caches its key-twin lookups and
+  restores the director/dev fields it overwrote. Its `ReadF32s` capture is back
+  in a table: the API returns multiple values, so the earlier "no per-frame
+  table" edit made the F5 toggle fail with `state unreadable`.
   Development probes moved to `mods/archive/`.
 
 - **0.14.1** — **live scene, `DBH.Game.Flow`, and the checkpoint-restore fix.**

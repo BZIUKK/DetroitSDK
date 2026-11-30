@@ -287,10 +287,12 @@ end
 
 -- Position (row 3) and the fourth column, for verification.
 local function read_translation()
-  -- M.ReadF32s already returns a table; wrapping it in { } allocated a second
-  -- one every frame.
-  local s = M.ReadF32s(M.Add(node, 0x198), 16)
-  if type(s) ~= 'table' or not s[1] then return nil end
+  -- ReadF32s returns its floats as multiple values, not a table; the table
+  -- constructor collects them into one array. Called once per frame from
+  -- update(); the small allocation is negligible and the values feed the
+  -- throttled status line.
+  local s = { M.ReadF32s(M.Add(node, 0x198), 16) }
+  if s[1] == nil then return nil end
   return s[13], s[14], s[15], s[4], s[8], s[12]
 end
 
@@ -317,8 +319,9 @@ local function enable()
     log(TAG .. ' enable refused: director not found')
     return
   end
-  local s = M.ReadF32s(M.Add(n, 0x198), 16)
-  if type(s) ~= 'table' or not s[1] then
+  -- ReadF32s returns its floats as multiple values; collect them in one table.
+  local s = { M.ReadF32s(M.Add(n, 0x198), 16) }
+  if s[1] == nil then
     log(TAG .. ' enable refused: state unreadable')
     return
   end
