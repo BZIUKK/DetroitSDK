@@ -2,11 +2,11 @@ blank_issues_enabled: false
 # Uncomment these and replace OWNER/REPO once the repository is published.
 # contact_links:
 #   - name: Current status and known limitations
-#     url: https://github.com/OWNER/REPO/blob/main/docs/status.md
+#     url: https://github.com/BZIUKK/DetroitSDK/blob/main/docs/status.md
 #     about: Check this before filing a bug; it lists the supported build and open work.
 #   - name: Writing mods
-#     url: https://github.com/OWNER/REPO/blob/main/docs/modding.md
+#     url: https://github.com/BZIUKK/DetroitSDK/blob/main/docs/modding.md
 #     about: Mod layout, lifecycle, API map and debugging.
 #   - name: Security policy
-#     url: https://github.com/OWNER/REPO/blob/main/SECURITY.md
+#     url: https://github.com/BZIUKK/DetroitSDK/blob/main/SECURITY.md
 #     about: Report security issues privately, not in a public issue.
