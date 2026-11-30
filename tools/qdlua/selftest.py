@@ -215,6 +215,12 @@ def check_decompiler(luac, work, verbose):
     return failures
 
 
+# Groups that could not run because the game files are absent (a CI checkout
+# has no game/ or out/). They are skipped rather than failed; the summary
+# reports how many did not run.
+SKIPPED = []
+
+
 def check_annotations(luac, work, verbose):
     """Symbol comments must be emitted and must never break compilation.
 
@@ -244,7 +250,9 @@ def check_annotations(luac, work, verbose):
     except Exception as exc:                     # pragma: no cover
         return [("annot", "symbols unavailable: %s" % exc)]
     if table is None:
-        return [("annot", "symbol cache could not be built")]
+        SKIPPED.append("annot")
+        print("    annot: skipped (no game files)")
+        return []
     opts = Options()
     opts.symbols = table
     with open(chunk, "rb") as fh:
@@ -275,7 +283,9 @@ def check_symbols(verbose):
     except Exception as exc:
         return [("symbols", "cache build failed: %s" % exc)]
     if table is None:
-        return [("symbols", "no game/BigFile_PC.idx; cannot build the cache")]
+        SKIPPED.append("symbols")
+        print("    symbols: skipped (no game files)")
+        return []
     failures = []
     for key, expected in SYMBOL_CASES:
         got = table.name(key)
@@ -288,6 +298,7 @@ def check_symbols(verbose):
 
 def check_sequence(verbose):
     if not os.path.exists(THANKS_SEQ):
+        SKIPPED.append("sequence")
         if verbose:
             print("    %s missing; skipped" % THANKS_SEQ)
         return []
@@ -323,6 +334,7 @@ def check_sequence(verbose):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     verbose = "--verbose" in argv or "-v" in argv
+    del SKIPPED[:]
     luac = luac_path()
     if not luac:
         print("selftest: no float-ABI luac found; run "
@@ -342,9 +354,16 @@ def main(argv=None):
 
     for group, why in failures:
         print("FAIL %-12s %s" % (group, why))
-    total = len(FIXTURES) + len(SYMBOL_CASES) + 2
-    print("%s - %d checks, %d failure(s)" %
-          ("FAILED" if failures else "OK", total, len(failures)))
+    total = len(FIXTURES)
+    if "symbols" not in SKIPPED:
+        total += len(SYMBOL_CASES)
+    if "annot" not in SKIPPED:
+        total += 1
+    if "sequence" not in SKIPPED:
+        total += 1
+    skipped = (" (%d skipped)" % len(SKIPPED)) if SKIPPED else ""
+    print("%s - %d checks, %d failure(s)%s" %
+          ("FAILED" if failures else "OK", total, len(failures), skipped))
     return 1 if failures else 0
 
 
