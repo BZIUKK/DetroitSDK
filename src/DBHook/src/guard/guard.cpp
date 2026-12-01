@@ -86,6 +86,18 @@ std::atomic<std::uint64_t> g_faults{0};
 std::atomic<bool> g_enabled{true};
 std::uintptr_t g_self_begin = 0;
 std::uintptr_t g_self_end = 0;
+// Plugin module images (and any future code range) whose faults are recovered
+// like DBHook's own while a GuardRun frame is armed. Registration happens before
+// the plugin's init callback and modules are never unloaded, so a range is valid
+// for the process lifetime. Readers are lock-free (the VEH runs on any thread);
+// writers serialise on a tiny spinlock because registration is a startup event.
+constexpr std::size_t kMaxCodeRanges = 32;
+struct CodeRange {
+  std::atomic<std::uintptr_t> begin{0};
+  std::atomic<std::uintptr_t> end{0};
+};
+CodeRange g_code_ranges[kMaxCodeRanges];
+std::atomic_flag g_code_range_lock = ATOMIC_FLAG_INIT;
 std::uintptr_t g_main_begin = 0;
 std::uintptr_t g_main_end = 0;
 PVOID g_veh = nullptr;
@@ -122,8 +134,15 @@ std::atomic<int> g_foreign_used{0};
 std::atomic<std::uint64_t> g_foreign_total{0};
 volatile LONG g_crash_log_busy = 0;
 
-bool InSelf(std::uintptr_t rip) {
-  return g_self_begin != 0 && rip >= g_self_begin && rip < g_self_end;
+bool InGuardedCode(std::uintptr_t rip) {
+  if (g_self_begin != 0 && rip >= g_self_begin && rip < g_self_end) return true;
+  for (const CodeRange& range : g_code_ranges) {
+    const std::uintptr_t begin = range.begin.load(std::memory_order_acquire);
+    if (begin == 0) continue;
+    const std::uintptr_t end = range.end.load(std::memory_order_acquire);
+    if (rip >= begin && rip < end) return true;
+  }
+  return false;
 }
 
 const char* AvKind(std::uintptr_t kind) {
@@ -293,7 +312,7 @@ LONG CALLBACK VehHandler(EXCEPTION_POINTERS* ep) {
   }
 
   const std::uintptr_t rip = static_cast<std::uintptr_t>(ep->ContextRecord->Rip);
-  if (!InSelf(rip)) {
+  if (!InGuardedCode(rip)) {
     // A mod-issued engine call runs under GuardRunRecoveringForeign(), which
     // opts the frame into catching a fault from *outside* DBHook too: pcall
     // cannot catch an access violation, so without this the game dies inside
@@ -414,6 +433,33 @@ void CaptureCallerRegisters(TlsFrame& f) {
 }
 
 }  // namespace
+
+bool GuardCoversAddress(std::uintptr_t rip) { return InGuardedCode(rip); }
+
+bool GuardAddCodeRange(std::uintptr_t begin, std::uintptr_t end) {
+  if (begin == 0 || end <= begin) return false;
+  while (g_code_range_lock.test_and_set(std::memory_order_acquire)) {
+    // Registration happens at startup, one writer at a time.
+  }
+  bool ok = false;
+  for (CodeRange& range : g_code_ranges) {
+    const std::uintptr_t existing = range.begin.load(std::memory_order_relaxed);
+    if (existing == begin) {
+      ok = range.end.load(std::memory_order_relaxed) == end;
+      break;
+    }
+    if (existing == 0) {
+      // Publish the end before the begin: a reader that sees a non-zero begin
+      // with acquire ordering also sees the matching end.
+      range.end.store(end, std::memory_order_relaxed);
+      range.begin.store(begin, std::memory_order_release);
+      ok = true;
+      break;
+    }
+  }
+  g_code_range_lock.clear(std::memory_order_release);
+  return ok;
+}
 
 bool GuardInstall() {
   if (g_veh != nullptr) return true;

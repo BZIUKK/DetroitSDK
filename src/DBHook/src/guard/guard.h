@@ -5,13 +5,13 @@
 // Crash guard for hook bodies.
 //
 // A first-chance vectored exception handler watches for faults whose faulting
-// RIP falls inside the DBHook module image. When a hook body is running under
-// GuardRun(), such a fault is logged and control is unwound straight to the
-// caller of GuardRun() - the rest of the body and its epilogue are skipped and
-// GuardRun() returns false. The caller is expected to fall back to calling the
-// original function uninstrumented. This is a best-effort safety net (it
-// restores RSP/RIP and the caller's non-volatile registers, not the full unwind
-// state), not a substitute for correct hook code.
+// RIP falls inside the DBHook module image or a registered plugin image. When a
+// hook body is running under GuardRun(), such a fault is logged and control is
+// unwound straight to the caller of GuardRun() - the rest of the body and its
+// epilogue are skipped and GuardRun() returns false. The caller is expected to
+// fall back to calling the original function uninstrumented. This is a
+// best-effort safety net (it restores RSP/RIP and the caller's non-volatile
+// registers, not the full unwind state), not a substitute for correct hook code.
 //
 // Faults raised outside DBHook.dll are normally left to the game untouched. The
 // one exception is GuardRunRecoveringForeign() with `allow_foreign`: an opted-in
@@ -37,8 +37,21 @@ bool GuardEnabled();
 void GuardSetEnabled(bool enabled);
 
 // Run `body(ctx)`. Returns true when it completed normally; false when a fault
-// inside DBHook was trapped and the body abandoned.
+// inside DBHook (or a registered plugin image) was trapped and the body
+// abandoned.
 bool GuardRun(void (*body)(void*), void* ctx);
+
+// Register a code range as guarded. The plugin host registers each loaded
+// plugin image so a fault in plugin code running under an armed GuardRun() is
+// recovered the same way as a DBHook fault. Registration is process-lifetime
+// (plugins are never unloaded), thread-safe, and intended for startup.
+// Returns false for an invalid range (begin == 0 or end <= begin), a duplicate
+// begin with a different end, or a full table.
+bool GuardAddCodeRange(std::uintptr_t begin, std::uintptr_t end);
+
+// True when `rip` lies inside DBHook or a registered code range. Exposed for
+// diagnostics and tests; the fault handler uses the same check.
+bool GuardCoversAddress(std::uintptr_t rip);
 
 // Like GuardRun(), but when `allow_foreign` is true the frame also recovers a
 // fault raised *outside* DBHook while the body runs - i.e. inside an engine call

@@ -159,8 +159,7 @@ shipped mod should still add only a verified score-start hash.
 
 ## 3. `DBH.Perf`
 
-Small read-only helpers, useful for the scan-mode investigation and for mod
-authors who need timing without touching engine internals:
+Small read-only helpers, useful for mod timing and performance work:
 
 ```lua
 DBH.Perf.GetFrameTimeMs()   -- implemented: last frame length, from QPC
@@ -458,9 +457,10 @@ Events delivered to `OnEvent` are tables:
 live label in `arg`; `chapter` and `checkpoint` carry the save path in `arg`;
 `subscene_start` carries the index in `arg`.
 
-`DBH.Game` requires the CppCall hook (bit 32) and the frame dispatcher (bit 1);
-the default mask `0xBF` has both. With CppCall disabled the read-only core has no
-source and returns empty state.
+`DBH.Game` requires the CppCall hook (bit 32) and the frame dispatcher (bit 1).
+With no `hook_mask` override every hook installs (`kHookAll`, `0x1FF`), so both
+are present by default; with CppCall disabled the read-only core has no source
+and returns empty state.
 
 ### 4.1 `DBH.Game.Flow` (0.14.1)
 
@@ -610,10 +610,12 @@ gameplay pair. Every call returned without a Lua error and without a fault, but
 change. The second argument bypasses the handler's null-argument early-out; it
 does not activate a free camera. The path appears to be a photo/debug-camera
 context (`CreateContext`/`Attach`/`ViewportStartFreeCamAttach`/
-`ViewportMakeSpecificFreeCam`), not a gameplay toggle. Freecam is parked and
-inert: keep `mods\freecam.lua` disabled in the game folder. The read-only camera
-API and `DBH.Input` remain supported; `SetFreeCam`/`IsFreeCam` are not a working
-free-camera feature.
+`ViewportMakeSpecificFreeCam`), not a gameplay toggle. The
+`Camera.SetFreeCam`/`IsFreeCam` API is parked and inert. Separately, the shipped
+`mods/freecam.lua` is a working memory-based freecam: it writes the camera node
+fields directly through `DBH.Mem`, not through `SetFreeCam`. The parked API is
+what "inert" refers to; do not disable the mod on that basis. The read-only
+camera API and `DBH.Input` remain supported.
 
 ```lua
 
@@ -650,31 +652,26 @@ Do not add a generic `DBH.Native` or arbitrary native-call escape hatch yet.
 
 ---
 
-## 5. Scan mode is separate from mod-loader timing
+## 5. Scan mode and mod-loader timing
 
-Two different problems were found:
+Two separate reports were investigated:
 
-- **Mod-loader timing:** `kModPollIntervalFrames = 120`
-  (`src/DBHook/src/lua/lua_bridge.cpp:754`) is frame-based. At high FPS the loader
-  scans `mods\*.lua` and runs changed mods synchronously many times per second.
-  This is a real mod-loader hitch, documented in `docs/audio-hooks.md` S10.
-- **In-game scan mode:** entering the game's scan/investigation mode can be
-  delayed and choppy. It has not been isolated. Native audio is now integrated
-  in 0.8.0, so the audio proof is no longer an external variable; the cause of
-  the hitch remains unknown and separate.
+- **Mod-loader timing:** the loader is polled from `LuaBridgeOnFrame` (and the
+  CppCall-cadence `LuaBridgeTick`) against wall-clock `mod_poll_ms` (`ModPollMs`,
+  `src/DBHook/src/lua/lua_bridge.cpp:1003`; checks around `:1483` and `:1532`).
+  The default is 1500 ms and `0` disables polling. This replaced the pre-0.9.0
+  120-frame interval, so scan frequency no longer scales with frame rate.
+  Directory enumeration and inline Lua reload still run on the game thread;
+  moving enumeration to a worker remains open.
+- **In-game scan mode:** the delay reported earlier is **closed as not
+  reproducible** (2026-12-01). It stopped appearing and could not be reproduced
+  after the background Frida session was removed, so it is treated as an artifact
+  of that live session rather than a DBHook defect. Reopen only if it returns
+  without an external debugger attached.
 
-Isolation order:
-
-1. `DBH_NO_MODS=1`, FPS capped at 60; enter scan mode.
-2. DBHook active, no mods, FPS capped; compare.
-3. Enable mods one at a time: `unlock_fps`, `gamestate`, `vars`, `deepapi`,
-   `music_filter`.
-4. Test uncapped vs 60/144 fps.
-5. If the hitch persists with no mods and capped FPS, test with the `CppCall`
-   hook disabled through the hook mask.
-
-The mod-loader wall-clock fix is still worth doing, but it should not be
-assumed to fix scan mode.
+If it returns, start with the earlier matrix: `DBH_NO_MODS=1` at a 60 fps cap,
+then DBHook with no mods, one mod at a time, uncapped vs capped, and finally the
+`CppCall` hook disabled through the hook mask.
 
 ---
 
@@ -689,7 +686,9 @@ assumed to fix scan mode.
    still run the full SFX, dialogue, UI, pause-menu and scan-mode regression
    with a list enabled.
 5. **Open:** test chapters 2+ and add per-chapter hashes only where needed.
-6. **Open/deferred:** scan-mode isolation and the wall-clock mod-poll fix.
+6. **Done (0.9.0):** the wall-clock mod-poll fix. The scan-mode report is
+   closed (not reproducible without the background Frida session); directory
+   enumeration still runs on the game thread.
 7. **Done:** `docs/audio-hooks.md`, `docs/hooks.md` and this note updated for
    0.8.0.
 
@@ -717,11 +716,15 @@ assumed to fix scan mode.
   `src/DBHook/src/audio/audio_events.h`, `src/DBHook/src/asm/thunks.S`,
   `src/DBHook/src/core/hooks.cpp` (`InstallHooks`, `FilterPostComSoundEvent`).
 - Generator: `tools/gen_audio_events.py` (BigFile `COM_SOUND_EVENT` metadata).
-- Lua surface: `src/DBHook/src/lua/lua_bridge.cpp` (`kBootSrc`, audio closures).
+- Lua surface: `src/DBHook/lua/boot.lua` (embedded at build time by
+  `tools/embed_lua.cmake` as `kBootSrc`), with the native audio bindings in
+  `src/DBHook/src/lua/lua_bridge.cpp` (`lua_api.inc`).
 - Script filter: `src/DBHook/src/audio/audio.cpp:673`,
   `src/DBHook/src/audio/music_events.h:12`.
-- Mod loader timing: `src/DBHook/src/lua/lua_bridge.cpp:1003`.
+- Mod loader timing: `ModPollMs` (`src/DBHook/src/lua/lua_bridge.cpp:1003`) and
+  the wall-clock checks in `LuaBridgeOnFrame`/`LuaBridgeTick` (`:1483`/`:1532`).
 - Working read path for future `DBH.Game`: `mods/archive/gamestate.lua`.
 
 ---
 Update 2026-10-29: audio_events.h garbled event name corrected; docs/status.md formatting corruption removed; DBH.Perf marked implemented (only GetCppCallCount/GetModPollTimeMs remain planned); audit extended to audio + docs; HookEnabledBits/GuardEnabled/HookMask preserved.
+Update 2026-12-01: mod-loader/provenance notes corrected to the wall-clock loader and real Lua sources; freecam API/mod distinction clarified; scan-mode report closed as not reproducible; plugin image ranges added to the guard.

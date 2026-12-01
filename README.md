@@ -11,7 +11,7 @@ Luna scripts.
 | Artifact | Role |
 |---|---|
 | `DBHook.dll` | Injection, signature scanning, hook engine, event bus, Lua bridge, mod loader. |
-| `DBHSDK` | Native C++ layer over recovered engine structures and the target version DB. |
+| `DBHSDK` | Native C++ layer: target version DB, AOB scanning and PE helpers. |
 | `tools/qdlua` | Script toolchain: extract `BigFile` chunks, decompile, disassemble, recompile, verify. |
 | `DBHLauncher.exe` | Explicit injector (`--wait`, `--pid`, `--launch`, `--shutdown`). |
 | `DXGI_Helper.dll` | Proxy DLL for a seamless Steam launch. |
@@ -19,7 +19,7 @@ Luna scripts.
 
 ## Status
 
-- **Current build: DBH 0.14.2.** See [`docs/status.md`](docs/status.md) for the
+- **Current build: DBH 0.14.3.** See [`docs/status.md`](docs/status.md) for the
   phase table, open work and limitations; [`CHANGELOG.md`](CHANGELOG.md) has the
   release history.
 - Phases 0-3 (baseline, script model, injection, hook framework) are done and

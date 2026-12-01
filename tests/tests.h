@@ -6,3 +6,4 @@ void RunConfigTests();
 void RunSeqPatchTests();
 void RunGameStateTests();
 void RunVersionDbTests();
+void RunGuardTests();

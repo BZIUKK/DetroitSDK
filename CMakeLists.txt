@@ -26,6 +26,7 @@ option(DBH_BUILD_DBHSDK "Build DBHSDK static library" ON)
 option(DBH_BUILD_LAUNCHER "Build DBHLauncher.exe (injector)" ON)
 option(DBH_BUILD_PROXY "Build DXGI_Helper.dll proxy" ON)
 option(DBH_BUILD_SAMPLE_PLUGIN "Build the sample native plugin" ON)
+option(DBH_BUILD_FAULT_TEST_PLUGIN "Build the opt-in plugin that faults for crash-guard testing" OFF)
 option(DBH_BUILD_TOOLS "Build offline helper tools (verify_anchors)" ON)
 option(DBH_BUILD_TESTS "Build the engine-independent unit tests" ON)
 
@@ -50,6 +51,10 @@ endif()
 
 if(DBH_BUILD_SAMPLE_PLUGIN)
   add_subdirectory(src/DBHPluginSample)
+endif()
+
+if(DBH_BUILD_FAULT_TEST_PLUGIN)
+  add_subdirectory(src/DBHPluginFaultTest)
 endif()
 
 if(DBH_BUILD_TOOLS)

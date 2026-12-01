@@ -8,9 +8,11 @@
 #include <vector>
 
 #include "dbh/plugin_api.h"
+#include "dbhsdk/aob.h"
 #include "dbhsdk/version.h"
 #include "dbhsdk/version_db.h"
 #include "event_bus.h"
+#include "guard.h"
 #include "log.h"
 
 namespace dbh {
@@ -147,6 +149,28 @@ std::wstring FileNameOf(const std::wstring& path) {
   return (slash == std::wstring::npos) ? path : path.substr(slash + 1);
 }
 
+// Register the plugin's mapped image with the crash guard before its init runs,
+// so a fault in a callback it subscribes during init is already covered when the
+// callback executes under GuardRun. The module stays mapped even when init
+// rejects the host, so the range remains valid for the process lifetime.
+void RegisterGuardedImage(HMODULE mod, const std::wstring& name) {
+  const auto base = reinterpret_cast<std::uintptr_t>(mod);
+  const std::size_t size = dbhsdk::ModuleImageSize(base);
+  if (size == 0) {
+    LogWarn("plugins: cannot determine image size for '%ls'; plugin faults stay unguarded.",
+            name.c_str());
+    return;
+  }
+  if (!GuardAddCodeRange(base, base + size)) {
+    LogWarn("plugins: could not register a guard range for '%ls' (table full?); "
+            "plugin faults stay unguarded.",
+            name.c_str());
+    return;
+  }
+  LogInfo("plugins: guard range '%ls' 0x%llx+0x%zx", name.c_str(),
+          static_cast<unsigned long long>(base), size);
+}
+
 void LoadOne(const std::wstring& full) {
   const std::wstring name = FileNameOf(full);
   HMODULE mod = LoadLibraryW(full.c_str());
@@ -161,6 +185,8 @@ void LoadOne(const std::wstring& full) {
     FreeLibrary(mod);
     return;
   }
+
+  RegisterGuardedImage(mod, name);
 
   t_current_plugin = mod;
   const int rc = init(&g_api);

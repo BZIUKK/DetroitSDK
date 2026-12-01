@@ -184,8 +184,11 @@ mod_poll_ms         = 1500
 
 Diagnostics are opt-in by design: a default run installs the frame dispatcher,
 the task/registrar thunks, `SendEvent`, `CppCall` (counted) and the audio thunk,
-and logs only startup, mod and error lines. `trace_scripts=0` also means the
-`lua_load` detour is not installed unless `script_subst` is set. Turning a
+and logs only startup, mod and error lines. `trace_scripts=0` disables the trace
+logging but not, by itself, the detour: `lua_load` is installed while mods are
+enabled (the default) so a mod can register `DBH.Scripts.Replace` after hooks
+install, and whenever `script_subst` is set. With `no_mods=1`, tracing off and no
+substitution rules it is not installed. Turning a
 category switch on is enough to see its lines at the default `log_level=info`;
 `log_level=debug` only adds internals that have no switch of their own (the
 startup read-cost probe).
@@ -291,9 +294,11 @@ state: `rax`, `rbp`, `rsp`, `rip`, the seven non-volatile GPRs
 `-mgeneral-regs-only` so the capture reads the *caller's* values. See the journal
 sections S26.7-S26.9 for the three bugs that produced this design.
 
-**Scope.** The guard traps faults inside `DBHook.dll` under an ordinary
-`GuardRun`, plus opted-in foreign faults. A native plugin that faults in its own
-module is still **not** caught (see limitations).
+**Scope.** The guard traps faults inside `DBHook.dll` or a registered plugin
+image under an ordinary `GuardRun`, plus opted-in foreign faults. The plugin host
+registers each loaded module with `GuardAddCodeRange` before `DBH_PluginInit`, so
+a plugin faulting in a hook/event callback is recovered. A plugin's own threads
+and its init/shutdown run outside a guarded frame and are not covered.
 
 ---
 
@@ -309,12 +314,22 @@ void DBH_PluginShutdown(void);             // optional
 
 `DBH_Api` (see `src/DBHook/include/dbh/plugin_api.h`) exposes `subscribe`,
 `unsubscribe`, `published_count`, `total_published`, `log`, `sdk_version` and
-`target_label`. The plugin never sees an engine address. Plugins are shut down in
+`target_label`. The plugin never sees an engine address. Each module's image is
+registered with the crash guard before its init runs, so faults in plugin
+callbacks are recovered like DBHook code. Plugins are shut down in
 reverse load order; modules are intentionally **not** unloaded, which keeps
 shutdown safe under the loader lock.
 
 `DBHPluginSample.dll` subscribes to the frame/task/script events and logs a
 throttled summary, e.g. `sample: frames=600 tasks=86400 scriptEvents=12 ...`.
+
+`DBHPluginFaultTest.dll` is the opt-in crash-guard probe, built only with
+`-DDBH_BUILD_FAULT_TEST_PLUGIN=ON` and not shipped. It faults inside a frame
+callback after 120 frames. Copy it into the game's `plugins\` folder and launch;
+the log should show its guard range, then
+`guard: fault 0xc0000005 ... recovered`, then
+`fault-test: survived after fault`, with the game still running. Remove it
+afterwards so a normal launch does not fault.
 
 ---
 
@@ -332,7 +347,8 @@ mtime+size, a folder on the aggregate (newest mtime, total size), so
 adding/removing/editing any file reloads the whole folder mod. Added -> load, changed -> drop + reload,
 removed -> drop. The scan is wall-clock timed, so an uncapped frame rate no
 longer turns it into a per-frame cost, and `mod_poll_ms=0` disables polling.
-This is separate from the in-game scan-mode hitch. `DBH.OnFrame` files callbacks
+This is separate from the in-game scan-mode report, which is now closed as not
+reproducible without the background Frida session. `DBH.OnFrame` fires callbacks
 under the name of the loading mod (`DBH._mods[name]`), so a reload drops exactly
 one mod.
 
@@ -444,8 +460,9 @@ type DBHook.log                 # look for "DBHook: online." and "plugin: sample
   `GCP_SCRIPT_EVENT` machinery.
 - **The `GCP_SCRIPT_EVENT` registrar is a one-shot** that runs before injection
   even at frame 0, so `kEventScriptSystemReady` needs an earlier capture point.
-- **The guard does not cover plugin-module faults** — extending `InSelf` to
-  registered plugin image ranges is open work.
+- **Plugin faults are only recovered inside a guarded frame.** Loaded plugin
+  images are registered with the guard, but a plugin's own threads and its
+  init/shutdown run outside `GuardRun`.
 - **Direct ComInstance method calls bypass the guard.** The guard arms only in
   `DetourCppCall` (`src/DBHook/src/core/hooks.cpp`), so a userdata method that
   faults natively cannot be recovered by `pcall`. `DBH.Game.Camera` validates the
@@ -473,5 +490,6 @@ type DBHook.log                 # look for "DBHook: online." and "plugin: sample
   disables polling) is checked against `GetTickCount64` in
   `LuaBridgeOnFrame` (`src/DBHook/src/lua/lua_bridge.cpp`), so an uncapped frame rate
   no longer turns the directory scan into a per-frame cost. A changed mod is
-  still run synchronously on the game thread. This is not the in-game scan-mode
-  hitch. See `docs/audio-hooks.md` S10.
+  still run synchronously on the game thread. The earlier scan-mode report is
+  closed (not reproducible without the background Frida session); this loader
+  cost is separate. See `docs/audio-hooks.md` S10.

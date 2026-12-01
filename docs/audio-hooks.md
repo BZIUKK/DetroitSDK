@@ -451,8 +451,10 @@ The one path that worked was the native inner post slot described above.
 
 ## 10. Incidental finding: mod-loader poll at high FPS
 
-This is unrelated to audio, and it is **not** the in-game scan-mode hitch. It is
-a real mod-loader issue found while testing the native hook.
+This is unrelated to audio and separate from the in-game scan-mode report, which
+is now closed as not reproducible without the background Frida session (see
+`docs/status.md`). It is a real mod-loader issue found while testing the native
+hook.
 
 The mod loader is polled from `LuaBridgeOnFrame`
 (`src/DBHook/src/lua/lua_bridge.cpp:1039`):
@@ -485,12 +487,14 @@ thread, so it can produce a visible hitch with many mods, antivirus scanning the
 folder, or a mod that does file I/O in `DBH.OnFrame` - but it no longer scales
 with frame rate.
 
-This finding does **not** explain the separate in-game scan-mode delay. That
-hitch has not been isolated. Start with `DBH_NO_MODS=1` and a 60 fps cap; then
-compare DBHook with no mods, enable mods one at a time, test uncapped vs capped
-FPS, and finally test with the `CppCall` hook disabled through the hook mask.
-The planned `DBH.Perf` read-only helpers are intended to make that comparison
-easier (`docs/dbh-namespace.md`).
+This finding does **not** explain the earlier in-game scan-mode delay. That
+report is closed as not reproducible after the background Frida session was
+removed; reopen only if it returns without an external debugger. If it does,
+start with `DBH_NO_MODS=1` at 60 fps, then compare DBHook with no mods, enable
+mods one at a time, test uncapped vs capped FPS, and finally test with the
+`CppCall` hook disabled through the hook mask. The remaining `DBH.Perf`
+read-only helpers are intended to make that comparison easier
+(`docs/dbh-namespace.md`).
 
 **Fixed in 0.9.0:** the poll is wall-clock based - `mod_poll_ms`
 (`GetTickCount64`, default 1500 ms, `0` disables) replaces the fixed frame

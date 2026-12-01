@@ -8,7 +8,7 @@ Offline helper tools:
 - `lua51_disasm.py` — moved to `tools/qdlua/`; disassembler on parser above
   `GETGLOBAL`/`LOADK`/`GETTABLE` comments; `--filter`/`--path`/`--depth` select a
   subtree, so one runtime function (e.g. `--path 0.17`) can be read on its own.
-- `lua51_decomp.py` — Lua 5.1 bytecode **decompiler** (clean-room, built on the
+- `tools/qdlua/lua51_decomp.py` — Lua 5.1 bytecode **decompiler** (clean-room, built on the
   parser above; no third-party decompiler code). Recovers statements, calls,
   table constructors, closures, `if`/`while`/`repeat`/`for`/`break`, and uses
   the chunk's debug info for real local names and `-- L<line>` annotations.

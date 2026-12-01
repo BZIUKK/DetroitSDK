@@ -14,10 +14,10 @@
 //   * Luna CppCall            -> HookCppCallCount() (per Lua->C++ service call;
 //                                counted only for now, no typed event yet)
 //   * lua_load chunk entry    -> script-load trace: the primary way a mod author
-//                                finds the name of a shipped script to edit. On
-//                                by default; logs each named chunk and its
-//                                embedded source name (DBH_TRACE_SCRIPTS=0 to
-//                                turn off). See docs/qdlua-tool.md S11.
+//                                finds the name of a shipped script to edit. Off
+//                                by default; enable with trace_scripts=1. Logs
+//                                each named chunk and its embedded source name.
+//                                See docs/qdlua-tool.md S11.
 //
 // All detours publish through the event bus and fall back to calling the
 // original uninstrumented if their own body faults (see guard.h).

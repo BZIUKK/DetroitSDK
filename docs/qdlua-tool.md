@@ -1,10 +1,11 @@
 # QDLuaTool — script extraction, decompilation, and injection
 
-**Status (2026-10-18): M1 (settings-symbol lookup) done (S10); M2 (script-load
+**Status (2026-12-01): M1 (settings-symbol lookup) done (S10); M2 (script-load
 experiment) done — a live run confirms the shipped scripts load fresh through
 `lua_load` (S11); M4 (add-a-script) done (S12); M3 (decompiler) done (S13);
 M5 (replace-a-chunk) done — the engine runs a chunk built by our compiler
-(S14).**
+(S14); M6 (first real mod) done — `mods/archive/unlock_fps.lua` raised the
+runtime frame-rate cap in a live run (see `docs/status.md`).**
 This file is the author-side
 toolchain plan. Current build state lives in `docs/status.md`, the hook framework
 in `docs/hooks.md`, and the container/extraction findings in
@@ -119,7 +120,7 @@ The load path is already localised: `runScript`/`scriptFile`/`scriptName`, the
 
 ## 6. Licensing and data handling (MIT)
 
-- The repository is **MIT** (`LICENSE` to be added; see `docs/status.md` open work).
+- The repository is **MIT** (`LICENSE`; see `docs/status.md`).
   MinHook is **BSD-2** (`third_party/minhook/LICENSE.txt`) and is compatible.
 - **No GPL/copyleft dependency** is introduced by this tool (S3).
 - **Game-derived data is never committed.** The game's scripts are Quantic Dream's
@@ -153,7 +154,7 @@ recompiles and verifies.
 | M3 | **Read path**: extract + decompile + `manifest.tsv` | M1 (informational), decompiler (S3) — **done, result in S13** |
 | M4 | **Add-a-script spike**: register a new script; confirm it runs | M2 — **done, result in S12** |
 | M5 | **Replace-a-chunk spike**: substitution at the load path | M2, M3 — **done, result in S14** |
-| M6 | **First real mod** (the framerate example): behavior via an engine setter `CppCall` where one exists, UI option via add/replace | M4, M5 |
+| M6 | **First real mod** (the framerate example): behavior via an engine setter `CppCall` where one exists, UI option via add/replace | M4, M5 — **done, result in `docs/status.md`** |
 
 M1 is deliberately first and cheap: a single name lookup decides which route the
 first real mod takes.
@@ -767,7 +768,7 @@ reject - checking the header is what makes the ABI verifiable rather than assume
 `lua_load` is already detoured for the script-load trace (S11). The same detour
 now also rewrites the loader's `(buffer, size)` pair when the chunk's embedded
 source name matches a configured rule; `docs/hooks.md` documents the environment
-format, the limits (4 rules, 64 MiB, Lua binary signature required) and the
+format, the limits (16 rules, 64 MiB, Lua binary signature required) and the
 `subst:` log lines. Substitution works with the trace switched off.
 
 ### 14.4 Result (live)

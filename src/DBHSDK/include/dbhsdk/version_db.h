@@ -27,10 +27,10 @@ struct Anchor {
   bool has_rva() const { return rva != 0; }
 };
 
-// One named RVA in the target build (Phase 4 recon; docs/script-model.md §3.5).
+// One named RVA in the target build (Phase 4 recon; docs/script-model.md S3.5).
 // These entries cross-reference the *live* Lua surface - the engine C functions
-// registered into Lua `_G` (docs/lua-api-surface.md §1) and the
-// `GAME_ENGINE_SERVICE` methods reached through Luna's `CppCall` (§4) - back to
+// registered into Lua `_G` (docs/lua-api-surface.md S1) and the
+// `GAME_ENGINE_SERVICE` methods reached through Luna's `CppCall` (S4) - back to
 // the binary. They drive no hooks and carry no runtime behaviour of their own;
 // they exist so the Lua names observed at runtime and the RVAs recovered from
 // the shipped exe can be verified against one another.

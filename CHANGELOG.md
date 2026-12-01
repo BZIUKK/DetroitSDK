@@ -5,167 +5,21 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
-- **0.7.0** — per-mod `setfenv` environments, ~2 s hot reload, and recovery of
-  mod-issued `CppCall` faults (a Lua error instead of a crash).
-- **0.7.1-0.7.3** — fixes to the fault-recovery unwind: a mis-placed recovery
-  landing pad (re-fault loop), the skipped frames' non-volatile GPRs, and then
-  their `xmm6-15`. Details in the journal S26.7-S26.9.
-- **0.7.4** — persistent mod quarantine (stamped on name+mtime+size), deferred
-  shutdown, and a truthful hook mask.
-- **0.7.5** — the `lua_load` **script-load trace is on by default**: every named
-  shipped script the engine loads is logged (`scriptload[i] frame=.. bytes=..
-  chunk "{tag}Name"`), the primary discovery surface for mod authors
-  (`docs/qdlua-tool.md` S11). `DBH_TRACE_SCRIPTS=0` opts out;
-  `DBH_TRACE_SCRIPT_FILTER=<substring>` watches one script.
-- **0.7.6** — **script substitution at the load path** (M5): `DBH_SCRIPT_SUBST`
-  replaces a chunk the engine is about to load with a `.luac` built by the
-  vendored Lua 5.1.5 compiler (`third_party/lua-5.1.5`,
-  `tools/build_luac_float.ps1`), matching the engine's 4-byte `lua_Number` and
-  4-byte string lengths. Proven live on `{75dc9c228091bed9}Fake Progress Bar`
-  (`docs/qdlua-tool.md` S14).
-- **0.7.7** — **`DBHook.ini`**: the startup settings (`trace_scripts`,
-  `trace_script_filter`, `script_subst`, `no_mods`) can now come from a config
-  file next to the game executable instead of exported `DBH_*` environment
-  variables, which still override it per-launch (`src/DBHook/src/core/config.cpp`,
-  `ConfigGet`/`ConfigGetBool`). Lets a mod user keep substitution/trace settings
-  without a shell wrapper.
-- **0.7.8** — **`DBHook.log` is truncated at startup** (one file per run) instead
-  of being appended to forever (`src/DBHook/src/core/log.cpp`, `LogInit`); the
-  append-only file made successive sessions pile up in one log.
-- **0.8.0** — **native audio filter and `DBH.Audio`**. A GNU entry thunk detours
-  the engine's shared post wrapper `FUN_1406aeca0` (RVA `0x6AECA0`, engine vtable
-  `+0xA8`), reads the ComSoundEvent hash in `EDX`, and returns 0 for a blocked
-  post before the original runs. The default custom list is **empty and inert**;
-  a mod opts in with `AddBlockedEvent` + `SetNativeFilter(true)`, or uses
-  `SetMusicMuted(true)` (the native filter plus the generated `music-play`
-  policy, with the script filter as fallback).
-  `src/DBHook/src/audio/audio_events.h` is generated from `BigFile` metadata (656
-  music-ish events, 66 music-play). The audio-thread path uses only atomics, a
-  seqlock blocklist and a 256-slot ring; Lua drains it in `DBH._tick`. Script
-  posts remain covered by the existing filter, now independently gated and
-  counted. New hook bit `128`, kill switch `audio_hook`/`DBH_AUDIO_HOOK`, four
-  `DBHook_Audio*` exports, and a live chapter-1 test that blocked 25 native
-  posts. The MSVC path still lacks the GNU-assembler thunks, so native audio is
-  unavailable there. See `docs/audio-hooks.md` and `docs/dbh-namespace.md`.
-- **0.9.0** — **quiet by default.** `log.cpp` is now an async ring logger
-  (`log_level`/`log_flush_ms`, one writer thread, warn/error flush immediately),
-  so hooked calls never wait on a `fflush`. The CppCall census, variable-owner
-  and return probes are gated behind `log_cppcalls=1`; the frame watcher is
-  `frame_watch=0`; the script-load trace is `trace_scripts=0`; script-path music
-  filtering is mod-only (off at startup). All keys ship documented in
-  `docs/DBHook.ini.example`. Mod reload is wall-clock (`mod_poll_ms=1500`), the
-  event bus skips guard/subscriber work when a type has no subscriber, and mods
-  with no `OnFrame`/`OnPost` callbacks skip the per-frame Lua tick. `hooks.cpp`
-  was split into `cppcall_diag.cpp` and `script_trace.cpp`, the audio filter
-  moved into `audio.cpp`, and the ~1 MB of diagnostic tables are only touched
-  when `log_cppcalls=1`.
-- **0.9.1** — **lower base-path overhead.** Engine CppCalls bypass the guard
-  frame when nothing needs it, the 1-in-8 owner probe starts only after a mod
-  requests an owner, and the periodic owner publish no longer runs liveness
-  `VirtualQuery` on the game thread. `SetMusicMuted` prefers the native hook
-  instead of forcing the per-CppCall script filter, the sample plugin no longer
-  subscribes to the 144/frame task stream, and `perf_log=0` plus optional
-  `hook_mask` provide opt-in measurements/bisection.
-- **0.10.0** — **owner-less global writes + PlayStation Buttons.**
-  `DBH.SetGlobalVariable(name, value)` writes the `GS_GLOBAL_VARIABLES` store
-  with `SetVariableInt`/`SetVariableBool`; the service has no float or string
-  setter, so those types are rejected instead of silently coerced.
-  `mods/ps_buttons.lua` uses it to rewrite `iControllerType` from XBOX (1) to
-  PS4 (0). The shipped UI already selects its PlayStation glyph set from that
-  one value, so the mod needs no UI hook and no `UI_MENU_RESOURCE` substitution
-  (`docs/controller-glyphs.md`). Live-verified on 2026-10-22 with an Xbox pad in
-  two runs: the 0.9.1 DLL exercised the raw `CppCall` fallback, and 0.10.0
-  logged `PSB: using DBH.SetGlobalVariable (DBH 0.10.0)` followed by
-  `XBOX -> PS4` with `readback=PS4`. In the first run the engine periodically
-  wrote `XBOX` again and the mod re-applied; the mod now checks every 15 frames.
-- **0.10.1** — **audio configuration is mod-only and self-cleaning.** Removed the
-  `audio_script_filter` startup knob: script-path music filtering is now enabled
-  only by a mod (`DBH.Audio.SetScriptFilter` / `SetMusicMuted`). Audio
-  configuration is owned by the mod that issued it; unloading or reloading the
-  last audio-owning mod resets the filters, policy, mute flag and custom
-  blocklist (`AudioReleaseOwner`, called from `ClearModCallbacks`), so deleting a
-  mod mid-session cannot leave music muted. `DBH.Audio.GetStats()` reports
-  `owner`. `mods/no_music.lua` now ships as `no_music.lua.off` with a warning
-  that the mute is not retroactive and that a checkpoint saved while muted can
-  load silent (recover via an earlier checkpoint, a chapter restart, or a new
-  game).
-- **0.10.2** — **clean-machine proxy.** `DXGI Helper.dll` (the proxy that replaces the
-  game's own helper) previously imported `libwinpthread-1.dll` and shipped without it,
-  so on any PC without MSYS2 in PATH the DLL failed to load with error 126 and the
-  whole injection chain never started — no `DBHProxy.log`, no `DBHook.log`, no mod.
-  `src/DBHProxy/CMakeLists.txt` now links `-static` like `DBHook` itself, so the proxy
-  depends only on `KERNEL32.dll` and the Windows UCRT API sets. The PlayStation
-  Buttons mod is now packaged as `mods/ps_buttons.lua` inside its archive (DBHook
-  scans `<DBHook.dll dir>\mods\*.lua`, never the game root), and `mods/.dbh_state`
-  is no longer shipped. Release checklist: extract both archives into the game
-  folder with **Replace** on `DXGI Helper.dll`, verify `mods\ps_buttons.lua` exists,
-  and confirm `DBHook.log` reports `scanned mods folder: 1 loaded`.
-- **0.11.0** — **`DBH.Game` read-only core.** New `game_state.cpp` turns CppCall
-  traffic into lifecycle state: `SceneStart/End`, `SubSceneStart/End`,
-  `PauseStart/End`, `MindPalaceStart/End`, `Analyze`, `Reconstruct`. Chapter and
-  checkpoint identity come from the engine's own save-path strings
-  (`Game/Chapters/...`, `Game/Checkpoints/...`), not from native getters.
-  Surface: `GetChapterId`, `GetCheckpoint`, `GetSceneName`, `IsSceneActive`,
-  `IsScanMode`, `IsPaused`, `GetState`, `OnEvent`. Live-verified in
-  `05C START SHELTER`: `chapter=0501C The Nest`,
-  `checkpoint=05C LAST RECONSTRUCT DONE`.
-- **0.12.0** — **`DBH.Game.Vars`.** GUID-keyed read/write access to
-  `GC_VARIABLE_CONTAINER` (float/int/bool/string), plus a built-in registry of
-  the eight relationship/deviance entries taken from the shipped scripts:
-  `GetRelation`, `SetRelation`, `AddRelation`, `GetRelationInfo`, `GetEntry`,
-  `RelationIds`. `SetRelation` also writes the previous-score threshold so the
-  game's UI delta stays consistent. Constants are identifiers (GUIDs and holder
-  object names), not script source; `docs/history/DetroitSDK-Plan.md` S6 now says so
-  explicitly. Writes are verified live (score round-trip `25 → -1 → 25`, threshold
-  mirrored). Vars calls are refused during mod load — bootstrap and hot reload
-  both run inside a DBHook detour, and a `CppCall` from there wedges the Lua
-  thread — so mods must call them from `DBH.OnFrame` / `DBH.Game.OnEvent`.
-- **0.12.3** — **camera plumbing + `DBH.Input`.** `DBH.Game.Camera` now resolves
-  the 4003 viewport and the 4204 director separately through the shipped
-  `opts:GetCameraDirector(1)` call, exposes `IsReady`, `GetViewportInfo`,
-  `GetDirectorInfo`, `GetBehavior`, `SwitchNext`, `SwitchPrev`, `GetCamFOV`,
-  `GetCameraPosition`, `GetCameraBehavior`, `SetBehavior`, `SetFreeCam` and
-  `IsFreeCam`, and gates every viewport call on the null-checked director lookup.
-  The undefined `com` helper and the wrong-receiver director calls are gone.
-  `DBH.Input` adds `IsKeyDown`, `WasPressed` and `WasReleased` backed by Win32
-  `GetAsyncKeyState` (poll-only; no input hook), and `DBH.LogFlush` exposes the
-  logger's synchronous drain for crash breadcrumbs. `mods/freecam.lua` now uses
-  a C-key edge toggle through the new API. See `docs/dbh-namespace.md` and
-  `docs/hooks.md` S8.
-- **0.12.4** — **camera readiness is identity-validated.** The 0.12.3 gate
-  accepted any non-nil `GetCameraDirector(1)` result. A live probe at a chapter
-  load showed the engine returning a non-nil wrapper for the `GM Display`
-  viewport (`view name='GM Display', type=4003, id=-5`; director identity
-  `nil/nil/nil`), so `IsReady()` returned true and `ViewportGetCamFOV` faulted at
-  `exe+0x857de5` (read `0x19c`). `cam_state()` now validates the gameplay pair
-  (`view` type 4003 / id -1, `dir` type 4204 / non-empty name) and caches the
-  result per frame; `IsReady()` and every viewport method require it. A
-  transition line logs the raw identities on change. The three 24.10 dumps
-  confirm the separate `ViewportMakeFreeCam` fault at `exe+0x84130d` (read
-  `0x1f0`), which is why the viewport methods stay behind the gate.
-  A follow-up live experiment supplied `GetCameraBehavior()` as the second
-  argument to `ViewportMakeFreeCam` (15 calls): every call was fault-free but
-  behavior, FOV and the rendered camera were unchanged. The path is parked as
-  photo/debug-context-specific. The read-only camera API and `DBH.Input` remain
-  supported.
-- **0.12.5** — **`mods/freecam.lua` cleaned up** (default `calibrate = false`, no per-frame table allocation), `DBH.Perf` added `GetFrameTimeMs()/GetFps()`, `mods/ps_buttons.lua` removed its `ps_buttons.cfg` — settings are now hardcoded (target=0 PS4, poll interval 250ms, wall-clock). `DBH.Config` primitives (`Load`/`Save`/`Template`) now available for mods that keep a cfg (`freecam.cfg`); `DBH.OnUnload` dispatches teardown before reload/removal drops the chunk.
-- **0.12.6 (workshop)** - **namespace primitives that mods were writing by
-  hand.** `DBH.Perf.GetTimeMs()` (monotonic, frame-rate independent),
-  `DBH.LogRate(key, ms, fmt, ...)`, `DBH.Mem.Valid/At/ReadU64At/ReadF32At/
-  ScanQword/WriteMat4`, `DBH.File.Exists/Delete`, `DBH.Input.NumLock/Twin/Held`,
-  `DBH.Config.Load/Save/Template`, and `DBH.OnUnload(fn)`. `ScanQword` is the
-  bounded counterpart to `FindVtable` (the caller states the range, capped at
-  64 MB, holes skipped); `Config.Load` coerces values to the default's type and
-  writes a commented template on first run; `OnUnload` is dispatch-owned
-  teardown, run by `ClearModCallbacks` before a reload or removal drops the
-  mod's chunk, with CppCall fault recovery and per-mod attribution. The boot
-  chunk now pushes 46 closures. `mods/freecam.lua` was rewritten onto all of
-  it (no per-frame table allocation, time-based calibration and logging, twin
-  handling via `Input.Twin`). `mods/ps_buttons.lua` dropped its `ps_buttons.cfg`:
-  settings are hardcoded (target=PS4, poll=250ms, wall-clock); it relies on
-  `DBH.SetGlobalVariable` with no external file. Undocumented script features
-  now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
-  `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
+- **0.14.3** — **plugin fault guard and documentation truth pass.** The crash
+  guard now treats registered code ranges as its own: `GuardAddCodeRange` /
+  `GuardCoversAddress` (`src/DBHook/src/guard/guard.cpp`) cover loaded plugin
+  images, and `plugin_host.cpp` registers each module before `DBH_PluginInit`,
+  so a fault in a plugin event/hook callback is recovered instead of escaping as
+  a foreign fault. A plugin's own threads and its init/shutdown remain outside a
+  guarded frame. `tests/test_guard.cpp` now exercises the real recovery path
+  (VEH, unwind and fault counter) as well as range registration, and the opt-in
+  `DBHPluginFaultTest.dll` (`-DDBH_BUILD_FAULT_TEST_PLUGIN=ON`) faults inside a
+  frame callback for a live proof; it recovered on the Steam build and the game
+  continued. Documentation corrections: status release/community/scan
+  items, wall-clock loader and real `boot.lua` provenance, the `0xBF` mask claim,
+  the freecam API-vs-mod distinction, LICENSE/16-rule/M6 drift, `lua_load`
+  detour wording, the trace-default comment, CHANGELOG order, and non-ASCII
+  section refs in `version_db.h`.
 
 - **0.14.2** — **hardening pass over the hot paths and the mods folder.** The
   `lua_load` detour no longer interprets the reader's `data` unless a
@@ -222,3 +76,165 @@ Version history, newest first. Current state and open work live in
   mtime+size, and `mods\<Name>.off` disables it. `DBH.File`/`DBH.Config` accept
   nested paths under `mods\`; enumeration is sorted so load order is
   deterministic. Docs: `docs/sequence-patch.md`.
+- **0.12.6 (workshop)** - **namespace primitives that mods were writing by
+  hand.** `DBH.Perf.GetTimeMs()` (monotonic, frame-rate independent),
+  `DBH.LogRate(key, ms, fmt, ...)`, `DBH.Mem.Valid/At/ReadU64At/ReadF32At/
+  ScanQword/WriteMat4`, `DBH.File.Exists/Delete`, `DBH.Input.NumLock/Twin/Held`,
+  `DBH.Config.Load/Save/Template`, and `DBH.OnUnload(fn)`. `ScanQword` is the
+  bounded counterpart to `FindVtable` (the caller states the range, capped at
+  64 MB, holes skipped); `Config.Load` coerces values to the default's type and
+  writes a commented template on first run; `OnUnload` is dispatch-owned
+  teardown, run by `ClearModCallbacks` before a reload or removal drops the
+  mod's chunk, with CppCall fault recovery and per-mod attribution. The boot
+  chunk now pushes 46 closures. `mods/freecam.lua` was rewritten onto all of
+  it (no per-frame table allocation, time-based calibration and logging, twin
+  handling via `Input.Twin`). `mods/ps_buttons.lua` dropped its `ps_buttons.cfg`:
+  settings are hardcoded (target=PS4, poll=250ms, wall-clock); it relies on
+  `DBH.SetGlobalVariable` with no external file. Undocumented script features
+  now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
+  `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
+
+- **0.12.5** — **`mods/freecam.lua` cleaned up** (default `calibrate = false`, no per-frame table allocation), `DBH.Perf` added `GetFrameTimeMs()/GetFps()`, `mods/ps_buttons.lua` removed its `ps_buttons.cfg` — settings are now hardcoded (target=0 PS4, poll interval 250ms, wall-clock). `DBH.Config` primitives (`Load`/`Save`/`Template`) now available for mods that keep a cfg (`freecam.cfg`); `DBH.OnUnload` dispatches teardown before reload/removal drops the chunk.
+- **0.12.4** — **camera readiness is identity-validated.** The 0.12.3 gate
+  accepted any non-nil `GetCameraDirector(1)` result. A live probe at a chapter
+  load showed the engine returning a non-nil wrapper for the `GM Display`
+  viewport (`view name='GM Display', type=4003, id=-5`; director identity
+  `nil/nil/nil`), so `IsReady()` returned true and `ViewportGetCamFOV` faulted at
+  `exe+0x857de5` (read `0x19c`). `cam_state()` now validates the gameplay pair
+  (`view` type 4003 / id -1, `dir` type 4204 / non-empty name) and caches the
+  result per frame; `IsReady()` and every viewport method require it. A
+  transition line logs the raw identities on change. The three 24.10 dumps
+  confirm the separate `ViewportMakeFreeCam` fault at `exe+0x84130d` (read
+  `0x1f0`), which is why the viewport methods stay behind the gate.
+  A follow-up live experiment supplied `GetCameraBehavior()` as the second
+  argument to `ViewportMakeFreeCam` (15 calls): every call was fault-free but
+  behavior, FOV and the rendered camera were unchanged. The path is parked as
+  photo/debug-context-specific. The read-only camera API and `DBH.Input` remain
+  supported.
+- **0.12.3** — **camera plumbing + `DBH.Input`.** `DBH.Game.Camera` now resolves
+  the 4003 viewport and the 4204 director separately through the shipped
+  `opts:GetCameraDirector(1)` call, exposes `IsReady`, `GetViewportInfo`,
+  `GetDirectorInfo`, `GetBehavior`, `SwitchNext`, `SwitchPrev`, `GetCamFOV`,
+  `GetCameraPosition`, `GetCameraBehavior`, `SetBehavior`, `SetFreeCam` and
+  `IsFreeCam`, and gates every viewport call on the null-checked director lookup.
+  The undefined `com` helper and the wrong-receiver director calls are gone.
+  `DBH.Input` adds `IsKeyDown`, `WasPressed` and `WasReleased` backed by Win32
+  `GetAsyncKeyState` (poll-only; no input hook), and `DBH.LogFlush` exposes the
+  logger's synchronous drain for crash breadcrumbs. `mods/freecam.lua` now uses
+  a C-key edge toggle through the new API. See `docs/dbh-namespace.md` and
+  `docs/hooks.md` S8.
+- **0.12.0** — **`DBH.Game.Vars`.** GUID-keyed read/write access to
+  `GC_VARIABLE_CONTAINER` (float/int/bool/string), plus a built-in registry of
+  the eight relationship/deviance entries taken from the shipped scripts:
+  `GetRelation`, `SetRelation`, `AddRelation`, `GetRelationInfo`, `GetEntry`,
+  `RelationIds`. `SetRelation` also writes the previous-score threshold so the
+  game's UI delta stays consistent. Constants are identifiers (GUIDs and holder
+  object names), not script source; `docs/history/DetroitSDK-Plan.md` S6 now says so
+  explicitly. Writes are verified live (score round-trip `25 → -1 → 25`, threshold
+  mirrored). Vars calls are refused during mod load — bootstrap and hot reload
+  both run inside a DBHook detour, and a `CppCall` from there wedges the Lua
+  thread — so mods must call them from `DBH.OnFrame` / `DBH.Game.OnEvent`.
+- **0.11.0** — **`DBH.Game` read-only core.** New `game_state.cpp` turns CppCall
+  traffic into lifecycle state: `SceneStart/End`, `SubSceneStart/End`,
+  `PauseStart/End`, `MindPalaceStart/End`, `Analyze`, `Reconstruct`. Chapter and
+  checkpoint identity come from the engine's own save-path strings
+  (`Game/Chapters/...`, `Game/Checkpoints/...`), not from native getters.
+  Surface: `GetChapterId`, `GetCheckpoint`, `GetSceneName`, `IsSceneActive`,
+  `IsScanMode`, `IsPaused`, `GetState`, `OnEvent`. Live-verified in
+  `05C START SHELTER`: `chapter=0501C The Nest`,
+  `checkpoint=05C LAST RECONSTRUCT DONE`.
+- **0.10.2** — **clean-machine proxy.** `DXGI Helper.dll` (the proxy that replaces the
+  game's own helper) previously imported `libwinpthread-1.dll` and shipped without it,
+  so on any PC without MSYS2 in PATH the DLL failed to load with error 126 and the
+  whole injection chain never started — no `DBHProxy.log`, no `DBHook.log`, no mod.
+  `src/DBHProxy/CMakeLists.txt` now links `-static` like `DBHook` itself, so the proxy
+  depends only on `KERNEL32.dll` and the Windows UCRT API sets. The PlayStation
+  Buttons mod is now packaged as `mods/ps_buttons.lua` inside its archive (DBHook
+  scans `<DBHook.dll dir>\mods\*.lua`, never the game root), and `mods/.dbh_state`
+  is no longer shipped. Release checklist: extract both archives into the game
+  folder with **Replace** on `DXGI Helper.dll`, verify `mods\ps_buttons.lua` exists,
+  and confirm `DBHook.log` reports `scanned mods folder: 1 loaded`.
+- **0.10.1** — **audio configuration is mod-only and self-cleaning.** Removed the
+  `audio_script_filter` startup knob: script-path music filtering is now enabled
+  only by a mod (`DBH.Audio.SetScriptFilter` / `SetMusicMuted`). Audio
+  configuration is owned by the mod that issued it; unloading or reloading the
+  last audio-owning mod resets the filters, policy, mute flag and custom
+  blocklist (`AudioReleaseOwner`, called from `ClearModCallbacks`), so deleting a
+  mod mid-session cannot leave music muted. `DBH.Audio.GetStats()` reports
+  `owner`. `mods/no_music.lua` now ships as `no_music.lua.off` with a warning
+  that the mute is not retroactive and that a checkpoint saved while muted can
+  load silent (recover via an earlier checkpoint, a chapter restart, or a new
+  game).
+- **0.10.0** — **owner-less global writes + PlayStation Buttons.**
+  `DBH.SetGlobalVariable(name, value)` writes the `GS_GLOBAL_VARIABLES` store
+  with `SetVariableInt`/`SetVariableBool`; the service has no float or string
+  setter, so those types are rejected instead of silently coerced.
+  `mods/ps_buttons.lua` uses it to rewrite `iControllerType` from XBOX (1) to
+  PS4 (0). The shipped UI already selects its PlayStation glyph set from that
+  one value, so the mod needs no UI hook and no `UI_MENU_RESOURCE` substitution
+  (`docs/controller-glyphs.md`). Live-verified on 2026-10-22 with an Xbox pad in
+  two runs: the 0.9.1 DLL exercised the raw `CppCall` fallback, and 0.10.0
+  logged `PSB: using DBH.SetGlobalVariable (DBH 0.10.0)` followed by
+  `XBOX -> PS4` with `readback=PS4`. In the first run the engine periodically
+  wrote `XBOX` again and the mod re-applied; the mod now checks every 15 frames.
+- **0.9.1** — **lower base-path overhead.** Engine CppCalls bypass the guard
+  frame when nothing needs it, the 1-in-8 owner probe starts only after a mod
+  requests an owner, and the periodic owner publish no longer runs liveness
+  `VirtualQuery` on the game thread. `SetMusicMuted` prefers the native hook
+  instead of forcing the per-CppCall script filter, the sample plugin no longer
+  subscribes to the 144/frame task stream, and `perf_log=0` plus optional
+  `hook_mask` provide opt-in measurements/bisection.
+- **0.9.0** — **quiet by default.** `log.cpp` is now an async ring logger
+  (`log_level`/`log_flush_ms`, one writer thread, warn/error flush immediately),
+  so hooked calls never wait on a `fflush`. The CppCall census, variable-owner
+  and return probes are gated behind `log_cppcalls=1`; the frame watcher is
+  `frame_watch=0`; the script-load trace is `trace_scripts=0`; script-path music
+  filtering is mod-only (off at startup). All keys ship documented in
+  `docs/DBHook.ini.example`. Mod reload is wall-clock (`mod_poll_ms=1500`), the
+  event bus skips guard/subscriber work when a type has no subscriber, and mods
+  with no `OnFrame`/`OnPost` callbacks skip the per-frame Lua tick. `hooks.cpp`
+  was split into `cppcall_diag.cpp` and `script_trace.cpp`, the audio filter
+  moved into `audio.cpp`, and the ~1 MB of diagnostic tables are only touched
+  when `log_cppcalls=1`.
+- **0.8.0** — **native audio filter and `DBH.Audio`**. A GNU entry thunk detours
+  the engine's shared post wrapper `FUN_1406aeca0` (RVA `0x6AECA0`, engine vtable
+  `+0xA8`), reads the ComSoundEvent hash in `EDX`, and returns 0 for a blocked
+  post before the original runs. The default custom list is **empty and inert**;
+  a mod opts in with `AddBlockedEvent` + `SetNativeFilter(true)`, or uses
+  `SetMusicMuted(true)` (the native filter plus the generated `music-play`
+  policy, with the script filter as fallback).
+  `src/DBHook/src/audio/audio_events.h` is generated from `BigFile` metadata (656
+  music-ish events, 66 music-play). The audio-thread path uses only atomics, a
+  seqlock blocklist and a 256-slot ring; Lua drains it in `DBH._tick`. Script
+  posts remain covered by the existing filter, now independently gated and
+  counted. New hook bit `128`, kill switch `audio_hook`/`DBH_AUDIO_HOOK`, four
+  `DBHook_Audio*` exports, and a live chapter-1 test that blocked 25 native
+  posts. The MSVC path still lacks the GNU-assembler thunks, so native audio is
+  unavailable there. See `docs/audio-hooks.md` and `docs/dbh-namespace.md`.
+- **0.7.8** — **`DBHook.log` is truncated at startup** (one file per run) instead
+  of being appended to forever (`src/DBHook/src/core/log.cpp`, `LogInit`); the
+  append-only file made successive sessions pile up in one log.
+- **0.7.7** — **`DBHook.ini`**: the startup settings (`trace_scripts`,
+  `trace_script_filter`, `script_subst`, `no_mods`) can now come from a config
+  file next to the game executable instead of exported `DBH_*` environment
+  variables, which still override it per-launch (`src/DBHook/src/core/config.cpp`,
+  `ConfigGet`/`ConfigGetBool`). Lets a mod user keep substitution/trace settings
+  without a shell wrapper.
+- **0.7.6** — **script substitution at the load path** (M5): `DBH_SCRIPT_SUBST`
+  replaces a chunk the engine is about to load with a `.luac` built by the
+  vendored Lua 5.1.5 compiler (`third_party/lua-5.1.5`,
+  `tools/build_luac_float.ps1`), matching the engine's 4-byte `lua_Number` and
+  4-byte string lengths. Proven live on `{75dc9c228091bed9}Fake Progress Bar`
+  (`docs/qdlua-tool.md` S14).
+- **0.7.5** — the `lua_load` **script-load trace is on by default**: every named
+  shipped script the engine loads is logged (`scriptload[i] frame=.. bytes=..
+  chunk "{tag}Name"`), the primary discovery surface for mod authors
+  (`docs/qdlua-tool.md` S11). `DBH_TRACE_SCRIPTS=0` opts out;
+  `DBH_TRACE_SCRIPT_FILTER=<substring>` watches one script.
+- **0.7.4** — persistent mod quarantine (stamped on name+mtime+size), deferred
+  shutdown, and a truthful hook mask.
+- **0.7.1-0.7.3** — fixes to the fault-recovery unwind: a mis-placed recovery
+  landing pad (re-fault loop), the skipped frames' non-volatile GPRs, and then
+  their `xmm6-15`. Details in the journal S26.7-S26.9.
+- **0.7.0** — per-mod `setfenv` environments, ~2 s hot reload, and recovery of
+  mod-issued `CppCall` faults (a Lua error instead of a crash).

@@ -4,7 +4,7 @@ Single source of truth for **what is built right now** and **what is open**.
 Everything here is derived from the code; if this file disagrees with the code,
 the code wins — and `tools/check_docs.py` will flag it.
 
-- **Current build: DBH `0.14.2`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.3`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
   retail, x64, offline single-player.
@@ -50,8 +50,14 @@ See [`../CHANGELOG.md`](../CHANGELOG.md) for the version history.
 2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
    remain **planned**. The live-state helper is shipped as `DBH.Game` (0.11.0)
    with `DBH.Game.Vars` (0.12.0).
-3. **Plugin-module fault guard** — extend `InSelf` to registered plugin image
-   ranges so a plugin that faults in its own code is recovered (audit D4).
+3. **Plugin-module fault guard** — **done in 0.14.3**: `GuardAddCodeRange` /
+   `GuardCoversAddress` (`src/DBHook/src/guard/guard.cpp`) include every loaded
+   plugin image, registered by `plugin_host.cpp` before `DBH_PluginInit`. Faults
+   in plugin code are recovered when the plugin runs inside an armed `GuardRun`
+   (event callbacks); a plugin's own threads and its init/shutdown remain outside
+   that scope. The real VEH/unwind path is covered by `tests/test_guard.cpp`, and
+   an opt-in `DBHPluginFaultTest.dll` recovered a deliberate callback fault live
+   on the Steam build (2026-12-01).
 4. **Script override question** — **answered and done** (M2 + M5): shipped
    `BigFile` scripts load **fresh through `lua_load`** at load time (a boot burst;
    `docs/qdlua-tool.md` S11), and that detour now substitutes a chunk with one
@@ -59,8 +65,10 @@ See [`../CHANGELOG.md`](../CHANGELOG.md) for the version history.
    `{75dc9c228091bed9}Fake Progress Bar` (1,384 -> 1,273 bytes) and the engine
    registered the edited template (`docs/qdlua-tool.md` S14). The archive is
    never modified.
-5. **Phase 5 remainder** — a mod manager, a release pipeline, and a live smoke
-   test of the 0.7.4 quarantine / deferred shutdown.
+5. **Phase 5 remainder** — a mod manager and a live smoke test of the 0.7.4
+   quarantine / deferred shutdown. The release pipeline exists
+   (`.github/workflows/release.yml`) and the first release tag (`v0.14.3`) is
+   cut locally; publishing it remains a push step.
 6. **Script-level modding (`docs/qdlua-tool.md`)** — **QDLuaTool**, the author-side
    toolchain: extract -> decompile -> named `.lua` -> recompile -> inject, sequenced
    **add-first** (add a new script before replacing a shipped one). **M1 done**
@@ -99,7 +107,9 @@ See [`../CHANGELOG.md`](../CHANGELOG.md) for the version history.
    partly built: `tools/comui` has a read-only `COM_CONT` parser, a full ABC
    reader/writer, and `modui.py`, which patches fileID 217's
    `MENU_OPTIONS_PC.gfx`. `modui.py` expects a future `DBH_UI_SUBST` hook; that
-   hook does not exist in `src/` yet.
+   hook does not exist in `src/` yet. The runtime load path for
+   `UI_MENU_RESOURCE` / `COM_CONT` is still unknown territory and has not been
+   reverse-engineered.
    Target mod: **"New Options"** - separate from Unlock Frame Rate - showing an FPS
    "OFF"/Unlimited row, additional volume sliders, and (open question) menu
    theming / dark mode **if the menu colours are data values rather than textures**;
@@ -107,27 +117,29 @@ See [`../CHANGELOG.md`](../CHANGELOG.md) for the version history.
    Controller **glyphs** are a separate, simpler path and do **not** need this
    tooling: the UI already ships and selects the PS4 set from the
    `iControllerType` global (`docs/controller-glyphs.md`).
-8. **Public release** — `LICENSE` (MIT) and the third-party notices (MinHook is
-   BSD-2) are in place, and no game-derived data is tracked. Remaining: a tagged
-   release artifact and the community files (`CONTRIBUTING.md`, `SECURITY.md`,
-   issue templates).
+8. **Public release** — `LICENSE` (MIT), the third-party notices (MinHook is
+   BSD-2) and the community files (`CONTRIBUTING.md`, `SECURITY.md`, issue
+   templates) are in place, and no game-derived data is tracked. `v0.14.3` is
+   tagged locally; remaining is pushing the tag so `release.yml` can publish the
+   first release artifact.
 9. **Native audio score filter** — **integrated in 0.8.0** as a version-keyed
    hook plus a separate native-hash list (`src/DBHook/src/audio/audio.cpp`,
    `audio_events.h`). The custom list is empty by default, so no chapter-1 hash
    ships as a global mute. A live chapter-1 run blocked 25 native posts end to
    end. Remaining: per-chapter discovery and testing (chapters 2+), and a full
    regression pass for SFX/dialogue/UI/pause/scan mode with a list enabled.
+   No native audio-volume slider setter has been found; the planned "New Options"
+   volume rows are UI-side work, not a recovered audio control.
    `docs/audio-hooks.md` records the original Frida proof and the discovery
    recipe.
 10. **Mod hot-reload timing** — **done in 0.9.0**: the fixed 120-frame poll is
     now the wall-clock `mod_poll_ms` (default 1500 ms, `0` disables) checked with
-    `GetTickCount64` in `LuaBridgeOnFrame`. Directory enumeration still runs on
-    the game thread; moving it to a worker remains open.
-11. **In-game scan-mode hitch** — unisolated and separate from the mod-loader
-    timing issue. Test with `DBH_NO_MODS=1` and a 60 fps cap, then compare
-    DBHook with no mods, enable mods one at a time, test uncapped vs capped FPS,
-    and test with the `CppCall` hook disabled. The planned read-only `DBH.Perf`
-    helpers are described in `docs/dbh-namespace.md`.
+    `GetTickCount64` in `LuaBridgeOnFrame` / `LuaBridgeTick`. Directory enumeration
+    still runs on the game thread; moving it to a worker remains open.
+11. **In-game scan-mode hitch** — **closed / not reproducible**: the delay stopped
+    appearing and could not be reproduced once the background Frida session was
+    removed. It is treated as an artifact of that live session, not a DBHook
+    defect. Reopen only if it returns without an external debugger attached.
 See `docs/history/DetroitSDK-Plan.md` for decisions, the target fingerprint, risks, and
 the legal/ethical scope; `docs/history/phase3-journal.md` for the full history.
 
@@ -136,8 +148,9 @@ the legal/ethical scope; `docs/history/phase3-journal.md` for the full history.
 ## Known limitations
 
 The authoritative list is `docs/hooks.md` section 10. In brief: `SendEvent` never
-fires in normal play; the guard does not catch faults inside plugin modules or
-native userdata method calls (only `CppCall` traffic is covered); the per-thread
+fires in normal play; the guard recovers plugin-module faults only while the
+plugin runs inside a guarded hook/event callback, and never catches native
+userdata method calls (only `CppCall` traffic is covered); the per-thread
 read cache assumes long-lived regions; `thunks.S` is GNU-as only (the MSVC build
 skips the task, registrar and audio thunk hooks); the native audio filter is
 inert until a mod enables it.

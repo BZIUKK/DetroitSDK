@@ -12,6 +12,7 @@ add_executable(dbh_tests
   test_seq_patch.cpp
   test_game_state.cpp
   test_version_db.cpp
+  test_guard.cpp
   stubs.cpp
   ../src/DBHook/src/event/event_bus.cpp
   ../src/DBHook/src/event/seq_patch.cpp
@@ -50,8 +51,9 @@ set_target_properties(dbh_tests PROPERTIES
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   # Match DBHook: guard.cpp's frame unwinder needs the frame pointer and the
-  # non-volatile registers left alone. The tests do not exercise recovery, but
-  # building the file the same way keeps the two binaries comparable.
+  # non-volatile registers left alone. test_guard.cpp exercises the real
+  # recovery path, so building the file the same way is required, not just
+  # useful for keeping the two binaries comparable.
   set_source_files_properties(../src/DBHook/src/guard/guard.cpp PROPERTIES COMPILE_OPTIONS
     "-fno-omit-frame-pointer;-ffixed-rbx;-ffixed-rsi;-ffixed-rdi;-ffixed-r12;-ffixed-r13;-ffixed-r14;-ffixed-r15;-mgeneral-regs-only")
 endif()
