@@ -22,7 +22,7 @@ surfaces look like. This is the **current** reference; the chronological history
 |---|---|---|
 | AOB scanner | `src/DBHSDK/src/aob.cpp`, `include/dbhsdk/aob.h` | IDA-style pattern parse/scan over a mapped module image |
 | Version DB | `src/DBHSDK/src/version_db.cpp`, `include/dbhsdk/version_db.h` | `exe sha256 -> {rva, aob, aob_offset}` anchors; RVA-verify then scan fallback |
-| Runtime resolver | `src/DBHook/src/runtime/runtime.{h,cpp}` | resolves every anchor once; reads the live scheduler |
+| Runtime resolver | `src/DBHook/src/runtime/runtime.{h,cpp}` | resolves the 18 `TargetVersion` anchors once; reads the live scheduler |
 | Hook engine | `src/DBHook/src/core/hook_engine.{h,cpp}` | MinHook wrapper; CFG-aware; tracks installed hooks |
 | Detours | `src/DBHook/src/core/hooks.{h,cpp}` | the hook set (section 3) |
 | Audio filter | `src/DBHook/src/audio/audio.{h,cpp}`, `src/DBHook/src/audio/audio_events.h` | native post blocklist, `DBH.Audio` state, lock-free post ring |
@@ -41,7 +41,8 @@ validated (`IsReadable`) before use.
 
 ## 2. Version database & anchor resolution
 
-Every anchor carries a Ghidra-derived **RVA** and a byte **signature**.
+Every code anchor carries a Ghidra-derived **RVA** and a byte **signature**;
+data globals are RVA-only.
 Resolution prefers the RVA: `candidate = module_base + rva`, and the signature
 must match at `candidate - aob_offset`. If the RVA does not validate (a
 drifted/unknown rebuild) the scanner searches the mapped image, but only accepts
@@ -55,13 +56,14 @@ accessor `0x4341B0`, `CppCall` `0x549E90`, `SendEvent` `0x549C30`, runtime conte
 `0x2A171E8`, Luna VM manager `0x2A14978`, GS VM service `0x2A14110`,
 `GCP_SCRIPT_EVENT` `0x2A14358`.
 
-The database now holds **101 anchors** (the Phase-4 recon added the Lua 5.1 C API
-anchors and 83 table-driven `NamedAnchor` rows — the literal signature bytes live
-in `tools/recon_named_anchors.cpp`; 0.8.0 added `lua_pushlstring` at `0x6B3440`
-and the native audio wrapper `audio_post` at `0x6AECA0`, and 0.13.0 added the
-SEQUENCE chunk handler and the ring-stream read). `verify_anchors` reports
-**101/101 resolve, 97/97 signature-bearing anchors `sig-unique`, 0 failures** (the
-four `.data` globals are RVA-only by nature).
+The `verify_anchors` surface now covers **101 anchors**: 18 `TargetVersion`
+anchors plus 83 table-driven `NamedAnchor` rows (the Phase-4 recon; the literal
+signature bytes live in `tools/recon_named_anchors.cpp`; 0.8.0 added
+`lua_pushlstring` at `0x6B3440` and the native audio wrapper `audio_post` at
+`0x6AECA0`, and 0.13.0 added the SEQUENCE chunk handler and the ring-stream
+read). `verify_anchors` reports **101/101 resolve, 97/97 signature-bearing
+anchors `sig-unique`, 0 failures** (the four `.data` globals are RVA-only by
+nature).
 
 ---
 

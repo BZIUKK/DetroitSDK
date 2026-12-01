@@ -27,16 +27,16 @@ std::atomic<bool> g_shutdown{false};
 // Label of the version-DB entry this session actually resolved, published for
 // DBHook_TargetLabel. Empty until Bootstrap identifies the host build.
 std::atomic<const char*> g_target_label{""};
-// Serializes the whole lifecycle. Bootstrap can be mid-install when the launcher
-// (or DllMain's teardown path) asks for shutdown; without this, hooks could be
-// installed after MinHook was uninitialized and the log closed underneath the
-// bootstrap thread. Recursive so a shutdown request from a plugin callback that
-// is itself running inside shutdown does not self-deadlock.
+// Serializes install and teardown. RequestShutdown sets g_shutdown before taking
+// this lock, so a request made while Bootstrap() is running is visible to the
+// bootstrap thread's checkpoints instead of blocking behind the whole startup.
+// Recursive so a reentrant RequestShutdown from the bootstrap thread can take it.
 std::recursive_mutex g_lifecycle;
-// Guarded by g_lifecycle. A shutdown requested while Bootstrap() is running only
-// sets g_shutdown; the bootstrap thread performs the teardown at its next
-// checkpoint. Tearing down inline would close the log and uninit MinHook under
-// the code that is still installing hooks.
+// Guarded by g_lifecycle. True only while Bootstrap() is on the stack. A
+// reentrant RequestShutdown from a plugin init callback sets g_shutdown and
+// returns; the bootstrap thread's checkpoints finish the teardown. Cross-thread
+// callers block on g_lifecycle and run the (idempotent) teardown themselves once
+// bootstrap has finished.
 bool g_bootstrapping = false;
 bool g_shutdown_done = false;
 
@@ -64,17 +64,6 @@ void ShutdownLocked() {
   GuardUninstall();
   LogInfo("============================================================");
   LogClose();
-}
-
-void LogAnchor(const char* name, std::uintptr_t addr, bool by_sig) {
-  if (addr == 0) {
-    LogWarn("  %-26s : unresolved", name);
-  } else if (by_sig) {
-    LogWarn("  %-26s : 0x%llx (by signature; RVA did not validate)", name,
-            static_cast<unsigned long long>(addr));
-  } else {
-    LogInfo("  %-26s : 0x%llx", name, static_cast<unsigned long long>(addr));
-  }
 }
 
 }  // namespace
@@ -113,22 +102,20 @@ void Bootstrap(HMODULE self) {
   const std::wstring exe_path = MainModulePath();
   if (exe_path.empty()) {
     LogError("bootstrap: could not resolve host executable path; aborting.");
+    LogInfo("DBHook: idle.");
     return;
   }
 
   const std::string sha = dbhsdk::Sha256FileHex(exe_path.c_str());
-  const dbhsdk::TargetVersion* tv = nullptr;
   if (sha.empty()) {
-    LogWarn("bootstrap: SHA-256 of host executable failed; running unverified.");
-  } else {
-    LogInfo("bootstrap: host sha256=%s", sha.c_str());
-    tv = dbhsdk::FindTargetVersion(sha.c_str());
-    if (tv == nullptr) {
-      LogWarn("bootstrap: unknown target (expected %s).", dbhsdk::kTargetExeSha256);
-    }
+    LogWarn("bootstrap: SHA-256 of host executable failed; no target identification possible.");
+    LogInfo("DBHook: idle.");
+    return;
   }
-
+  LogInfo("bootstrap: host sha256=%s", sha.c_str());
+  const dbhsdk::TargetVersion* tv = dbhsdk::FindTargetVersion(sha.c_str());
   if (tv == nullptr) {
+    LogWarn("bootstrap: unknown target (expected %s).", dbhsdk::kTargetExeSha256);
     LogWarn("bootstrap: no version-database entry for this build; "
             "no engine anchors resolved (safe no-op).");
     LogInfo("DBHook: idle.");
@@ -140,25 +127,10 @@ void Bootstrap(HMODULE self) {
   g_target_label.store(tv->label, std::memory_order_release);
 
   Runtime rt;
+  LogInfo("bootstrap: resolved anchors:");
   const bool core_ok = ResolveRuntime(base, *tv, rt);
   SetRuntime(rt);
   if (stop_requested()) return;
-
-  LogAnchor("frame dispatcher", rt.frame_dispatcher, rt.frame_dispatcher_by_sig);
-  LogAnchor("frame task advance", rt.frame_task_advance, rt.frame_task_advance_by_sig);
-  LogAnchor("luna send-event", rt.send_event, rt.send_event_by_sig);
-  LogAnchor("gcp script-event reg.", rt.gcp_script_event_registrar, rt.registrar_by_sig);
-  LogAnchor("gcp script-event acc.", rt.gcp_script_event_accessor, false);
-  LogAnchor("gcp script-event global", rt.gcp_script_event, false);
-  LogAnchor("cppcall handler", rt.cpp_call_handler, rt.cpp_call_by_sig);
-  LogAnchor("luna vm manager", rt.luna_vm_manager, false);
-  LogAnchor("gs vm service", rt.gs_vm_service, false);
-  LogAnchor("lua_tolstring", rt.lua_tolstring, false);
-  LogAnchor("lua_pushcclosure", rt.lua_pushcclosure, false);
-  LogAnchor("lua_load", rt.lua_load, false);
-  LogAnchor("lua_pcall", rt.lua_pcall, false);
-  LogAnchor("lua_pushlstring", rt.lua_pushlstring, false);
-  LogAnchor("audio post", rt.audio_post, rt.audio_post_by_sig);
 
   // Lua VM probe (read-only). Injected at process start the manager usually does
   // not exist yet; the frame watch reports the first live state(s) instead.
@@ -188,6 +160,10 @@ void Bootstrap(HMODULE self) {
     return;
   }
 
+  // Reset the bus explicitly rather than relying on zero-initialised globals.
+  // This keeps the publishing contract in one place for tests and future re-init.
+  EventsInit();
+
   if (!GuardInstall()) {
     LogWarn("bootstrap: crash guard failed to install (hook faults will not be trapped).");
   }
@@ -195,6 +171,7 @@ void Bootstrap(HMODULE self) {
 
   if (!HooksInit()) {
     LogError("bootstrap: hook engine failed to initialize.");
+    LogInfo("DBHook: idle.");
     return;
   }
   if (stop_requested()) return;
@@ -218,7 +195,9 @@ void Bootstrap(HMODULE self) {
   LuaBridgeInit(rt, self);
   if (stop_requested()) return;
 
-  PluginHostInit(self);
+  if (!PluginHostInit(self)) {
+    LogWarn("bootstrap: plugin host unavailable; continuing without plugins.");
+  }
   if (stop_requested()) return;
 
   // Optional 1 Hz liveness signal. Off by default: it costs a thread plus a
@@ -235,15 +214,21 @@ void Bootstrap(HMODULE self) {
           CfgEnforced() ? "enforced" : "off");
   LogInfo("DBHook: log_level=%s log_cppcalls=%d.", LogLevelName(LogGetLevel()),
           ConfigGetBool("log_cppcalls", "DBH_LOG_CPPCALLS", false) ? 1 : 0);
+
+  // A reentrant shutdown request during the last phase has no later checkpoint;
+  // honor it here so the teardown is not lost.
+  if (stop_requested()) return;
 }
 
 void RequestShutdown() {
-  std::lock_guard<std::recursive_mutex> life(g_lifecycle);
+  // Publish the request before taking the lifecycle lock. If Bootstrap() holds
+  // the lock, its checkpoints will see this and tear down; a cross-thread caller
+  // would otherwise block behind the entire startup.
   if (g_shutdown.exchange(true)) return;
+  std::lock_guard<std::recursive_mutex> life(g_lifecycle);
   if (g_bootstrapping) {
-    // Bootstrap owns the teardown; it is either the current thread (a plugin
-    // called the export from its init) or has already finished and dropped the
-    // guard. Either way, do not run it here.
+    // Reentrant request from the bootstrap thread (a plugin init callback).
+    // The bootstrap thread will run the teardown at its next checkpoint.
     LogWarn("bootstrap: shutdown requested during startup; the bootstrap thread will finish it.");
     return;
   }

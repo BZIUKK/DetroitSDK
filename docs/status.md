@@ -66,9 +66,9 @@ See [`../CHANGELOG.md`](../CHANGELOG.md) for the version history.
    registered the edited template (`docs/qdlua-tool.md` S14). The archive is
    never modified.
 5. **Phase 5 remainder** — a mod manager and a live smoke test of the 0.7.4
-   quarantine / deferred shutdown. The release pipeline exists
-   (`.github/workflows/release.yml`) and the first release tag (`v0.14.3`) is
-   cut locally; publishing it remains a push step.
+   quarantine / reentrant shutdown request during bootstrap. The release
+   pipeline exists (`.github/workflows/release.yml`) and the first release tag
+   (`v0.14.3`) is cut locally; publishing it remains a push step.
 6. **Script-level modding (`docs/qdlua-tool.md`)** — **QDLuaTool**, the author-side
    toolchain: extract -> decompile -> named `.lua` -> recompile -> inject, sequenced
    **add-first** (add a new script before replacing a shipped one). **M1 done**
@@ -174,7 +174,7 @@ inert until a mod enables it.
 | `docs/lua-api-surface.md` | observed Lua-visible `CppCall`/engine API surface |
 | `docs/bigfile-scripts.md` | `BigFile` format + shipped-script extraction |
 | `docs/qdlua-tool.md` | QDLuaTool: extract / decompile / recompile / inject |
-| `docs/phase2-injection.md` | injection paths + bootstrap |
+| `docs/phase2-injection.md` | injection paths + Phase 2 bootstrap snapshot |
 | `docs/sequence-patch.md` | mod-owned SEQUENCE patches |
 | `docs/freecam-freeze.md` | freecam freeze note |
 | `docs/history/` | dated plans, audits and the engineering journal (not current) |

@@ -458,9 +458,11 @@ live label in `arg`; `chapter` and `checkpoint` carry the save path in `arg`;
 `subscene_start` carries the index in `arg`.
 
 `DBH.Game` requires the CppCall hook (bit 32) and the frame dispatcher (bit 1).
-With no `hook_mask` override every hook installs (`kHookAll`, `0x1FF`), so both
-are present by default; with CppCall disabled the read-only core has no source
-and returns empty state.
+With no `hook_mask` override the supported MinGW build installs the full set
+(`kHookAll`, `0x1FF`) under the default config, so both are present by default;
+optional hooks still depend on their anchors and switches (`no_mods`,
+`audio_hook`, `seq_patch`). With CppCall disabled the read-only core has no
+source and returns empty state.
 
 ### 4.1 `DBH.Game.Flow` (0.14.1)
 

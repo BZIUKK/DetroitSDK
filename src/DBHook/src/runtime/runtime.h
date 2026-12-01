@@ -15,6 +15,9 @@ namespace dbh {
 struct Runtime {
   std::uintptr_t base = 0;
   std::size_t image_size = 0;
+  // Borrowed pointer to the static version-DB entry. The DB stores entries in
+  // static storage, so it outlives every Runtime; callers must not pass a
+  // temporary or a short-lived local TargetVersion.
   const dbhsdk::TargetVersion* tv = nullptr;
 
   std::uintptr_t frame_dispatcher = 0;
@@ -51,31 +54,27 @@ struct Runtime {
   // skipped and IsAvailable() is false.
   std::uintptr_t lua_pushlstring = 0;
   std::uintptr_t audio_post = 0;
-
-  // Provenance: true when the address came from a signature scan (the RVA
-  // failed to validate), i.e. the build drifted from the keyed one.
-  bool frame_dispatcher_by_sig = false;
-  bool frame_task_advance_by_sig = false;
-  bool send_event_by_sig = false;
-  bool registrar_by_sig = false;
-  bool cpp_call_by_sig = false;
-  bool audio_post_by_sig = false;
 };
 
 // Resolve every anchor for `tv` at `base`. Returns true when the two anchors
 // required for the hook framework (frame dispatcher and SendEvent) resolved.
 bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtime& rt);
 
-// `scheduler = *(*((base + runtime_context) + field))`; 0 until it exists.
+// `runtime_context` is the address of a global that holds a pointer; the
+// scheduler is the pointer at `*runtime_context + runtime_scheduler_field_offset`.
+// Returns 0 until the scheduler exists.
 std::uintptr_t ResolveScheduler(const Runtime& rt);
 
 // Read the live Luna VM `lua_State*` array (manager = *(luna_vm_manager); count
 // at manager+count_offset; pointers at manager+array_offset). Fills up to `max`
-// non-null states into `out` (largest first index wins) and returns how many
+// non-null states into `out`, newest (highest index) first, and returns how many
 // were written. Returns 0 when the VM is not created yet — safe to poll from a
 // worker thread (read-only).
 std::size_t ReadLuaStates(const Runtime& rt, std::uintptr_t* out, std::size_t max);
 
+// Set once during bootstrap before any detour or worker thread can run; the
+// resolved view is read-only afterwards. Do not call SetRuntime concurrently
+// with GetRuntime.
 const Runtime& GetRuntime();
 void SetRuntime(const Runtime& rt);
 

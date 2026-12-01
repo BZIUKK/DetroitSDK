@@ -32,7 +32,7 @@ provenance and is not current.
 | [`lua-api-surface.md`](lua-api-surface.md) | observed Lua-visible `CppCall`/engine API surface |
 | [`script-model.md`](script-model.md) | recovered scripting/frame model and name-to-RVA tables |
 | [`bigfile-scripts.md`](bigfile-scripts.md) | `BigFile` format and shipped-script extraction |
-| [`phase2-injection.md`](phase2-injection.md) | injection paths and bootstrap |
+| [`phase2-injection.md`](phase2-injection.md) | injection paths + Phase 2 bootstrap snapshot |
 | [`DBHook.ini.example`](DBHook.ini.example) | runtime configuration keys |
 
 ## History (not current)

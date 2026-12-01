@@ -5,6 +5,11 @@ Date: 2026-10-15
 Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
 Build: MinGW-w64 UCRT (gcc 16.1.0) + CMake + Ninja, `DBHSDK 0.2.0`
 
+> **Current-state note:** the injection paths below are still current. The
+> bootstrap, logging and shutdown details in section 4 and the Phase 2 sample
+> logs in section 7 describe `DBHSDK 0.2.0` and are historical. Current runtime
+> behaviour is in [`hooks.md`](hooks.md) and [`status.md`](status.md).
+
 This document records how `DBHook.dll` gets into the game, the trade-offs behind
 the two supported injection paths, and the evidence that both work on the
 shipped Steam build. Nothing here hooks game code — Phase 2 only proves the
@@ -16,7 +21,7 @@ loader path and reads live engine state.
 
 | Artifact | Path | Role |
 |---|---|---|
-| `DBHook.dll` | `build/bin/DBHook.dll` | The hook DLL: version-keyed bootstrap + read-only frame watch. |
+| `DBHook.dll` | `build/bin/DBHook.dll` | The hook DLL: version-keyed bootstrap + optional read-only frame watch. |
 | `DBHLauncher.exe` | `build/bin/DBHLauncher.exe` | Explicit injector (attach / launch / shutdown). |
 | `DXGI_Helper.dll` | `build/bin/DXGI_Helper.dll` | Proxy for the game's own helper; seamless Steam launch. |
 | `tools/install_proxy.ps1` | | Installs/uninstalls the proxy into the game directory. |
@@ -92,21 +97,23 @@ integer argument (`mov %ecx,%edi`, later used as an adapter index in a
 
 ---
 
-## 4. The bootstrap (DBHook)
+## 4. The bootstrap (DBHook, Phase 2 snapshot)
 
 `DllMain` only spawns a worker thread; all work happens off the loader lock:
 
-1. Truncate and open `DBHook.log` next to the DLL (one file per run, flushed
-   per line).
+1. Truncate and open `DBHook.log` next to the DLL (one file per run; the Phase 2
+   logger flushed per line).
 2. Resolve the host module base and path (`GetModuleHandleW(nullptr)`).
 3. Stream-hash the host executable (SHA-256) and look it up in the version DB.
    - Unknown hash → log a warning and stay idle (a safe no-op) — nothing is
      ever hardcoded to an absolute address.
-4. On a known target, log `module_base + RVA` for each anchor
-   (`base+0x5C40A0` etc.).
-5. Start the read-only **frame watch**: resolve
+4. At Phase 2, log `module_base + RVA` for each anchor
+   (`base+0x5C40A0` etc.); current builds log the absolute resolved address and
+   a `bootstrap: resolved anchors:` header.
+5. At Phase 2, start the read-only **frame watch**: resolve
    `scheduler = *(*(base+0x2A171E8)+8)` and sample `scheduler[0]` (current FP
-   task) and `scheduler[0x1564]` (frame counter) once a second.
+   task) and `scheduler[0x1564]` (frame counter) once a second. Current builds
+   start it only when `frame_watch` / `DBH_FRAME_WATCH` is enabled (default off).
 6. Expose `DBHook_RequestShutdown`, `DBHook_GetFrameCounter`, `DBHook_SdkVersion`
    for the launcher.
 
@@ -169,9 +176,9 @@ original byte-for-byte (verified: SHA-256 returns to
 
 ---
 
-## 7. Evidence (live, this phase)
+## 7. Evidence (live, Phase 2)
 
-**Launcher path** — inject into a running game (`pid 15144`), `DBHook.log`:
+**Launcher path (Phase 2 sample)** — inject into a running game (`pid 15144`), `DBHook.log`:
 
 ```
 DBHook loaded. sdk=0.2.0 target=DetroitBecomeHuman.exe
@@ -204,9 +211,12 @@ forwarding IsWindowsSupportHDR -> …\DXGI_Helper_orig.dll @ 00007ff9e68f1000
 `DBHook.log`: host SHA matched (no "unknown target" warning) and the frame watch
 came online (`frame=… curTask=21`).
 
-**Clean exit:** a normal game close triggered `DLL_PROCESS_DETACH` →
+**Clean exit (Phase 2):** a normal game close triggered `DLL_PROCESS_DETACH` →
 `DBHook: shutting down.`; an explicit `DBHLauncher --shutdown <pid>` produced
-`frame-watch: stopped cleanly.` + `DBHook: shutting down.`
+`frame-watch: stopped cleanly.` + `DBHook: shutting down.` Current builds
+deliberately do nothing on `DLL_PROCESS_DETACH`; teardown runs only through
+`DBHook_RequestShutdown` / `DBHLauncher --shutdown`, and the shutdown line now
+includes the hook/event statistics.
 
 **Install restored:** after the test, the Steam directory was returned to its
 original state (original `DXGI_Helper.dll` hash confirmed, no `DBHook.dll`,
