@@ -8,6 +8,7 @@ int main() {
   RunConfigTests();
   RunSeqPatchTests();
   RunGameStateTests();
+  RunProcessUtilTests();
   RunVersionDbTests();
   RunGuardTests();
 

@@ -129,7 +129,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
     g_self = inst;
     ::DisableThreadLibraryCalls(inst);
     HANDLE t = ::CreateThread(nullptr, 0, &BootstrapThread, nullptr, 0, nullptr);
-    if (t) ::CloseHandle(t);
+    if (t) {
+      ::CloseHandle(t);
+    } else {
+      // Logging is not available yet and the loader lock is held, so this is the
+      // only safe diagnostic. The DLL stays resident but never boots.
+      ::OutputDebugStringA("DBHook: bootstrap thread creation failed; DLL inactive\n");
+    }
   } else if (reason == DLL_PROCESS_DETACH) {
     // Process termination (reserved != nullptr): every module is going away and
     // other threads are already frozen, so there is nothing worth touching here.

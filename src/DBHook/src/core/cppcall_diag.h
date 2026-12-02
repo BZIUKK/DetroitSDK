@@ -59,9 +59,11 @@ void PublishMainAction(std::uint32_t kind, std::uintptr_t svc, const char* metho
 int CppCallArgCount(void* L, std::uintptr_t* svc);
 void NoteCrashCall(void* L, int nargs, std::uintptr_t svc, bool include_method);
 void ProbeCppCall(void* L);
+// Fills every field, so a caller may pass an uninitialized snapshot.
 void CaptureCppArgs(void* L, int nargs, CppCallSnapshot& out);
 void ProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap);
 bool ReadTag(std::uintptr_t tv, std::uint32_t& tt);
+// `max` is the number of bytes copied; `out` must have room for max + 1.
 bool ReadStringValue(std::uintptr_t tv, char* out, std::size_t max);
 void LogCppCallCensus(int top_n);
 

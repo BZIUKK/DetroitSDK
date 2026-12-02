@@ -120,7 +120,7 @@ and engine writes in `DBH.OnUnload`, and make the top-level code idempotent.
 
 ## 5. Debugging
 
-`DBHook.ini` (next to the DLL; start from
+`DBHook.ini` (next to the game executable; start from
 [`DBHook.ini.example`](DBHook.ini.example)) controls the host:
 
 | Key | Use |

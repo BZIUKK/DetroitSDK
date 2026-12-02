@@ -28,14 +28,15 @@ surfaces look like. This is the **current** reference; the chronological history
 | Audio filter | `src/DBHook/src/audio/audio.{h,cpp}`, `src/DBHook/src/audio/audio_events.h` | native post blocklist, `DBH.Audio` state, lock-free post ring |
 | Assembly thunks | `src/DBHook/src/asm/thunks.S` | mid-function / arity-agnostic detours |
 | Event bus | `src/DBHook/src/event/event_bus.{h,cpp}` | allocation-free typed pub/sub |
-| Crash guard | `src/DBHook/src/guard/guard.{h,cpp}` | first-chance VEH scoped to `DBHook.dll` |
+| Crash guard | `src/DBHook/src/guard/guard.{h,cpp}` | first-chance VEH scoped to `DBHook.dll` plus registered plugin images |
 | Plugin ABI + host | `src/DBHook/include/dbh/plugin_api.h`, `src/DBHook/src/plugin/plugin_host.{h,cpp}` | C ABI; loads `plugins\*.dll` next to `DBHook.dll` |
 | Sample plugin | `src/DBHPluginSample/` | consumes frame + script events |
 | Anchor verifier | `tools/verify_anchors.cpp` | offline version-DB validation |
 | Vendor | `third_party/minhook` | MinHook (BSD-2) built as static lib `minhook` |
 
-Nothing executes target code during resolution or scanning; all reads are
-validated (`IsReadable`) before use.
+Nothing executes target code during resolution or scanning. Runtime/core reads
+validate their pages (`IsReadable`/`FreshReadable`) before use; the SDK's pattern
+scanner applies its own protection check.
 
 ---
 
@@ -75,15 +76,19 @@ nature).
 | 1 | task advance `INC dword ptr [RDI]` | `0x5C41AF` | mid-function | `kEventFrameTask` (144x/frame) |
 | 2 | Luna `SendEvent` `FUN_140549c30` | `0x549C30` | function entry | `kEventScriptEvent` |
 | 3 | `GCP_SCRIPT_EVENT` registrar `FUN_14045e8a0` | `0x45E8A0` | function entry | `kEventScriptSystemReady` |
-| 4 | Luna `CppCall` `0x140549e90` | `0x549E90` | function entry | counted only (`HookCppCallCount`) |
+| 4 | Luna `CppCall` `0x140549e90` | `0x549E90` | function entry | bridge/state/filter callbacks, crash breadcrumb, `HookCppCallCount`; no typed event |
 | 5 | `lua_load` chunk loader | `0x6B4750` | function entry | script-load trace — logs each named shipped script (`docs/qdlua-tool.md` S11) |
 | 6 | native audio post `FUN_1406aeca0` | `0x6AECA0` | function entry (GNU thunk) | `DBH.Audio` post ring + native-drop counter; no event-bus event |
 | 7 | SEQUENCE detours: read primitive `FUN_1405A8040` + `SEQ_CHK` handler `FUN_14071BA10` | `0x5A8040` / `0x71BA10` | function entry | mod-owned `DBH.Sequence` rules; both share hook bit 256 (`docs/sequence-patch.md`) |
 
+`CppCall` has no typed event, but it is **not counted-only**: the detour also
+drives the Lua bridge, game-state observer, script-path music filter, crash
+breadcrumb, optional owner probe, and the debug return harvest.
+
 The `CppCall` detour also carries the **script-path music filter**
 (`FilterPostComSoundEvent`, `src/DBHook/src/audio/audio.cpp`): it drops
 `PostComSoundEvent` calls whose `ComSoundEvent` ID is in `kMusicEventIds[]`
-(`src/DBHook/src/audio/music_events.h:12`) unless the name is a stop/mute/fade-out
+(`src/DBHook/src/audio/music_events.h:13`) unless the name is a stop/mute/fade-out
 transition. The script filter is a **mod-only opt-in** (`DBH.Audio.SetScriptFilter`)
 independently gated by `AudioScriptFilterEnabled()`, and its drops are counted
 separately; there is no startup config key for it. Native Wwise posts (including
@@ -146,8 +151,8 @@ both are set, so a one-off run can override the file without editing it.
 |---|---|---|---|
 | `log_level` | `DBH_LOG_LEVEL` | `info` | `error`/`warn`/`info`/`debug`/`trace` (or `0`-`4`); `off` disables the log |
 | `log_flush_ms` | `DBH_LOG_FLUSH_MS` | `250` | writer idle-flush interval; warnings and errors flush immediately |
-| `log_cppcalls` | `DBH_LOG_CPPCALLS` | `0` | CppCall signature/return census and the periodic top-N report (development only); owner tracking for `DBH.OwnerOf`/`GetVariable` starts only when a mod requests an owner |
-| `frame_watch` | `DBH_FRAME_WATCH` | `0` | 1 Hz scheduler heartbeat, stall reports and the periodic census |
+| `log_cppcalls` | `DBH_LOG_CPPCALLS` | `0` | CppCall signature census and the periodic top-N report (development only; the return harvest is Debug-only); owner tracking for `DBH.OwnerOf`/`GetVariable` starts only when a mod requests an owner |
+| `frame_watch` | `DBH_FRAME_WATCH` | `0` | 1 Hz scheduler heartbeat and stall reports; also calls the periodic CppCall census when `log_cppcalls=1` |
 | `crash_diag` | `DBH_CRASH_DIAG` | `1` | last-action breadcrumb used by crash and stall reports |
 | `perf_log` | `DBH_PERF_LOG` | `0` | per-frame p50/p95/p99/max summary and slow-frame warnings (diagnostic only) |
 | `hook_mask` | `DBH_HOOK_MASK` | *(unset)* | optional detour bitmask for bisection; unset keeps the installed set |
@@ -161,10 +166,10 @@ both are set, so a one-off run can override the file without editing it.
 | `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off |
 
 The file is `key = value`, one per line; `;` or `#` start a **whole-line**
-comment (an inline `;` is data — the substitution rules use it as a separator),
-keys are case-insensitive, and a boolean is false when its first character is
-`0/f/F/n/N` and true otherwise. An empty value counts as unset. The file is read
-once, lazily, at startup; the loader logs
+comment (inline `;` and `#` are data — the substitution rules use `;` as a
+separator, and values may contain `#`), keys are case-insensitive, and a boolean
+is false when its first character is `0/f/F/n/N` and true otherwise. An empty
+value counts as unset. The file is read once, lazily, at startup; the loader logs
 `cfg: loaded N setting(s) from <path>` (or `cfg: no DBHook.ini ...; defaults in
 effect`) (`src/DBHook/src/core/config.cpp`, `ConfigGet` / `ConfigGetBool` /
 `ConfigGetInt`). `docs/DBHook.ini.example` is the commented reference file to
@@ -185,9 +190,10 @@ mod_poll_ms         = 1500
 ```
 
 Diagnostics are opt-in by design: a default run installs the frame dispatcher,
-the task/registrar thunks, `SendEvent`, `CppCall` (counted) and the audio thunk,
-and logs only startup, mod and error lines. `trace_scripts=0` disables the trace
-logging but not, by itself, the detour: `lua_load` is installed while mods are
+the task/registrar thunks, `SendEvent`, the CppCall observers and the audio
+thunk, and normally logs startup, mod, game-state, and error lines.
+`trace_scripts=0` disables the trace logging but not, by itself, the detour:
+`lua_load` is installed while mods are
 enabled (the default) so a mod can register `DBH.Scripts.Replace` after hooks
 install, and whenever `script_subst` is set. With `no_mods=1`, tracing off and no
 substitution rules it is not installed. Turning a
@@ -244,8 +250,8 @@ Details that matter:
 ## 5. Event bus
 
 `dbh::EventsPublish(Event)` is a fixed-capacity (64) pub/sub table. Subscriber
-lists are snapshotted under a critical section and invoked **outside** it, so a
-handler may subscribe/unsubscribe or publish reentrantly without deadlocking.
+lists are snapshotted under a mutex and invoked **outside** it, so a handler may
+subscribe/unsubscribe or publish reentrantly without deadlocking.
 Handlers are invoked inside `GuardRun` (section 6). The event value is POD and
 layout-identical to the plugin-visible `DBH_Event` (asserted with
 `static_assert`):
@@ -426,8 +432,11 @@ quarantine stamp, keyed on the mod name/folder aggregate).
 `DBHook_AudioNativeDropCount`, `DBHook_AudioScriptDropCount`.
 
 The shutdown log line reports `luaLoads=` (`HookLuaLoadCount()`), the number of
-chunks the script-load trace saw (see `docs/qdlua-tool.md` S11); it is `0` when
-the trace is off, which is the default (`trace_scripts=0`).
+chunks seen by the `lua_load` detour, whether or not trace logging is enabled
+(see `docs/qdlua-tool.md` S11). The default mods-enabled run installs the
+detour, so this is normally nonzero even with `trace_scripts=0`; it is `0` when
+no chunks were observed, typically because the detour was not installed (such
+as `no_mods=1` with no substitution rules and tracing off).
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

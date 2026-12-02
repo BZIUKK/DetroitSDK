@@ -23,7 +23,7 @@ struct State {
   bool scene_active;
   bool scan;
   bool paused;
-  int subscene;
+  int subscene = -1;  // no subscene until SubSceneStart; matches SubSceneEnd/reset
   std::uint64_t frame;
   std::uint32_t generation;
 };
@@ -50,7 +50,10 @@ void CopyText(char* dst, const char* src) {
 }
 
 void CopyText(char* dst, const char* src, std::size_t len) {
-  if (src == nullptr) len = 0;
+  if (src == nullptr || len == 0) {
+    dst[0] = '\0';
+    return;
+  }
   if (len >= kTextCap) len = kTextCap - 1;
   std::memcpy(dst, src, len);
   dst[len] = '\0';
@@ -92,6 +95,14 @@ void EmitLocked(const char* type, std::uint64_t frame, const char* arg, const ch
 // Observing that write gives DBH.Game a live scene name for free: no polling,
 // no CppCall from Lua. The save path below stays the source for checkpoint
 // identity because the storyboard never writes it.
+//
+// Provenance: this GUID is game data from the BigFile GAME_OBJECT_GROUP symbol
+// bank (symbol "GM strSceneName", id 4fd306b86de1be9c), written by the shipped
+// Detroit_Storyboard script. It is NOT an executable anchor and not a mod
+// probe: REA found no copy in DetroitBecomeHuman.exe, and no tracked mod writes
+// it. It is intentionally kept here as target-build data rather than resolved
+// through the SHA-256 anchor table. Only the variable name is matched; the
+// holder object is not checked.
 constexpr char kSceneVarGuid[] = "e0ceec34-3cc2-4ae8-b5b2-bd7477dc9fed";
 constexpr std::uint32_t kSceneVarLen = sizeof(kSceneVarGuid) - 1;
 
@@ -280,7 +291,10 @@ void GameStateObserve(void* L, int nargs, std::uint64_t frame) {
     // (save paths and unrelated variables) fails this 36-byte test.
     std::uintptr_t name_ts = 0;
     std::uint32_t name_len = 0;
-    if (SafeReadPtr(base + 2 * lua::kTValueSize, name_ts) && name_ts != 0 &&
+    std::uint32_t name_type = 0;
+    if (SafeReadU32(base + 2 * lua::kTValueSize + lua::kTValueTypeOffset, name_type) &&
+        name_type == lua::kTString &&
+        SafeReadPtr(base + 2 * lua::kTValueSize, name_ts) && name_ts != 0 &&
         SafeReadU32(name_ts + lua::kTStringLenOffset, name_len) &&
         name_len == kSceneVarLen) {
       char name[64] = {0};

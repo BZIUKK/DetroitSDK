@@ -46,8 +46,10 @@ investigation:
 ## 2. Script path: `CppCall` -> `PostComSoundEvent`
 
 The shipped filter is `FilterPostComSoundEvent` in
-`src/DBHook/src/audio/audio.cpp:673`. It is called from `DetourCppCall` at
-`src/DBHook/src/core/hooks.cpp:330`, before the trampoline runs the engine call.
+`src/DBHook/src/audio/audio.cpp:673`. `DetourCppCall` calls the wrapper
+`AudioFilterScriptCall` at `src/DBHook/src/core/hooks.cpp:330`, which applies it
+at `src/DBHook/src/audio/audio.cpp:730-731` before the trampoline runs the
+engine call.
 
 It only acts when all of these are true:
 
@@ -68,7 +70,7 @@ The event layout used by the filter is:
 | `event + 0x08` | `ComSoundEvent` ID (`u32`) |
 
 `IsMusicEventId` (`src/DBHook/src/audio/audio.cpp:656`) binary-searches the
-sorted `kMusicEventIds[]` array in `src/DBHook/src/audio/music_events.h:12`.
+sorted `kMusicEventIds[]` array in `src/DBHook/src/audio/music_events.h:13`.
 The array currently holds 489 IDs generated from the `COM_SOUND_EVENT`
 metadata in BigFile. It deliberately excludes stop/mute/silence/none/fade-out/pause
 events; those must still reach the engine so a track that is already playing

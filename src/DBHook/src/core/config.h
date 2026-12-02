@@ -11,9 +11,10 @@ namespace dbh {
 // environment wins, so a one-off run can override the file without editing it.
 //
 // The file is `key = value`, one per line; blank lines and lines starting with
-// ';' or '#' are ignored, keys are case-insensitive, and an inline ';' is NOT a
-// comment (the script_subst value uses ';' as a rule separator). It lives next
-// to the game executable, i.e. the same folder as DBHook.dll.
+// ';' or '#' are ignored, keys are case-insensitive, and inline ';' / '#' are
+// data, not comments (the script_subst value uses ';' as a rule separator, and
+// values may contain '#'). It lives next to the game executable, i.e. the same
+// folder as DBHook.dll.
 //
 // These are all startup-only settings (hook mask, script trace, substitution,
 // mod loading): the file is read once, lazily, and cached.

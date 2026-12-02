@@ -71,11 +71,28 @@ void LoadConfig() {
   std::string data;
   char buf[4096];
   DWORD got = 0;
+  bool truncated = false;
   while (ReadFile(h, buf, sizeof(buf), &got, nullptr) && got > 0) {
-    data.append(buf, got);
-    if (data.size() >= kMaxIniBytes) break;
+    // Read one byte past the cap so an exactly-full file is not mistaken for a
+    // truncated one. Anything beyond the cap is discarded at a line boundary.
+    const std::size_t room = kMaxIniBytes + 1 - data.size();
+    const std::size_t take = got < room ? got : room;
+    data.append(buf, take);
+    if (take < got || data.size() > kMaxIniBytes) {
+      truncated = true;
+      break;
+    }
   }
   CloseHandle(h);
+
+  if (truncated) {
+    // Never parse a partial final line: a 64 KiB cut in the middle of a value
+    // would silently install a truncated setting.
+    const std::size_t keep = data.rfind('\n', kMaxIniBytes - 1);
+    data.resize(keep == std::string::npos ? 0 : keep + 1);
+    LogWarn("cfg: DBHook.ini exceeds %zu bytes; ignoring the trailing partial line",
+            kMaxIniBytes);
+  }
 
   int count = 0;
   std::size_t pos = 0;
@@ -85,12 +102,9 @@ void LoadConfig() {
     std::string line = Trim(data.substr(pos, nl - pos));
     pos = nl + 1;
     if (line.empty() || line[0] == ';' || line[0] == '#') continue;
-    // Strip inline # comments (but not ; which is used as rule separator in script_subst/seq_subst).
-    std::size_t hash_pos = line.find('#');
-    if (hash_pos != std::string::npos) {
-      line = Trim(line.substr(0, hash_pos));
-      if (line.empty()) continue;
-    }
+    // Only whole-line comments are special. Both ';' and '#' are data inside a
+    // value: script_subst/seq_subst use ';' as a rule separator, and paths or
+    // replacement strings may legitimately contain '#'.
     const std::size_t eq = line.find('=');
     if (eq == std::string::npos) continue;
     const std::string key = Lower(Trim(line.substr(0, eq)));
@@ -137,6 +151,8 @@ int ConfigGetInt(const char* key, const char* env_name, int def, int min_value, 
   const int base = (v[0] == '0' && (v[1] == 'x' || v[1] == 'X')) ? 16 : 10;
   const long parsed = std::strtol(v, &end, base);
   if (end == v) return def;
+  while (IsSpace(*end)) ++end;
+  if (*end != '\0') return def;  // reject trailing junk such as "123abc"
   if (parsed < min_value) return min_value;
   if (parsed > max_value) return max_value;
   return static_cast<int>(parsed);

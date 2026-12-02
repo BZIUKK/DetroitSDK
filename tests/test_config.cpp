@@ -50,6 +50,8 @@ void RunConfigTests() {
   CHECK_EQ(ConfigGetInt("test_cfg_int", "DBH_TEST_CFG_INT", 0, 0, 100), 0);
   SetEnv("DBH_TEST_CFG_INT", "not-a-number");
   CHECK_EQ(ConfigGetInt("test_cfg_int", "DBH_TEST_CFG_INT", 7, 0, 100), 7);
+  SetEnv("DBH_TEST_CFG_INT", "123abc");
+  CHECK_EQ(ConfigGetInt("test_cfg_int", "DBH_TEST_CFG_INT", 7, 0, 100), 7);
   SetEnv("DBH_TEST_CFG_INT", nullptr);
   CHECK_EQ(ConfigGetInt("test_cfg_int", "DBH_TEST_CFG_INT", 7, 0, 100), 7);
 

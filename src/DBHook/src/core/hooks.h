@@ -12,15 +12,17 @@
 //   * Luna SendEvent          -> kEventScriptEvent (per script event)
 //   * GCP_SCRIPT_EVENT reg.   -> kEventScriptSystemReady (once)
 //   * Luna CppCall            -> HookCppCallCount() (per Lua->C++ service call;
-//                                counted only for now, no typed event yet)
+//                                also drives the bridge, game state, script
+//                                audio filter, and crash breadcrumb; no typed
+//                                event yet)
 //   * lua_load chunk entry    -> script-load trace: the primary way a mod author
 //                                finds the name of a shipped script to edit. Off
 //                                by default; enable with trace_scripts=1. Logs
 //                                each named chunk and its embedded source name.
 //                                See docs/qdlua-tool.md S11.
 //
-// All detours publish through the event bus and fall back to calling the
-// original uninstrumented if their own body faults (see guard.h).
+// Event-producing detours publish through the event bus. Guard coverage is per
+// call site; see the detour implementations and guard.h.
 
 namespace dbh {
 
@@ -63,7 +65,9 @@ std::uint64_t HookFrameCount();
 std::uint64_t HookTaskCount();
 std::uint64_t HookScriptEventCount();
 std::uint64_t HookCppCallCount();
-// Chunk loads seen by the lua_load trace (0 when DBH_TRACE_SCRIPTS=0).
+// Chunk loads seen by the lua_load detour (normally nonzero with mods enabled
+// even when DBH_TRACE_SCRIPTS=0; 0 when the detour is not installed or the
+// session ended before any chunk load).
 std::uint64_t HookLuaLoadCount();
 // Engine frame counter last seen by the dispatcher (0 before the first frame).
 // Independent of the optional frame watcher.
@@ -130,6 +134,8 @@ bool HookVarOwnerAt(std::uint32_t index, HookVarOwnerView* out);
 // Resolve the single owner binding for (service, name). The out-parameter is the
 // owner pointer only; the recording must not hand back a pointer into the live
 // table, which RecordVarOwner can rewrite after the owner lock is dropped.
+// service == 0 is not a valid binding and is rejected everywhere (record,
+// enumerate, lookup), matching the Lua bridge's existing guard.
 bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner);
 
 }  // namespace dbh

@@ -82,7 +82,10 @@ bool OwnerLooksLive(std::uintptr_t owner) {
 
 void RecordVarOwner(std::uintptr_t service, const char* name, std::uintptr_t owner,
                     const char* method) {
-  if (name == nullptr || owner == 0) return;
+  // service == 0 means the call did not carry a container handle; the Lua bridge
+  // rejects it and HookVarOwnerCollect filters it, so do not spend a table slot
+  // on a binding that can never be handed out.
+  if (service == 0 || name == nullptr || owner == 0) return;
   for (int i = 0; i < g_var_owner_count; ++i) {
     if (g_var_owners[i].service == service && std::strcmp(g_var_owners[i].name, name) == 0) {
       VarOwner& e = g_var_owners[i];
@@ -158,7 +161,7 @@ std::uint32_t HookVarOwnerLiveCount() {
   std::uint32_t n = 0;
   for (int i = 0; i < count; ++i) {
     const VarOwner& e = snap[i];
-    if (e.owner == 0) continue;
+    if (e.service == 0 || e.owner == 0) continue;
     if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) continue;
     if (!OwnerLooksLive(e.owner)) continue;
     ++n;
@@ -219,9 +222,9 @@ bool HookVarOwnerAt(std::uint32_t index, HookVarOwnerView* out) {
     std::lock_guard<std::mutex> lock(CppSigMutex());
     if (index >= static_cast<std::uint32_t>(g_var_owner_count)) return false;
     const VarOwner& e = g_var_owners[index];
-    // owner == 0 and the TTL check are cheap and stay under the lock; the
-    // liveness probe (VirtualQuery) runs after the lock is dropped.
-    if (e.owner == 0) return false;
+    // service == 0, owner == 0 and the TTL check are cheap and stay under the
+    // lock; the liveness probe (VirtualQuery) runs after the lock is dropped.
+    if (e.service == 0 || e.owner == 0) return false;
     const std::uint64_t now = HookFrameCount();
     if (now > e.last_frame && (now - e.last_frame) > kOwnerTtlFrames) return false;
     owner = e.owner;
@@ -243,7 +246,7 @@ bool HookVarOwnerAt(std::uint32_t index, HookVarOwnerView* out) {
 // lock is dropped, so the one-line refusal report snapshots the fields it needs
 // while the lock is still held.
 bool HookVarOwnerLookup(std::uintptr_t service, const char* name, std::uintptr_t* owner) {
-  if (name == nullptr) return false;
+  if (service == 0 || name == nullptr) return false;
 
   // Snapshot the matching binding under the lock, then classify it OUTSIDE the
   // lock. ClassifyOwner ends in OwnerLooksLive, which walks page tables; doing

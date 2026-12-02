@@ -419,7 +419,11 @@ event- and value-driven facade over the traffic the engine already generates:
 - **Live scene** is the storyboard's own `SetVariableString` of its scene-label
   variable (`e0ceec34-3cc2-4ae8-b5b2-bd7477dc9fed` -> `"0301C Police Works"`).
   The detour caches it, so `GetSceneName()` names the scene that is running now
-  with no polling and no CppCall from Lua.
+  with no polling and no CppCall from Lua. This GUID is game data from the
+  BigFile `GAME_OBJECT_GROUP` symbol bank (`GM strSceneName`, id
+  `4fd306b86de1be9c`), written by the shipped `Detroit_Storyboard` script. It is
+  not an executable anchor and not a mod probe; the name is target-build data,
+  and the observer matches only the variable name (not the holder object).
 - **Chapter/checkpoint identity** comes from the engine's own save-path strings,
   written through `SetVariableString`:
   `Game/Chapters/<chapter>` and `Game/Checkpoints/<chapter>/<checkpoint>`.
@@ -438,6 +442,7 @@ DBH.Game.IsSceneActive()     -- SceneStart/End
 DBH.Game.IsScanMode()        -- MindPalaceStart/End
 DBH.Game.IsPaused()          -- PauseStart/End (player pause, not cutscenes)
 DBH.Game.GetState()          -- table snapshot of all of the above + subscene/frame/generation
+                             -- subscene is -1 outside a subscene (including before the first one)
 DBH.Game.OnEvent(fn)         -- lifecycle event subscription
 ```
 
@@ -716,13 +721,14 @@ then DBHook with no mods, one mod at a time, uncapped vs capped, and finally the
 - Native path, verified block and shipped filter: `docs/audio-hooks.md`.
 - Implementation: `src/DBHook/src/audio/audio.{h,cpp}`,
   `src/DBHook/src/audio/audio_events.h`, `src/DBHook/src/asm/thunks.S`,
-  `src/DBHook/src/core/hooks.cpp` (`InstallHooks`, `FilterPostComSoundEvent`).
+  `src/DBHook/src/core/hooks.cpp` (`InstallHooks`), and
+  `src/DBHook/src/audio/audio.cpp` (`FilterPostComSoundEvent`).
 - Generator: `tools/gen_audio_events.py` (BigFile `COM_SOUND_EVENT` metadata).
 - Lua surface: `src/DBHook/lua/boot.lua` (embedded at build time by
   `tools/embed_lua.cmake` as `kBootSrc`), with the native audio bindings in
   `src/DBHook/src/lua/lua_bridge.cpp` (`lua_api.inc`).
 - Script filter: `src/DBHook/src/audio/audio.cpp:673`,
-  `src/DBHook/src/audio/music_events.h:12`.
+  `src/DBHook/src/audio/music_events.h:13`.
 - Mod loader timing: `ModPollMs` (`src/DBHook/src/lua/lua_bridge.cpp:1003`) and
   the wall-clock checks in `LuaBridgeOnFrame`/`LuaBridgeTick` (`:1483`/`:1532`).
 - Working read path for future `DBH.Game`: `mods/archive/gamestate.lua`.

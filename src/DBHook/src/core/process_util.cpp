@@ -25,6 +25,37 @@ __declspec(thread) Region t_regions[kRegionCache];
 __declspec(thread) int t_next_region = 0;
 #endif
 
+// Windows protection constants use the low byte for the access mode and the
+// high bits for modifiers (PAGE_GUARD, PAGE_NOCACHE, ...). Only the low byte
+// says whether a read or an execute is allowed.
+constexpr DWORD kProtectionMask = 0xFF;
+
+bool ReadableProtection(DWORD protect) {
+  switch (protect & kProtectionMask) {
+    case PAGE_READONLY:
+    case PAGE_READWRITE:
+    case PAGE_WRITECOPY:
+    case PAGE_EXECUTE_READ:
+    case PAGE_EXECUTE_READWRITE:
+    case PAGE_EXECUTE_WRITECOPY:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool ExecutableProtection(DWORD protect) {
+  switch (protect & kProtectionMask) {
+    case PAGE_EXECUTE:
+    case PAGE_EXECUTE_READ:
+    case PAGE_EXECUTE_READWRITE:
+    case PAGE_EXECUTE_WRITECOPY:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool RegionCached(std::uintptr_t addr, std::uintptr_t end) {
   for (int i = 0; i < kRegionCache; ++i) {
     if (t_regions[i].end != 0 && addr >= t_regions[i].base && end <= t_regions[i].end) {
@@ -68,9 +99,11 @@ bool IsReadable(const void* addr, std::size_t len) {
     }
     if (mbi.State != MEM_COMMIT) return false;
     if ((mbi.Protect & PAGE_GUARD) != 0) return false;
-    if ((mbi.Protect & (PAGE_NOACCESS)) != 0) return false;
-    // PAGE_EXECUTE is accepted: x64 has no execute-only page protection in
-    // practice, and callers use this to validate code pointers as well as data.
+    if ((mbi.Protect & PAGE_NOACCESS) != 0) return false;
+    // PAGE_EXECUTE is execute-only: a memcpy from it still faults. Code
+    // pointers are validated by OwnerLooksLiveRaw, which asks for execute
+    // permission explicitly instead of treating them as readable data.
+    if (!ReadableProtection(mbi.Protect)) return false;
     const auto region_end =
         reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     if (region_end <= base) return false;  // no forward progress
@@ -91,6 +124,7 @@ bool FreshReadable(std::uintptr_t addr, std::size_t len) {
     if (VirtualQuery(reinterpret_cast<LPCVOID>(p), &mbi, sizeof(mbi)) == 0) return false;
     if (mbi.State != MEM_COMMIT) return false;
     if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+    if (!ReadableProtection(mbi.Protect)) return false;
     const std::uintptr_t region_end =
         reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     if (region_end <= p) return false;  // no forward progress
@@ -107,10 +141,15 @@ bool OwnerLooksLiveRaw(std::uintptr_t owner) {
   if (!FreshReadable(vtbl, 16)) return false;
   std::uintptr_t fn = 0;
   std::memcpy(&fn, reinterpret_cast<const void*>(vtbl + 8), sizeof(fn));
-  if (!FreshReadable(fn, 8)) return false;
+  if (fn < 0x10000) return false;
   MEMORY_BASIC_INFORMATION mbi{};
   if (VirtualQuery(reinterpret_cast<LPCVOID>(fn), &mbi, sizeof(mbi)) == 0) return false;
-  return mbi.Type == MEM_IMAGE;  // the engine is about to call this
+  if (mbi.State != MEM_COMMIT) return false;
+  if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+  // The engine is about to call this. MEM_IMAGE alone is not enough: a stale
+  // vtable can point into the image's .rdata/.data, which passes a readability
+  // check but faults on the call.
+  return mbi.Type == MEM_IMAGE && ExecutableProtection(mbi.Protect);
 }
 
 bool SafeReadU32(std::uintptr_t addr, std::uint32_t& out) {

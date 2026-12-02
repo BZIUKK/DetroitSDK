@@ -5,6 +5,38 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.4** — **runtime lifecycle, core safety, and documentation truth.** This
+  release bundles the runtime work that landed after `v0.14.3` with the current
+  core and docs pass. The runtime now resolves every `TargetVersion` anchor once
+  and logs its provenance from `runtime.cpp` instead of duplicating the table in
+  bootstrap. `RequestShutdown` publishes `g_shutdown` before taking the lifecycle
+  lock, bootstrap honors its checkpoints including the last one, and a reentrant
+  plugin-init shutdown returns to the bootstrap thread while cross-thread callers
+  run the idempotent teardown. `ReadLuaStates` returns the newest states first,
+  frame/task reads share one scheduler-dword helper, `EventsInit` is explicit, and
+  a failed plugin-host init warns and continues without plugins.
+
+  Core safety: owner liveness now requires `MEM_IMAGE` plus executable
+  protection, and readable probes reject execute-only pages. The async logger
+  enqueues a WARN/ERROR before setting the flush flag, closing the window where
+  the writer could flush before the record existed; a failed writer-thread start
+  no longer leaves its events open. `game_state` initializes `subscene` to `-1`
+  and documents the BigFile scene GUID (`GM strSceneName`) without changing it.
+  Service-0 owner bindings are rejected consistently. Hook installation records
+  entries before enabling, registers CFG first, disables all hooks during
+  shutdown, and rolls back a partially toggled shared bit. Config parsing
+  preserves inline `#`, trims an over-cap file at the last newline, and rejects
+  trailing junk in integers. The CppCall census allocates its tables lazily,
+  return harvesting is Debug-only, and string/GUID helpers validate lengths and
+  zero snapshots. Frame-watch records a wedged stop, and DllMain reports a failed
+  bootstrap thread.
+
+  Documentation: corrected the CppCall detour description, Debug-only return
+  census, `luaLoads` semantics, default game-state logging, guard/plugin scope,
+  read-validation wording, event-bus mutex terminology, `DBHook.ini` location,
+  `FilterPostComSoundEvent` provenance, and the `music_events.h` line reference.
+  Added `tests/test_process_util.cpp`; `dbh_tests` now reports 199 checks.
+
 - **0.14.3** — **plugin fault guard and documentation truth pass.** The crash
   guard now treats registered code ranges as its own: `GuardAddCodeRange` /
   `GuardCoversAddress` (`src/DBHook/src/guard/guard.cpp`) cover loaded plugin

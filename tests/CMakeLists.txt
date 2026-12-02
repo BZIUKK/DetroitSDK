@@ -11,6 +11,7 @@ add_executable(dbh_tests
   test_config.cpp
   test_seq_patch.cpp
   test_game_state.cpp
+  test_process_util.cpp
   test_version_db.cpp
   test_guard.cpp
   stubs.cpp

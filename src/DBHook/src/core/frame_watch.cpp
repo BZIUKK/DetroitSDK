@@ -15,6 +15,7 @@ namespace {
 
 HANDLE g_stop_event = nullptr;
 HANDLE g_thread = nullptr;
+bool g_wedged = false;  // a previous Stop timed out; the worker still owns its handles
 
 DWORD WINAPI WatchProc(LPVOID) {
   std::uint32_t prev_frame = 0;
@@ -132,6 +133,10 @@ DWORD WINAPI WatchProc(LPVOID) {
 }  // namespace
 
 bool StartFrameWatch() {
+  if (g_wedged) {
+    LogError("frame-watch: refusing to start; the previous worker is still running");
+    return false;
+  }
   if (g_thread != nullptr) return true;
   g_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   if (g_stop_event == nullptr) {
@@ -154,12 +159,14 @@ void StopFrameWatch() {
     // If the worker is wedged, do not close handles it may still use: leaking
     // them at process teardown is harmless, a use-after-close is not.
     if (WaitForSingleObject(g_thread, 3000) != WAIT_OBJECT_0) {
+      g_wedged = true;
       LogWarn("frame-watch: worker did not stop within 3 s; leaving it and its handles alone.");
       return;
     }
     CloseHandle(g_thread);
     g_thread = nullptr;
   }
+  g_wedged = false;
   if (g_stop_event != nullptr) {
     CloseHandle(g_stop_event);
     g_stop_event = nullptr;

@@ -5,5 +5,6 @@ void RunEventBusTests();
 void RunConfigTests();
 void RunSeqPatchTests();
 void RunGameStateTests();
+void RunProcessUtilTests();
 void RunVersionDbTests();
 void RunGuardTests();

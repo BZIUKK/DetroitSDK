@@ -36,9 +36,10 @@
 //     registrar use the assembly thunks in thunks.S, which preserve the exact
 //     caller frame and jump (never return) into the trampoline.
 //
-// Every observer publishes through the event bus inside GuardRun(), so a fault
-// in DBHook (or a misbehaving subscriber) is trapped instead of taking the
-// game down.
+// Event publication is wrapped in GuardRun(), so a fault in DBHook (or a
+// misbehaving subscriber) is trapped instead of taking the game down. The rest
+// of a detour body is not automatically guarded; only the mod-issued CppCall
+// path opts into foreign-code recovery.
 
 namespace dbh {
 namespace {
@@ -295,7 +296,6 @@ extern "C" int DetourCppCall(void* L) {
   const bool diag = CppDiagEnabled();
   const bool crash_diag = CrashDiagEnabled();
   const bool script_filter = AudioScriptFilterEnabled();
-  const bool sample_window = diag && (n & kVarSampleMask) == 0;
   // Owner tracking is not a diagnostic, but it is only needed once a mod asks
   // for an owner: DBH.OwnerOf/GetVariable set the request flag, then this probe
   // runs at a lower rate. A session that never reads owners skips it entirely.
@@ -337,12 +337,14 @@ extern "C" int DetourCppCall(void* L) {
   // engine writes. Must run before the trampoline, while the arguments are still
   // the arguments.
   GameStateObserve(L, nargs, g_cached_frame.load(std::memory_order_relaxed));
-  // Same sample window as ProbeVarName, so the two ground-truth lines line up.
-  // The arguments go with it: the handler may overwrite or drop their slots.
-  CppCallSnapshot snap{};
 #ifndef NDEBUG
   // The return harvest is compiled out in release, so the argument copy that
   // feeds it is dead work there; keep it for the debug diagnostic only.
+  // This is the census 1-in-4 window, not the owner probe's separate 1-in-8
+  // window above.
+  const bool sample_window = diag && (n & kVarSampleMask) == 0;
+  // The arguments go with it: the handler may overwrite or drop their slots.
+  CppCallSnapshot snap{};
   if (sample_window) {
     CaptureCppArgs(L, nargs, snap);
   }
@@ -372,11 +374,13 @@ extern "C" int DetourCppCall(void* L) {
   } else {
     ret = LuaBridgeRecoveredCppCall(L);
   }
+#ifndef NDEBUG
   // Sample the *engine's own* variable reads after the call has produced them.
   // A recovered call left no genuine result, so it is not sampled.
   if (ok && sample_window) {
     ProbeCppReturn(L, nargs, ret, snap);
   }
+#endif
   return ret;
 }
 
@@ -435,10 +439,10 @@ bool InstallHooks(const Runtime& rt) {
     LogWarn("hooks: no cpp-call anchor; cpp-call counter disabled.");
   }
 
-  // Script-load trace: on by default (it is how a mod author finds a script to
-  // edit). lua_load is the engine's chunk loader; tracing it shows which shipped
-  // BigFile scripts reach the VM at load time (see docs/qdlua-tool.md S11). A
-  // function-entry detour, so it also works on MSVC.
+  // Script-load trace: off by default; it is the opt-in way a mod author finds a
+  // script to edit. lua_load is the engine's chunk loader; tracing it shows which
+  // shipped BigFile scripts reach the VM at load time (see docs/qdlua-tool.md
+  // S11). A function-entry detour, so it also works on MSVC.
   //
   // The detour is also the carrying path for `DBH.Scripts.Replace`, so it must
   // be installed while mods can run even when tracing/substitution are off: a

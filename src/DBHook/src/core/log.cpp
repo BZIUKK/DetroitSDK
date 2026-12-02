@@ -99,9 +99,9 @@ void Emit(LogLevel level, const char* fmt, va_list ap) {
   line[len++] = '\n';
 
   const bool important = static_cast<int>(level) <= static_cast<int>(LogLevel::Warn);
-  if (important) g_flush_now.store(true, std::memory_order_relaxed);
 
   if (g_async.load(std::memory_order_relaxed)) {
+    bool queued = false;
     {
       std::lock_guard<std::mutex> lock(g_lock);
       const uint32_t head = g_head.load(std::memory_order_relaxed);
@@ -111,11 +111,23 @@ void Emit(LogLevel level, const char* fmt, va_list ap) {
         std::memcpy(r.text, line, len);
         r.len = static_cast<uint16_t>(len);
         g_head.store(head + 1, std::memory_order_release);
-        SetEvent(g_wake);
-        return;
+        queued = true;
       }
     }
+
+    // Publish the flush request only after the record is visible to the writer.
+    // Setting it before the enqueue lets a writer that is already draining clear
+    // the flag, write this record with wrote=true, and skip the idle flush, so a
+    // WARN could sit in the stdio buffer for a full timeout.
+    if (queued) {
+      if (important) g_flush_now.store(true, std::memory_order_relaxed);
+      if (g_wake != nullptr) SetEvent(g_wake);
+      return;
+    }
+
     g_dropped.fetch_add(1, std::memory_order_relaxed);
+    if (important) g_flush_now.store(true, std::memory_order_relaxed);
+    if (g_wake != nullptr) SetEvent(g_wake);
     return;  // never block the caller on the disk; the writer reports the loss
   }
 
@@ -241,7 +253,17 @@ bool LogInit(HMODULE self) {
   }
   if (!g_async.load(std::memory_order_acquire)) {
     // Thread creation failed: keep logging, buffered, on the caller's thread.
+    // Close the synchronization handles now; LogClose will not see a thread and
+    // would otherwise leave them allocated for the rest of the process.
     g_thread = nullptr;
+    if (g_drained != nullptr) {
+      CloseHandle(g_drained);
+      g_drained = nullptr;
+    }
+    if (g_wake != nullptr) {
+      CloseHandle(g_wake);
+      g_wake = nullptr;
+    }
   } else {
     g_flush_ms.store(static_cast<uint32_t>(flush_ms), std::memory_order_relaxed);
   }

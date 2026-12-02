@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #include "config.h"
 #include "guard.h"
@@ -133,7 +134,9 @@ struct CppSig {
   char text[192];
   std::uint64_t count;
 };
-CppSig g_cpp_sigs[kMaxCppSigs];
+// Allocated on the first diagnostic probe, not at load time. The census is off
+// for normal play, and these four tables account for roughly 600 KB of BSS.
+std::vector<CppSig> g_cpp_sigs;
 int g_cpp_sig_count = 0;
 std::uint64_t g_cpp_sig_overflow = 0;
 
@@ -150,7 +153,8 @@ struct MethodUse {
   char name[56];
   std::uint64_t count;
 };
-MethodUse g_methods[256];
+constexpr int kMaxCppMethods = 256;
+std::vector<MethodUse> g_methods;
 int g_method_count = 0;
 std::uint64_t g_method_overflow = 0;
 
@@ -163,7 +167,7 @@ struct CppVarName {
   char text[192];
   std::uint64_t count;
 };
-CppVarName g_cpp_names[kMaxCppNames];
+std::vector<CppVarName> g_cpp_names;
 int g_cpp_name_count = 0;
 std::uint64_t g_cpp_name_overflow = 0;
 
@@ -182,10 +186,23 @@ struct CppRet {
   std::uint32_t changes;
   bool used;
 };
-CppRet g_cpp_rets[kMaxCppRets];
+std::vector<CppRet> g_cpp_rets;
 int g_cpp_ret_count = 0;
 std::uint64_t g_cpp_ret_overflow = 0;
 #endif  // NDEBUG
+
+// Call under CppSigMutex before touching any census table. The empty vector is
+// the "not allocated yet" sentinel; all four vectors are sized together so a
+// partially initialized census cannot be observed.
+void EnsureCensusTables() {
+  if (!g_cpp_sigs.empty()) return;
+  g_cpp_sigs.resize(kMaxCppSigs);
+  g_cpp_names.resize(kMaxCppNames);
+  g_methods.resize(kMaxCppMethods);
+#ifndef NDEBUG
+  g_cpp_rets.resize(kMaxCppRets);
+#endif
+}
 
 void AppendLiteral(char* out, std::size_t cap, std::size_t& used, const char* s) {
   for (; *s != '\0' && used + 1 < cap; ++s) {
@@ -226,15 +243,17 @@ void AppendTypeTag(std::uintptr_t tv, char* out, std::size_t cap, std::size_t& u
 }
 
 // Copy a string TValue's bytes (up to `max`) into `out` as a NUL-terminated,
-// sanitized string. Returns false when the slot is not a string.
+// sanitized string. `out` must have room for `max` bytes plus the terminator.
+// Returns false when the slot is not a string or the arguments are invalid.
 bool DiagReadStringValue(std::uintptr_t tv, char* out, std::size_t max) {
+  if (out == nullptr || max == 0) return false;
   std::uint32_t tt = 0;
   if (!DiagReadTag(tv, tt) || tt != lua::kTString) return false;
   out[0] = '\0';
   std::uintptr_t ts = 0;
   if (!SafeReadPtr(tv, ts) || ts == 0) return true;
   std::uintptr_t len = 0;
-  SafeReadPtr(ts + lua::kTStringLenOffset, len);
+  if (!SafeReadPtr(ts + lua::kTStringLenOffset, len)) return false;
   const std::size_t n = len > max ? max : static_cast<std::size_t>(len);
   const void* data = reinterpret_cast<const void*>(ts + lua::kTStringDataOffset);
   if (!IsReadable(data, n) || n == 0) return true;
@@ -362,6 +381,7 @@ void DiagProbeCppCall(void* L) {
   int method_index = 0;
   {
     std::lock_guard<std::mutex> lock(CppSigMutex());
+    EnsureCensusTables();
     int found = -1;
     for (int i = 0; i < g_cpp_sig_count; ++i) {
       if (std::strcmp(g_cpp_sigs[i].text, sig) == 0) {
@@ -391,7 +411,7 @@ void DiagProbeCppCall(void* L) {
       }
       if (mfound >= 0) {
         ++g_methods[mfound].count;
-      } else if (g_method_count < 256) {
+      } else if (g_method_count < kMaxCppMethods) {
         method_index = g_method_count;
         std::snprintf(g_methods[method_index].name, sizeof(g_methods[method_index].name), "%s",
                       method);
@@ -435,6 +455,12 @@ bool IsHexDigit(char c) {
 }
 
 bool LooksLikeGuid(const char* s) {
+  if (s == nullptr) return false;
+  // Do not read past the terminator: probe rows can carry a short name, and a
+  // caller is allowed to pass a snapshot with uninitialized trailing bytes.
+  std::size_t n = 0;
+  while (n < 14 && s[n] != '\0') ++n;
+  if (n < 14) return false;
   for (int i = 0; i < 8; ++i) {
     if (!IsHexDigit(s[i])) return false;
   }
@@ -536,6 +562,7 @@ void DiagProbeVarName(void* L) {
   bool is_new = false;
   {
     std::lock_guard<std::mutex> lock(CppSigMutex());
+    EnsureCensusTables();
     RecordVarOwner(svc, name, owner, method);
     int found = -1;
     for (int i = 0; i < g_cpp_name_count; ++i) {
@@ -617,9 +644,7 @@ constexpr int kMaxStackDiag = 0;
 
 
 void DiagCaptureCppArgs(void* L, int nargs, CppCallSnapshot& out) {
-  out.svc = 0;
-  out.method[0] = '\0';
-  out.name[0] = '\0';
+  out = CppCallSnapshot{};
   if (L == nullptr || nargs < 3) return;
   const std::uintptr_t state = reinterpret_cast<std::uintptr_t>(L);
   std::uintptr_t base = 0;
@@ -751,6 +776,7 @@ void DiagProbeCppReturn(void* L, int nargs, int ret, const CppCallSnapshot& snap
   bool log_it = false;
   {
     std::lock_guard<std::mutex> lock(CppSigMutex());
+    EnsureCensusTables();
     int found = -1;
     for (int i = 0; i < g_cpp_ret_count; ++i) {
       if (std::strcmp(g_cpp_rets[i].key, key) == 0) {
@@ -841,12 +867,12 @@ void ReportMainThreadStall(int seconds) {
 
 void LogCppCallCensus(int top_n) {
   if (!CppDiagEnabled()) return;
-  // Static, not stack: the census cap is 2048 signatures (~390 KB), which is a
-  // lot to put on a thread stack. Only the frame-watch thread calls this, and
-  // the copy out of the live table happens under the mutex.
-  static CppSig snap[kMaxCppSigs];
+  // Heap, not static BSS: the census cap is 2048 signatures (~390 KB), and the
+  // table is only needed when log_cppcalls=1. Only the frame-watch thread calls
+  // this, and the copy out of the live table happens under the mutex.
+  std::vector<CppSig> snap;
   StateUse states[8];
-  MethodUse methods[256];
+  MethodUse methods[kMaxCppMethods];
   int count = 0;
   int state_count = 0;
   int method_count = 0;
@@ -856,11 +882,10 @@ void LogCppCallCensus(int top_n) {
   std::uint64_t name_overflow = 0;
   {
     std::lock_guard<std::mutex> lock(CppSigMutex());
+    EnsureCensusTables();
     count = g_cpp_sig_count;
     overflow = g_cpp_sig_overflow;
-    for (int i = 0; i < count; ++i) {
-      snap[i] = g_cpp_sigs[i];
-    }
+    snap.assign(g_cpp_sigs.begin(), g_cpp_sigs.begin() + count);
     state_count = g_state_use_count;
     for (int i = 0; i < state_count; ++i) {
       states[i] = g_state_use[i];
@@ -878,7 +903,7 @@ void LogCppCallCensus(int top_n) {
           count, static_cast<unsigned long long>(overflow), method_count,
           static_cast<unsigned long long>(method_overflow), name_count,
           static_cast<unsigned long long>(name_overflow));
-  std::sort(snap, snap + count,
+  std::sort(snap.begin(), snap.end(),
             [](const CppSig& a, const CppSig& b) { return a.count > b.count; });
   for (int i = 0; i < count && i < top_n; ++i) {
     LogInfo("  cppcall top[%d]: %llu x %s", i + 1, snap[i].count, snap[i].text);

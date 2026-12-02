@@ -156,8 +156,8 @@ crash.
 - Rules, snapshots, detours: `src/DBHook/src/event/seq_patch.{h,cpp}`
   (`SequenceAddPattern`, `SequenceAddOffset`, `SequenceReleaseOwner`,
   `SeqReadDetourBody`, `SeqPatchDetourBody`).
-- Install gate: `src/DBHook/src/core/hooks.cpp` (`SeqPatchEnabled`,
-  `InstallHooks`).
+- Install gate: `src/DBHook/src/core/hooks.cpp` (`InstallHooks`); the
+  `SeqPatchEnabled` predicate is in `src/DBHook/src/event/seq_patch.cpp`.
 - Lua surface: `src/DBHook/src/lua/lua_bridge.cpp` (`LuaSequenceSubst`,
   `LuaSequencePatch`, `LuaSequenceClear`, `kBootSrc`).
 - Release on unload: `ClearModCallbacks`.

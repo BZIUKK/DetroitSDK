@@ -93,6 +93,22 @@ CfgProbe& Cfg() {
   return probe;
 }
 
+// Caller holds g_hook_mutex. Kept in one place so HooksShutdown and
+// HookDisableAll cannot drift on whether a registered hook is also enabled.
+void DisableAllLocked() {
+  for (auto& h : g_hooks) {
+    if (!h.enabled) continue;
+    const MH_STATUS st = MH_DisableHook(h.target);
+    if (st != MH_OK) {
+      SetError("MH_DisableHook", st);
+      LogWarn("hooks: disable('%s') during teardown failed (%d); leaving it installed.",
+              h.name.c_str(), static_cast<int>(st));
+    } else {
+      h.enabled = false;
+    }
+  }
+}
+
 }  // namespace
 
 bool HooksInit() {
@@ -113,10 +129,13 @@ void HooksShutdown() {
   // Hooks are deliberately left registered when any were installed: MinHook
   // owns trampolines the thunks may still jump through (see HookDisableAll and
   // hooks.cpp RemoveHooks). Uninitializing would free them under a live thread.
+  // Disable them first so "shutdown" cannot leave live detours behind if a
+  // caller forgot the separate RemoveHooks() step.
   std::lock_guard<std::mutex> lock(g_hook_mutex);
   const std::size_t count = g_hooks.size();
   if (count != 0) {
-    LogInfo("hooks: leaving %zu hook(s) registered for process teardown.", count);
+    DisableAllLocked();
+    LogInfo("hooks: disabled and left %zu hook(s) registered for process teardown.", count);
     return;
   }
   if (g_minhook_ready) {
@@ -151,45 +170,49 @@ bool HookInstall(const char* name, unsigned bit, void* target, void* detour, voi
   // hook goes live, and the assembly thunks jump through it.
   if (original != nullptr) *original = tramp;
 
-  const MH_STATUS est = MH_EnableHook(target);
-  if (est != MH_OK) {
-    SetError("MH_EnableHook", est);
-    LogError("hooks: MH_EnableHook(%s) failed (%d)", name ? name : "?", static_cast<int>(est));
-    MH_RemoveHook(target);
-    if (original != nullptr) *original = nullptr;
-    return false;
-  }
-  g_hooks.push_back(HookEntry{name ? name : "?", bit, true, target});
-
+  // Record the hook as disabled first, then register its detour with CFG before
+  // it can be entered. Previously the entry was added after enable and CFG was
+  // registered after enable, so a hook could run (or be counted by HookCount)
+  // before its bookkeeping was consistent.
+  g_hooks.push_back(HookEntry{name ? name : "?", bit, false, target});
   if (Cfg().enforced) {
     void* addr = detour;
     CfgNoteCallTargets(&addr, 1);
   }
+
+  const MH_STATUS est = MH_EnableHook(target);
+  if (est != MH_OK) {
+    SetError("MH_EnableHook", est);
+    LogError("hooks: MH_EnableHook(%s) failed (%d)", name ? name : "?", static_cast<int>(est));
+    g_hooks.pop_back();
+    const MH_STATUS rst = MH_RemoveHook(target);
+    if (rst != MH_OK) {
+      LogWarn("hooks: MH_RemoveHook(%s) after enable failure returned %d",
+              name ? name : "?", static_cast<int>(rst));
+    }
+    if (original != nullptr) *original = nullptr;
+    return false;
+  }
+  g_hooks.back().enabled = true;
   return true;
 }
 
 void HookDisableAll() {
   std::lock_guard<std::mutex> lock(g_hook_mutex);
   if (!g_minhook_ready) return;
-  for (auto& h : g_hooks) {
-    if (!h.enabled) continue;
-    const MH_STATUS st = MH_DisableHook(h.target);
-    if (st != MH_OK) {
-      SetError("MH_DisableHook", st);
-      LogWarn("hooks: disable('%s') during teardown failed (%d); leaving it installed.",
-              h.name.c_str(), static_cast<int>(st));
-    } else {
-      h.enabled = false;
-    }
-  }
+  DisableAllLocked();
 }
 
 bool HookSetEnabled(unsigned bit, bool enabled) {
   std::lock_guard<std::mutex> lock(g_hook_mutex);
   // A bit may be shared by more than one hook (both SEQUENCE detours carry
-  // kHookSeqPatch). Toggle every carrier so the bit's state is uniform.
+  // kHookSeqPatch). Toggle every carrier so the bit's state is uniform, and roll
+  // back the carriers already toggled if a later one fails. Without the rollback
+  // HookMask() reports the bit as applied while only half of it is live.
   bool any = false;
   bool all_ok = true;
+  std::vector<HookEntry*> changed;
+  changed.reserve(g_hooks.size());
   for (auto& h : g_hooks) {
     if (h.bit != bit) continue;
     any = true;
@@ -200,11 +223,26 @@ bool HookSetEnabled(unsigned bit, bool enabled) {
       LogError("hooks: %s('%s') failed (%d)", enabled ? "enable" : "disable", h.name.c_str(),
                static_cast<int>(st));
       all_ok = false;
-      continue;
+      break;
     }
     h.enabled = enabled;
+    changed.push_back(&h);
   }
-  return any && all_ok;
+  if (!all_ok) {
+    for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
+      HookEntry* h = *it;
+      const MH_STATUS st = enabled ? MH_DisableHook(h->target) : MH_EnableHook(h->target);
+      if (st == MH_OK) {
+        h->enabled = !enabled;
+      } else {
+        SetError(enabled ? "MH_DisableHook" : "MH_EnableHook", st);
+        LogError("hooks: rollback('%s') failed (%d); hook bit 0x%x is partially applied.",
+                 h->name.c_str(), static_cast<int>(st), bit);
+      }
+    }
+    return false;
+  }
+  return any;
 }
 
 std::size_t HookCount() {

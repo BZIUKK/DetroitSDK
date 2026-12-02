@@ -16,6 +16,7 @@ void RunGameStateTests() {
   CHECK(std::strstr(out, "checkpoint=") != nullptr);
   CHECK(std::strstr(out, "scene=") != nullptr);
   CHECK(std::strstr(out, "scene_active=0") != nullptr);
+  CHECK(std::strstr(out, "subscene=-1") != nullptr);
   CHECK(std::strstr(out, "frame=0") != nullptr);
   CHECK_EQ(out[n], '\0');
 
