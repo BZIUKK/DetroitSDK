@@ -1,4 +1,4 @@
--- DBH fault-recovery smoke test (Phase 5, docs/phase3-hooks.md §26.3/§26.6).
+-- DBH fault-recovery smoke test (Phase 5, docs/history/phase3-journal.md §26.3/§26.6).
 --
 -- PURPOSE: prove that a mod-issued CppCall which faults *inside the engine* is
 -- recovered by the crash guard and surfaced as a catchable Lua error, instead of
@@ -6,7 +6,7 @@
 --
 -- The first draft passed a bogus numeric receiver (0xDEADBEEF) and the engine
 -- rejected it gracefully (no fault), so it proved nothing. The documented fault
--- (docs/phase3-hooks.md §18.1 / §21.12) is passing a *valid service handle* in a
+-- (docs/history/phase3-journal.md §18.1 / §21.12) is passing a *valid service handle* in a
 -- slot the census shows carries an object handle (`lud`): the engine then
 -- dereferences a service as a game object and faults.
 --

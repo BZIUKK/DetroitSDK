@@ -21,7 +21,7 @@ namespace {
 // such a label's address in the frame-arm sequence *before* the body call, so a
 // recovered fault re-armed the frame and re-ran the body - observed live as an
 // infinite re-fault loop, 13.4M log lines, a 1.33 GB log and a hung game
-// (docs/phase3-hooks.md 26.7). Both the original and a fall-through restructure
+// (docs/history/phase3-journal.md 26.7). Both the original and a fall-through restructure
 // were mis-placed, so the mechanism is gone entirely.
 //
 // Instead the handler unwinds through the saved frame pointer straight to the
@@ -56,7 +56,7 @@ struct TlsFrame {
   // rbx, rsi, rdi, r12, r13, r14, r15. A live fault at rip=...d93 lost rbx -
   // which DetourCppCall holds the lua_State in - so the recovery handed a bogus
   // pointer to the Lua bridge and the game died on a write to [0+8]
-  // (docs/phase3-hooks.md 26.7).
+  // (docs/history/phase3-journal.md 26.7).
   std::uintptr_t nv[7];
   // The caller's non-volatile SSE registers (xmm6-15), captured for exactly the
   // same reason as nv[] above. Unlike nv[] this cannot be assumed untouched

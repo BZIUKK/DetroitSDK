@@ -4,7 +4,7 @@
 -- the game read or wrote that variable. DBHook records those bindings and
 -- republishes them as DBH._owners every few seconds, so a name only resolves
 -- once the game has actually touched it. Nothing in this file invents a handle:
--- see docs/phase3-hooks.md S18.2 for why that rule exists.
+-- see docs/history/phase3-journal.md S18.2 for why that rule exists.
 
 local INTERVAL = 300  -- frames between sweeps (~5 s at 60 fps)
 

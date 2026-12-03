@@ -3,8 +3,8 @@
 **Status (2026-10-17):** the container is parsed and the **entire Lua script
 bundle is extractable** (18,258 chunks / 8,593 scripts); the **name index** is
 built and the static **`CppCall` surface is decoded and correlated** against the
-live census (S7); and the **override-feasibility question is decided** on the
-evidence available, pending one live experiment (S8). A read-only reader
+live census (S7); and the **override question is answered** — runtime chunk
+substitution shipped in M5 (S8). A read-only reader
 (`tools/qdlua/bigfile.py`, `tools/qdlua/extract_lua.py`) walks `BigFile_PC.idx`,
 pulls the script containers out of the `.dat`/`.dNN` payloads, and every embedded
 Lua 5.1 chunk is found, parsed and dumpable with `tools/qdlua/lua51_lundump.py`. The scripts are the **authoritative
@@ -86,7 +86,7 @@ standard Lua 5.1 chunk:
 
 Every named script appears **twice**: a full chunk and a tiny (~200-byte,
 3-string) stub with the same source name. The stub is the "presence" chunk; the
-full chunk is the body. So ~18.3k chunks ≈ ~9.1k distinct scripts.
+full chunk is the body. So ~18.3k chunks ≈ ~8.6k distinct scripts (8,593 names).
 
 ## 4. What a script contains
 
@@ -204,8 +204,8 @@ py -3 tools/qdlua/script_api.py correlate --calls out/calls.tsv \
   both.
 - **Next steps:** (1) name index — **done**, `script_api.py index`; (2) census
   correlation — **done**, `script_api.py cppcalls`/`correlate` (S7); (3) the
-  override-feasibility question — **decided on the evidence available** (S8;
-  needs one live experiment to close).
+  override-feasibility question — **closed**: runtime substitution shipped as
+  M5 (`qdlua-tool.md` S14).
 
 ## 7. Name index and census correlation (2026-10-17)
 
@@ -292,49 +292,29 @@ API, the engine Lua calls the *runtime* API.
   or any live arity not among the script shapes, is either engine-Lua-driven or a
   census artefact.
 
-## 8. Can the scripts be overridden? (feasibility decision, 2026-10-17)
+## 8. Can the scripts be overridden?
 
-Decision: **runtime substitution at the engine's script-load path is the viable
-route; rewriting `BigFile_PC.idx`/`.dat` in place is not a small job.** Evidence:
+Decision (2026-10-17): **runtime substitution at the engine's script-load path
+is the viable route; rewriting `BigFile_PC.idx`/`.dat` in place is not.** The
+route shipped as M5: see [`qdlua-tool.md`](qdlua-tool.md) S14.
 
 1. **There is no spare room.** Every `SCRIPT_COLLECTION` entry has
-   `padded_size == 0` (S1) — the stored `size` is exact and the chunk stream
-   inside a container is packed. A replacement chunk of a different size cannot
-   be written at the original offset without rebuilding the container and the
-   index entry.
-2. **The container carries a check and an undecoded header.** Each script
-   container starts with a `QZIP`/`SBCHK` header (e.g. `QZIP\0SBCHK___` then
-   per-container fields and a 12-byte run before the first chunk). "SBCHK"
-   is plainly a *check*; the bytes are not a match for crc32/adler32/md5/sha1 of
-   the payload after the header, so the field layout is not yet decoded. Writing
-   a patched chunk without reproducing whatever that header validates is a
-   coin-flip.
-3. **The index is id-addressed and version-keyed.** Entries are
-   `(typeID, fileID)`, so the loader's lookup is by id; a substituted chunk has
-   to be delivered where the loader reads it, which is the point of hooking the
-   loader rather than editing the archive.
+   `padded_size == 0` (S1) — the stored `size` is exact and the chunk stream is
+   packed. A replacement of a different size needs a container and index rebuild.
+2. **The container carries an undecoded check.** Each script container starts
+   with a `QZIP`/`SBCHK` header whose field layout is not decoded; writing a
+   patched chunk without reproducing that check is a coin-flip.
+3. **The index is id-addressed and version-keyed**, so a substituted chunk is
+   delivered where the loader reads it — a scoped hook, not an archive edit.
 
-Concretely, the load path is already localised in the analysis: the
-`runScript`/`scriptFile`/`scriptName` strings and the `genericScriptOwner`
-registry (`docs/script-model.md` S1), the `GenericFunctionToEvaluate` runtime
-compiler, and the `GameManager` methods `AddBigFile`/`RemoveBigFile`/
-`AddContainer`/`RunLuaFile`. A Phase-4 follow-on would hook the point where a
-`SCRIPT_COLLECTION` resource is turned into a loaded chunk and substitute our
-bytecode (our chunks are the same Lua 5.1 / 4-byte `lua_Number` ABI, so the VM
-accepts them unchanged).
-
-**The one experiment that closes it:** hook the script-load path, log the
-resource id for a named script, and confirm it is read fresh from `BigFile`
-(not from a cache/registry the bridge could not reach). If fresh, substitution is
-a scoped hook; if cached, the cache is the substitution point. Either way it is a
-code hook, not an archive rewrite.
-
-The author-side round trip built on this decision — extract -> decompile -> named
-`.lua` -> recompile -> inject, sequenced **add-first** — is planned in
-`docs/qdlua-tool.md` (milestones M1-M6). Today's tooling stops at chunks; the
-decompiler that turns a chunk back into readable source is **ours** (MIT-clean,
-correct for the engine's 4-byte `lua_Number`), a follow-on of
-`tools/qdlua/lua51_lundump.py`.
+The load path is localised by the `runScript`/`scriptFile`/`scriptName` strings,
+the `genericScriptOwner` registry ([`script-model.md`](script-model.md) S1), the
+`GenericFunctionToEvaluate` runtime compiler and the `GameManager`
+`AddBigFile`/`RemoveBigFile`/`AddContainer`/`RunLuaFile` methods. A
+`SCRIPT_COLLECTION` resource is turned into a loaded chunk on that path and our
+bytecode is the same Lua 5.1 / 4-byte `lua_Number` ABI, so the VM accepts it
+unchanged. The author-side round trip (extract -> decompile -> recompile ->
+inject) is in [`qdlua-tool.md`](qdlua-tool.md) M1-M6.
 
 ## Caveats
 

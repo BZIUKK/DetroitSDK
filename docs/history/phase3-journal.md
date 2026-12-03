@@ -24,7 +24,7 @@ Address convention: image base `0x140000000`; every runtime address is
 `module_base + RVA` (the build is ASLR-relocated).
 
 See `docs/script-model.md` S3.4/S4 for how the hook points were recovered and
-`docs/phase2-injection.md` for the injection/bootstrap that this phase builds on.
+`docs/history/phase2-injection.md` for the injection/bootstrap that this phase builds on.
 
 ---
 

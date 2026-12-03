@@ -22,7 +22,7 @@ namespace {
 // container takes `(name, owner, ...)`, and that trailing lightuserdata is a
 // real game object - it is the argument that must never be guessed: passing a
 // service handle where an object is expected faults the engine (see
-// docs/phase3-hooks.md S18.2). So instead of inventing one, we record the owner
+// docs/history/phase3-journal.md S18.2). So instead of inventing one, we record the owner
 // the engine itself passes, keyed by (service, variable name), and hand that
 // same pointer back to Lua. The pointer is captured from a call the game made,
 // never synthesised.
@@ -34,7 +34,7 @@ constexpr int kMaxVarOwners = 96;
 // takes an object argument, reads the vtable pointer at `*(owner + 8)` and calls
 // through it, so a freed owner faults the game. DBH 0.6.0 did exactly that with
 // an owner it had cached ~3 minutes earlier and took the session down at the
-// chapter transition (docs/phase3-hooks.md S21). So a binding is only handed
+// chapter transition (docs/history/phase3-journal.md S21). So a binding is only handed
 // back while it is both recent enough and still structurally alive.
 constexpr std::uint64_t kOwnerTtlFrames = 1800;  // ~30 s at 60 fps
 

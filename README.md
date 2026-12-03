@@ -138,9 +138,8 @@ process. Security issues: [`SECURITY.md`](SECURITY.md).
 
 ## Documentation
 
-Start at [`docs/README.md`](docs/README.md). The living set is
-[`docs/status.md`](docs/status.md), [`docs/modding.md`](docs/modding.md),
-[`docs/hooks.md`](docs/hooks.md), [`docs/dbh-namespace.md`](docs/dbh-namespace.md)
-and [`docs/qdlua-tool.md`](docs/qdlua-tool.md). Dated plans, audits and the
-engineering journal live under [`docs/history/`](docs/history/) and are not
-current.
+Start at [`docs/README.md`](docs/README.md), which indexes the living,
+reference and historical sets. The core current-state documents are
+[`docs/status.md`](docs/status.md), [`docs/hooks.md`](docs/hooks.md) and
+[`docs/modding.md`](docs/modding.md). Dated plans, audits and the engineering
+journal live under [`docs/history/`](docs/history/) and are not current.

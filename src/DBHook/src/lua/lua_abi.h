@@ -3,7 +3,7 @@
 #include <cstdint>
 
 // Lua 5.1 object layout, fixed for the engine's embedded VM. Values verified
-// against the shipped binary (see docs/phase3-hooks.md §13):
+// against the shipped binary (see docs/history/phase3-journal.md §13):
 //   * the game's `lua_tolstring` (RVA 0x6B2FE0) has a string fast-path that
 //     returns `TString+0x18` and reads the byte length from `TString+0x10`;
 //   * the `CppCall` dispatcher (RVA 0x54A030) computes the argument count as

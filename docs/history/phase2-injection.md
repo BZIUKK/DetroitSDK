@@ -1,14 +1,13 @@
 # Phase 2 — Injection & bootstrap
 
+> **Historical document.** This records the Phase 2 bootstrap (`DBHSDK 0.2.0`).
+> The injection paths remain current; current runtime behaviour is in
+> [`../hooks.md`](../hooks.md) and [`../status.md`](../status.md).
+
 Status: **complete** (both injection paths verified live)
 Date: 2026-10-15
 Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
 Build: MinGW-w64 UCRT (gcc 16.1.0) + CMake + Ninja, `DBHSDK 0.2.0`
-
-> **Current-state note:** the injection paths below are still current. The
-> bootstrap, logging and shutdown details in section 4 and the Phase 2 sample
-> logs in section 7 describe `DBHSDK 0.2.0` and are historical. Current runtime
-> behaviour is in [`hooks.md`](hooks.md) and [`status.md`](status.md).
 
 This document records how `DBHook.dll` gets into the game, the trade-offs behind
 the two supported injection paths, and the evidence that both work on the

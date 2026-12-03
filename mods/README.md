@@ -1,13 +1,9 @@
 # mods/
 
 Lua mods authored against the engine's own Lua API and the `DBH` helper namespace
-exposed by `DBHook.dll`. They are loaded from loose `<game>\mods\*.lua` files and
-from multi-file mod folders (`<game>\mods\<Name>\`, every `.lua` inside run in
-lexical order, up to three levels deep) at bootstrap and hot-reloaded while the
-game runs (polled every `mod_poll_ms`, 1500 ms of wall-clock time; a changed file
-is reloaded in place, an added one loaded, a deleted one unloaded). The interval
-does not depend on frame rate, so uncapping the FPS does not make the scan more
-frequent. See [`docs/modding.md`](../docs/modding.md) for the author guide and
+exposed by `DBHook.dll`. A mod is a loose `<game>\mods\*.lua` file or a multi-file
+folder; the loader hot-reloads it at wall-clock `mod_poll_ms`. See
+[`docs/modding.md`](../docs/modding.md) for the author guide and
 [`docs/hooks.md`](../docs/hooks.md) for the loader internals.
 
 Each mod runs in its **own environment** (`setfenv`, reads falling through to the
@@ -71,12 +67,9 @@ it is loaded:
 Note: `DBHook.log` is **truncated at startup** — one file per run — so it only
 ever holds the current session's lines.
 
-Performance note: the hot-reload poll enumerates `mods\*.lua` and executes
-changed files synchronously on the game thread. That scan is directory I/O and
-can hitch with many mods or antivirus interference, but its frequency is
-wall-clock (`mod_poll_ms`, 1500 ms), not frame-rate dependent. Keep `OnFrame`
-callbacks short and never issue engine `CppCall`s every frame; see
-[`docs/modding.md`](../docs/modding.md) for the cost model.
+Performance note: the hot-reload scan and reload run synchronously on the game
+thread. Keep `OnFrame` callbacks short and never issue engine `CppCall`s every
+frame; see [`docs/modding.md`](../docs/modding.md) for the cost model.
 
 Kill switches:
 

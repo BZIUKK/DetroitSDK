@@ -1,6 +1,6 @@
 // Lua 5.1 ABI access: the resolved C API pointers and the TValue stack helpers
 // shared by the rest of the bridge. Kept in one small unit so the raw layout
-// assumptions (lua_abi.h, docs/phase3-hooks.md 13) are auditable in one place.
+// assumptions (lua_abi.h, docs/history/phase3-journal.md 13) are auditable in one place.
 #include "lua_internal.h"
 
 #include <cstdlib>
@@ -57,7 +57,7 @@ HMODULE g_self = nullptr;
 // is one. Passing a non-lua_State here is a real failure mode - a recovered fault
 // once handed the bridge a value the faulting engine frame had left in rbx, and
 // the resulting `*(top + 8) = 0` with top == 0 killed the process
-// (docs/phase3-hooks.md 26.7).
+// (docs/history/phase3-journal.md 26.7).
 
 int LuaGetTop(void* L) {
   const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(L);

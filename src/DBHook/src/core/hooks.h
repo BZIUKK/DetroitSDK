@@ -92,7 +92,7 @@ void HookPerfNotePoll(std::uint64_t us);
 // `Get/Set*Variable*` calls on the script-context container take the variable
 // name *and* an owner object. The owner is a real game object, and guessing a
 // value for it faults the engine, so DBHook records the owner the engine itself
-// passes and hands that pointer back to Lua (see docs/phase3-hooks.md S18.2).
+// passes and hands that pointer back to Lua (see docs/history/phase3-journal.md S18.2).
 // A binding only exists once the game has actually used it, so these are empty
 // for the first seconds of a session.
 //

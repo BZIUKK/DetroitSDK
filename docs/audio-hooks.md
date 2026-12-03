@@ -3,8 +3,7 @@
 This note documents the audio side of DBHook: the shipped script-path music
 filter, the native Wwise path that bypasses it, the event-hash scheme used by
 the engine, the chapter-1 score event, the Frida proof, and the version-keyed
-native filter shipped in 0.8.0. It also records the mod-scan performance problem
-found while testing the native path.
+native filter shipped in 0.8.0.
 
 - **Status:** both filters ship in DBHook 0.8.0. The native filter is an entry
   thunk on `FUN_1406aeca0` plus a separate native-hash list
@@ -12,13 +11,12 @@ found while testing the native path.
   is **empty by default**, so no chapter-1 hash ships as a global mute; a mod
   opts in through `DBH.Audio`. Treat every native address here as target-keyed,
   not a stable API.
-- **Target SHA-256:**
-  `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
-  (`game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix` retail).
+- **Target:** see [`status.md`](status.md) for the supported build and version
+  key.
 - **Address convention:** image base `0x140000000`; runtime address is
   `module_base + RVA`. The build is ASLR-relocated.
-- **Verified live:** 2026-10-20, chapter 0101 (The Hostage), on the retail
-  Steam build above.
+- **Verified live:** 2026-10-20, chapter 0101 (The Hostage), on the supported
+  retail Steam build.
 
 ---
 
@@ -451,88 +449,31 @@ The one path that worked was the native inner post slot described above.
 
 ---
 
-## 10. Incidental finding: mod-loader poll at high FPS
+## 10. Mod-loader timing
 
-This is unrelated to audio and separate from the in-game scan-mode report, which
-is now closed as not reproducible without the background Frida session (see
-`docs/status.md`). It is a real mod-loader issue found while testing the native
-hook.
-
-The mod loader is polled from `LuaBridgeOnFrame`
-(`src/DBHook/src/lua/lua_bridge.cpp:1039`):
-
-```cpp
-// Hot reload: every mod_poll_ms of wall-clock time, pick up mods added,
-// changed, or removed on disk.
-if (poll_ms != 0 && GetTickCount64() >= g_last_mod_poll_ms + poll_ms) {
-  g_last_mod_poll_ms = GetTickCount64();
-  PollMods(g_main_state);
-}
-```
-
-`mod_poll_ms` defaults to `1500` (`src/DBHook/src/lua/lua_bridge.cpp`,
-`ModPollMs`), so a change on disk is picked up within roughly 1.5 s regardless of
-frame rate, and `mod_poll_ms=0` disables polling. Before 0.9.0 the interval was
-`120` frames, which at the 133-1286 fps of a live run meant a scan every
-100-900 ms. That measurement is why the timer is now wall-clock.
-
-Each `ScanMods` enumerates the `mods\*.lua` directory with
-`FindFirstFileW`/`FindNextFileW` and compares mtime+size. For a changed or new
-mod it also:
-
-- calls `ClearModCallbacks` and `WriteStateFile`;
-- runs `RunOneMod` synchronously on the game thread, which loads and executes
-  the Lua chunk inline.
-
-A scan is still directory I/O and an inline reload still runs on the game
-thread, so it can produce a visible hitch with many mods, antivirus scanning the
-folder, or a mod that does file I/O in `DBH.OnFrame` - but it no longer scales
-with frame rate.
-
-This finding does **not** explain the earlier in-game scan-mode delay. That
-report is closed as not reproducible after the background Frida session was
-removed; reopen only if it returns without an external debugger. If it does,
-start with `DBH_NO_MODS=1` at 60 fps, then compare DBHook with no mods, enable
-mods one at a time, test uncapped vs capped FPS, and finally test with the
-`CppCall` hook disabled through the hook mask. The remaining `DBH.Perf`
-read-only helpers are intended to make that comparison easier
-(`docs/dbh-namespace.md`).
-
-**Fixed in 0.9.0:** the poll is wall-clock based - `mod_poll_ms`
-(`GetTickCount64`, default 1500 ms, `0` disables) replaces the fixed frame
-count, so the scan frequency no longer scales with frame rate. Longer term,
-directory enumeration could move to a worker that marshals only the actual Lua
-load/execute to the Lua thread; that part is still open.
-
-See `docs/hooks.md` S8 and S10 for the loader description and limitations.
+The loader poll is covered by [`hooks.md`](hooks.md) S8 and S10: `mod_poll_ms`
+is wall-clock based (default 1500 ms, `0` disables), directory enumeration and
+inline reload still run on the game thread. This is separate from the
+in-game scan-mode report, which is closed as not reproducible.
 
 ---
 
 ## 11. Open work
 
-1. **Native block integrated in 0.8.0.** The version-keyed native hook, the
-   runtime engine pointer and the separate native-hash list ship in
-   `src/DBHook/src/audio/`; the Frida patch was the proof. The Lua/API shape is
-   in `docs/dbh-namespace.md`.
-2. **Discover per-chapter score events.** Use the recipe in S7; do not ship
+1. **Discover per-chapter score events.** Use the recipe in S7; never ship
    `0x7F759221` as a global mute. Add a table keyed by chapter/scene if the
    events are stable.
-3. **Keep stop/state transitions alive.** The native filter follows the same
-   policy as the generated `music-play` list: drop play/start music only, allow
+2. **Keep stop/state transitions alive.** Drop play/start music only; allow
    stop/mute/silence/none/fade-out/pause.
-4. **Mod poll timing - done in 0.9.0.** The fixed 120-frame interval is now the
-   wall-clock `mod_poll_ms` (S10). Directory enumeration still runs on the game
-   thread; moving it to a worker is open.
-5. **Resolve `CustomizeBusMixing` later if useful.** The bus-name lookup at
-   engine vtable `+0x98` and inner `+0xD0` is documented here, but the valid
-   music bus name is still unknown.
+3. **Resolve `CustomizeBusMixing` later if useful.** The bus-name lookup is
+   documented here, but the valid music bus name is still unknown.
 
 ---
 
 ## 12. Provenance and confidence
 
 - **Observed in code:** `FilterPostComSoundEvent`, `IsMusicEventId`,
-  `kMusicEventIds`, and the mod-scan poll.
+  `kMusicEventIds`.
 - **Observed in Ghidra:** `FUN_1409f0df0`, `FUN_1406aeca0`,
   `FUN_1406af9a0`, `FUN_1409f26c0`, and the engine vtable slots.
 - **Observed live with Frida:** the runtime engine pointer, vtable addresses,

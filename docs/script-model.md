@@ -1,16 +1,15 @@
 # Script model — Detroit: Become Human (ICE engine)
 
-Status: **Phase 1 complete** — string/bytecode model + Ghidra function model
-recorded (S3.4); the frame dispatcher and Lua host are named and located. A
-short Frida session confirmed the frame dispatcher dynamically.
-Date: 2026-10-15
-Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
+Recovered scripting/event/frame model for the supported build. The Phase 1
+recovery narrative is historical; the model below is the current reference.
+Target and version key: [`status.md`](status.md).
 
-This document records the Phase 1 "script-model fingerprint": how scripting,
-events and the frame loop work in the shipped ICE engine, and — the key open
-question — **whether gameplay logic runs in Lua or in data-driven
-storyboard/sequence controllers.** Findings are labelled with how they were
-observed (string scan vs. Ghidra function analysis).
+This document records the "script-model fingerprint": how scripting,
+events and the frame loop work in the shipped ICE engine, including the
+originally open question of **whether gameplay logic runs in Lua or in
+data-driven storyboard/sequence controllers** (answered in section 2). Findings
+are labelled with how they were observed (string scan vs. Ghidra function
+analysis).
 
 Address convention: image base `0x140000000`. For `.rdata`
 (raw `0x18b4000` → VA `0x18b5000`), `VA = 0x140000000 + file_offset + 0x1000`.
@@ -369,21 +368,12 @@ exact byte prefix at that RVA that occurs exactly once in the image* (mapped
 No non-unique signature was accepted, and no absolute VA is hardcoded: the
 table stores `module_base + RVA`.
 
-**Verification.** `tools/verify_anchors` resolves every named field anchor and
-every table row through the real DBHSDK path (`ModuleImageSize` +
-`ParseBytePattern` + `VerifyAnchor`/`ScanModule`), then re-locates each
-signature with its RVA forced to 0. Result: **101/101 anchors resolve (83 recon +
-18 hook anchors), all 97 signature-bearing anchors are image-unique, failures
-0.** The two 0.8.0 additions are `lua_pushlstring` (`0x6B3440`) and the native
-audio wrapper `FUN_1406aeca0` (`0x6AECA0`, `audio_post`).
-
-**Three hook-driving signatures hardened** (plan S7.7). The `GCP_SCRIPT_EVENT`
-registrar (`FUN_14045e8a0`) and accessor (`FUN_1404341b0`) and `SendEvent`
-(`FUN_140549c30`) shared a *wildcarded* large-frame prologue with 263 / 295 / 9
-other sites. Those wildcards are now replaced by the exact image-unique tail
-(34 / 28 / 40 bytes); the associated hook behaviour is unchanged, only the
-verify/fallback signature differs. The other 8 non-data fields were already
-unique and are left byte-for-byte as they were.
+**Verification.** `tools/verify_anchors` resolves every named anchor and every
+table row through the real DBHSDK path (`ModuleImageSize` + `ParseBytePattern` +
+`VerifyAnchor`/`ScanModule`), then re-locates each signature with its RVA forced
+to 0. It covers 101 anchors (83 recon + 18 hook anchors); all 97
+signature-bearing anchors are image-unique, 0 failures. The current run is in
+[`status.md`](status.md).
 
 **Confidence.** All 83 rows are RVA decompiler-confirmed *and*
 signature-unique. Two RVA collisions are genuine registrations that reuse one

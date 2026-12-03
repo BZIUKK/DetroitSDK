@@ -11,7 +11,7 @@
 //   DBHLauncher --dll <path>          use a specific DBHook.dll
 //
 // x64 only (the game is x64). Attach mode is the reliable path for the Steam
-// build because its DRM re-launches the process; see docs/phase2-injection.md.
+// build because its DRM re-launches the process; see docs/history/phase2-injection.md.
 
 #include <windows.h>
 #include <tlhelp32.h>

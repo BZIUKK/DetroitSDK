@@ -20,7 +20,7 @@ bool EqualsIgnoreCase(const char* a, const char* b) {
   return *a == *b;
 }
 
-// Values recovered in Phase 1/3 (docs/script-model.md §3.4, docs/phase3-hooks.md).
+// Values recovered in Phase 1/3 (docs/script-model.md §3.4, docs/history/phase3-journal.md).
 //
 //   FUN_1405c40a0 -> 0x5C40A0   DAT_142a171e8 -> 0x2A171E8
 //   DAT_142a14978 -> 0x2A14978  DAT_142a14110 -> 0x2A14110

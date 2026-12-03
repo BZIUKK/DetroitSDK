@@ -31,7 +31,7 @@ bool FreshReadable(std::uintptr_t addr, std::size_t len);
 // thing the engine's `call *0x8(%rax)` cannot survive without. A freed or
 // recycled block fails; a live-but-unusual owner is also rejected, because
 // rejecting a live owner only costs a read while accepting a freed one costs the
-// session (docs/phase3-hooks.md S21).
+// session (docs/history/phase3-journal.md S21).
 bool OwnerLooksLiveRaw(std::uintptr_t owner);
 
 bool SafeReadU32(std::uintptr_t addr, std::uint32_t& out);

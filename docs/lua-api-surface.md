@@ -384,9 +384,10 @@ Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-
 * `SetCameraRemoveRollIco`
 * `SetDifficultyParTimerFactor_1`
 
-### GS_GLOBAL_VARIABLES (3)
+### GS_GLOBAL_VARIABLES (4)
 
 * `AddVariableInt`
+* `GetVariableInt`
 * `SetVariableBool`
 * `SetVariableInt`
 
@@ -469,9 +470,10 @@ the matching `GetUser*Volume` getters read back `0` every time.
 handler uses.
 
 ### 5.5 Measurement technique
-The mod sandbox has **no clock** (`os.clock` is nil). FPS is derived from
-`DBHook.log`: DBHook stamps every line to 1 ms, so a mod that logs a line every N
-frames yields `fps = N / (t2 - t1)`. Validated against the `hello.lua` heartbeat
-(300 frames -> ~59.5 fps). `DBHook.log` is **truncated at startup** (one file per
-run), so a fresh session starts from an empty file.
+The mod sandbox has **no clock** (`os.clock` is nil). Since 0.12.6,
+`DBH.Perf.GetTimeMs()` provides a monotonic millisecond clock; older mods derive
+FPS from `DBHook.log`, which stamps every line to 1 ms, so a mod that logs a
+line every N frames yields `fps = N / (t2 - t1)`. Validated against the
+`hello.lua` heartbeat (300 frames -> ~59.5 fps). `DBHook.log` is **truncated at
+startup** (one file per run), so a fresh session starts from an empty file.
 

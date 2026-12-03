@@ -32,7 +32,6 @@ provenance and is not current.
 | [`lua-api-surface.md`](lua-api-surface.md) | observed Lua-visible `CppCall`/engine API surface |
 | [`script-model.md`](script-model.md) | recovered scripting/frame model and name-to-RVA tables |
 | [`bigfile-scripts.md`](bigfile-scripts.md) | `BigFile` format and shipped-script extraction |
-| [`phase2-injection.md`](phase2-injection.md) | injection paths + Phase 2 bootstrap snapshot |
 | [`DBHook.ini.example`](DBHook.ini.example) | runtime configuration keys |
 
 ## History (not current)
@@ -41,8 +40,10 @@ provenance and is not current.
 |---|---|
 | [`history/DetroitSDK-Plan.md`](history/DetroitSDK-Plan.md) | original plan, decisions, target fingerprint, risks |
 | [`history/phase0-baseline.md`](history/phase0-baseline.md) | tooling baseline at the start of the project |
+| [`history/phase2-injection.md`](history/phase2-injection.md) | injection paths + Phase 2 bootstrap snapshot |
 | [`history/code-audit.md`](history/code-audit.md) | full-repository audit from an earlier revision |
 | [`history/phase3-journal.md`](history/phase3-journal.md) | dated engineering journal (S1-S26) |
+| [`history/qdlua-defect-journal.md`](history/qdlua-defect-journal.md) | dated QDLuaTool decompiler defect analyses (S13.x) |
 
 ## Conventions
 
@@ -52,5 +53,6 @@ provenance and is not current.
 - **Section refs are ASCII.** Use `S25` or `S3.4`, never the section-sign glyph.
 - **State vs history.** Current state goes in `status.md`; dated sessions and
   superseded findings go under `history/`.
-- **Run the drift check:** `python tools/check_docs.py` flags docs that mention a
-  version, `docs/` path, or `src/` path the tree no longer has.
+- **Run the drift check:** `python tools/check_docs.py` (`py -3` on Windows)
+  flags docs that mention a version, `docs/` path, or `src/` path the tree no
+  longer has.

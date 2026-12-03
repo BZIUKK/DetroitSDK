@@ -6,9 +6,8 @@ surfaces look like. This is the **current** reference; the chronological history
 `docs/history/phase3-journal.md`, and the current build/phase status is in
 `docs/status.md`.
 
-- Target SHA-256: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
-  (`game/DetroitBecomeHuman.exe`, 57,986,328 bytes, Steam app 1222140, ICE
-  `8.0.4.Fix` retail).
+- **Target:** see [`status.md`](status.md) for the supported build, version key
+  and toolchain.
 - Address convention: image base `0x140000000`; every runtime address is
   `module_base + RVA` (the build is ASLR-relocated).
 - Version keying: resolution is keyed on the exe SHA-256, so an unknown/drifted
@@ -50,21 +49,13 @@ drifted/unknown rebuild) the scanner searches the mapped image, but only accepts
 an **unambiguous** match — several recovered signatures recur (standard
 large-frame prologues), and hooking the wrong site is worse than not hooking.
 
-`tools/verify_anchors.exe <exe>` maps the executable as an image and exercises the
-real resolution code (no execution). The Phase-3 ten-anchor snapshot: frame
-dispatcher `0x5C40A0`, task advance `0x5C41AF`, GCP registrar `0x45E8A0`, GCP
-accessor `0x4341B0`, `CppCall` `0x549E90`, `SendEvent` `0x549C30`, runtime context
-`0x2A171E8`, Luna VM manager `0x2A14978`, GS VM service `0x2A14110`,
-`GCP_SCRIPT_EVENT` `0x2A14358`.
-
-The `verify_anchors` surface now covers **101 anchors**: 18 `TargetVersion`
-anchors plus 83 table-driven `NamedAnchor` rows (the Phase-4 recon; the literal
-signature bytes live in `tools/recon_named_anchors.cpp`; 0.8.0 added
-`lua_pushlstring` at `0x6B3440` and the native audio wrapper `audio_post` at
-`0x6AECA0`, and 0.13.0 added the SEQUENCE chunk handler and the ring-stream
-read). `verify_anchors` reports **101/101 resolve, 97/97 signature-bearing
-anchors `sig-unique`, 0 failures** (the four `.data` globals are RVA-only by
-nature).
+`tools/verify_anchors.exe <exe>` maps the executable as an image and exercises
+the real resolution code (no execution). It covers **101 anchors**: 18
+`TargetVersion` anchors plus 83 table-driven `NamedAnchor` rows (the Phase-4
+recon; the literal signature bytes live in `tools/recon_named_anchors.cpp`).
+It reports **101/101 resolve, 97/97 signature-bearing anchors `sig-unique`, 0
+failures** (the four `.data` globals are RVA-only by nature); the current run
+is recorded in [`status.md`](status.md).
 
 ---
 
@@ -88,13 +79,9 @@ breadcrumb, optional owner probe, and the debug return harvest.
 The `CppCall` detour also carries the **script-path music filter**
 (`FilterPostComSoundEvent`, `src/DBHook/src/audio/audio.cpp`): it drops
 `PostComSoundEvent` calls whose `ComSoundEvent` ID is in `kMusicEventIds[]`
-(`src/DBHook/src/audio/music_events.h:13`) unless the name is a stop/mute/fade-out
-transition. The script filter is a **mod-only opt-in** (`DBH.Audio.SetScriptFilter`)
-independently gated by `AudioScriptFilterEnabled()`, and its drops are counted
-separately; there is no startup config key for it. Native Wwise posts (including
-the chapter score) now reach the optional entry hook, which drops them only after
-a mod enables the native filter. The native path, event hashing, and the verified
-chapter-1 block are documented in `docs/audio-hooks.md`.
+unless the name is a stop/mute/fade-out transition. It is a **mod-only opt-in**
+(`DBH.Audio.SetScriptFilter`). Native Wwise posts, event hashing and the
+verified chapter-1 block are in [`audio-hooks.md`](audio-hooks.md).
 
 Facts that shaped the design:
 
@@ -125,20 +112,18 @@ way a mod author discovers the name of a shipped script to edit
 The same detour can also **substitute** a chunk (M5). Set
 `DBH_SCRIPT_SUBST=<substring>=<path>[;<substring>=<path>]` to replace the bytes
 the engine is about to load: at most 16 rules (including mod-owned ones), files
-up to 64 MiB, each must be a Lua binary chunk (`\x1bLua`). Mods can register the
-same kind of rule at run time with `DBH.Scripts.Replace(match, path)`; the path
-is relative to `<game>\mods` and the rule is released when the mod unloads. The
-substring is matched case-insensitively against the chunk's embedded source name
-(`{tag}Human Name`), the first match wins, and substitution works with the trace
-switched off. Each applied rule logs
-`subst: "<name>" bytes=<orig> -> <repl> (<path>)`; each loaded file logs
-`subst: loaded "<path>" (<n> bytes) for pattern "<pat>".`; startup reports
-`hooks: lua_load detour enabled (trace=..., subst=...)`.
+up to 64 MiB, each a Lua binary chunk (`\x1bLua`). Mods register the same kind
+of rule with `DBH.Scripts.Replace(match, path)`; the path is relative to
+`<game>\mods` and the rule is released on unload. Matching is case-insensitive
+against the chunk's embedded source name (`{tag}Human Name`), the first match
+wins, and substitution works with the trace off. Applied rules log
+`subst: "<name>" bytes=<orig> -> <repl> (<path>)`.
 
 This is **load-path** substitution: it fires when the engine actually loads a
 matching script, so the target must be one the current session loads (read the
-`scriptload` lines). `BigFile` is never modified; the archive bytes on disk stay
-untouched (`docs/qdlua-tool.md` S14).
+`scriptload` lines). `BigFile` is never modified. Proof and workflow:
+[`qdlua-tool.md`](qdlua-tool.md) S14; Lua API:
+[`dbh-namespace.md`](dbh-namespace.md) S3.10.
 
 ### Configuration (`DBHook.ini`)
 
@@ -376,49 +361,10 @@ Public surface (implemented): `DBH.Log`, `DBH.LogFlush`, `DBH.OnFrame`,
 `DBH.OwnerFor`, `DBH.OwnerOf`, `DBH.Sequence`, `DBH.Scripts`. Internal plumbing:
 `DBH._cpp_clear`, `DBH._cpp_faulted`, `DBH._enter_mod`, `DBH._leave_mod`.
 
-`DBH.Input` (0.12.3) is poll-only: `IsKeyDown`, `WasPressed`, `WasReleased`
-backed by `GetAsyncKeyState`; it neither hooks nor consumes the engine's input.
-`DBH.LogFlush` drains the async logger for crash breadcrumbs. `DBH.Game.Camera`
-(0.12.4) wraps the 4003 viewport and the 4204 director; `IsReady` validates the
-identity pair (viewport type 4003 / id -1, director type 4204 / named) before any
-viewport call. A non-nil `GetCameraDirector(1)` is not sufficient: at a chapter
-load the engine returns a non-nil wrapper for the `GM Display` viewport, and the
-viewport handlers fault natively (`0x84130d` / `0x857de5`) when no camera context
-exists. `pcall` cannot recover those faults. A follow-up live experiment supplied
-`GetCameraBehavior()` as `ViewportMakeFreeCam`'s second argument (15 calls): every
-call was fault-free but behavior, FOV and the rendered camera were unchanged, so
-the path is parked as photo/debug-context-specific.
-
-`DBH.Audio` (implemented in 0.8.0) exposes the native post filter and a
-read-only post feed:
-
-- `IsAvailable()` — true only when the version anchor resolved and the entry
-  thunk installed. `GetStats()` returns a table with `available`, `enabled`,
-  `native_filter`, `script_filter`, `muted`, `policy`, `owner`, `custom_count`,
-  `posts`, `native_drops`, `script_drops`, `lookup_misses`, `drain_lost`,
-  `last_hash` and `last_name`.
-- `HashName(name)` — FNV-1 lowercase hash as a string (`nil, error` on failure;
-  Lua numbers are 4-byte floats, so hashes stay strings).
-- `AddBlockedEvent(nameOrHash)`, `RemoveBlockedEvent`, `ClearBlockedEvents` —
-  the custom list (max 1024). The list is empty by default.
-- `SetScriptFilter(on)`, `SetNativeFilter(on)`,
-  `SetNativePolicy("custom" | "music-play" | "all-music")`.
-- `SetMusicMuted(on)` / `IsMusicMuted()` — explicit opt-in; true enables the
-  native filter (falling back to the script filter only when the native hook is
-  unavailable) and the `music-play` policy. That policy includes the menu loop
-  (`Play_DT_MENU_PGW_BACKGROUND_LP`), the credits song and diegetic cues, so it
-  is not chapter-scoped. False restores native off, policy custom, script off.
-  The call is attributed to the calling mod; unloading or reloading the last
-  audio-owning mod resets the filters, policy and custom list automatically.
-- `GetRecentPosts(n)` — newest-first records
-  `{hash, id, frame, blocked, name}`; `OnPost(fn)` subscribes to the live feed,
-  which `DBH._tick` drains (cap 32) before `OnFrame`, only when a subscriber
-  exists. Callbacks run on the Lua thread.
-
-`DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings` are **not implemented
-yet** (planned — see `docs/status.md`). `DBH.Audio` is implemented; the planned
-`DBH.Perf` / `DBH.Game` surfaces and implementation order are in
-`docs/dbh-namespace.md`.
+The full API reference — `DBH.Game`, `DBH.Game.Vars`, `DBH.Audio`, `DBH.Mem`,
+`DBH.File`, `DBH.Config`, `DBH.Perf`, `DBH.Input` and the planned namespaces —
+is in [`dbh-namespace.md`](dbh-namespace.md). `DBH.GameManager`, `DBH.Class(name)`
+and `DBH.Settings` are **not implemented yet**.
 Kill switches: `mods\disabled` file or
 the `DBH_NO_MODS` env var (all mods); renaming a loose mod to `<name>.lua.off`, or
 a sibling `mods\<Folder>.off` for a folder mod (one mod); `mods\.dbh_state` (boot-crash
@@ -443,28 +389,10 @@ detour, so this is normally nonzero even with `trace_scripts=0`; it is `0` when
 no chunks were observed, typically because the detour was not installed (such
 as `no_mods=1` with no substitution rules and tracing off).
 
-```
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-```
-
-Outputs in `build/bin/`: `DBHook.dll`, `DBHPluginSample.dll`, `DBHLauncher.exe`,
-`DXGI_Helper.dll`, `verify_anchors.exe`.
-
-Offline verification (no game, no execution):
-
-```
-build\bin\verify_anchors.exe game\DetroitBecomeHuman.exe
-```
-
-Live test:
-
-```
-mkdir <game>\plugins            # optional
-copy build\bin\DBHPluginSample.dll <game>\plugins\
-build\bin\DBHLauncher.exe --wait 120
-type DBHook.log                 # look for "DBHook: online." and "plugin: sample: ..."
-```
+Build, run and offline verification commands are in
+[`../README.md`](../README.md); `build/bin/` contains `DBHook.dll`,
+`DBHPluginSample.dll`, `DBHLauncher.exe`, `DXGI_Helper.dll` and
+`verify_anchors.exe`.
 
 ---
 

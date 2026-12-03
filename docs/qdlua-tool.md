@@ -1,15 +1,10 @@
 # QDLuaTool — script extraction, decompilation, and injection
 
-**Status (2026-12-01): M1 (settings-symbol lookup) done (S10); M2 (script-load
-experiment) done — a live run confirms the shipped scripts load fresh through
-`lua_load` (S11); M4 (add-a-script) done (S12); M3 (decompiler) done (S13);
-M5 (replace-a-chunk) done — the engine runs a chunk built by our compiler
-(S14); M6 (first real mod) done — `mods/archive/unlock_fps.lua` raised the
-runtime frame-rate cap in a live run (see `docs/status.md`).**
-This file is the author-side
-toolchain plan. Current build state lives in `docs/status.md`, the hook framework
-in `docs/hooks.md`, and the container/extraction findings in
-`docs/bigfile-scripts.md`.
+**Status: all milestones M1-M6 are done; the current build state is in
+[`status.md`](status.md).** This is the author-side toolchain reference. The
+hook framework is in [`hooks.md`](hooks.md) and the container/extraction
+findings are in [`bigfile-scripts.md`](bigfile-scripts.md). Defect analyses
+moved to [`history/qdlua-defect-journal.md`](history/qdlua-defect-journal.md).
 
 QDLuaTool is the **author-facing** tool for the game's shipped Luna scripts. It
 turns the `BigFile` script bundle into **named, readable Lua source**, and turns
@@ -103,10 +98,11 @@ Sequence the work **add-first**:
    the shape every shipped script uses; `docs/bigfile-scripts.md` S4, proven in
    S12). This proves the script registry is reachable and that our chunks load at
    all, with a low blast radius.
-2. **Replace a chunk** — substitute bytecode at the load path. This depends on the
-   load-path experiment below (fresh-from-`BigFile` vs cached).
+2. **Replace a chunk** — substitute bytecode at the load path. Both steps are
+   done: the experiment below was answered in S11 (scripts load fresh) and
+   substitution shipped in S14.
 
-### The experiment that closes substitution
+### The experiment that closed substitution
 
 Hook the script-load path, log the resource id for one named script, and confirm
 whether it is read **fresh** from `BigFile` (not from a cache/registry the bridge
@@ -130,7 +126,7 @@ The load path is already localised: `runScript`/`scriptFile`/`scriptName`, the
   the container reader is a clean reimplementation from the format description
   (`docs/bigfile-scripts.md` S1, `docs/history/DetroitSDK-Plan.md` S6).
 
-## 7. CLI (planned) and GUI (later)
+## 7. CLI and GUI (later)
 
 ```
 qdlua index     --idx game/BigFile_PC.idx            # name -> location
@@ -140,7 +136,8 @@ qdlua build     out/scripts/<name>.lua               # -> chunk (+ round-trip ch
 qdlua inject    --name <name> --chunk <file>         # runtime substitution (S5)
 ```
 
-A GUI, if built, wraps this CLI; the CLI is the contract. The entry point is
+`inject` is the only planned command; the rest ship. A GUI, if built, wraps this
+CLI; the CLI is the contract. The entry point is
 `tools/qdlua/`: `bigfile.py` and `extract_lua.py` read the container,
 `lua51_lundump.py` parses chunks, and the rest of the package decompiles,
 recompiles and verifies.
@@ -417,78 +414,29 @@ shows: comparison operand order (`x > 0` vs `0 < x`) and empty-`if` layout
 (`if X then` / `else` / `end` vs `if X then end`). Both compile to the same
 behaviour; treat a round-trip diff as "inspect", not necessarily "broken".
 
-### 13.6 Short-circuit initializers (`local x = a or b`) - fixed 2026-11-08
+### 13.5 Using it
 
-The emitter used to drop the assignment and print the *condition* instead:
-
-```lua
--- bytecode shape:  local x = t[k] or t.Default
--- old output:      if _switch_table_[_switch_expression_] or _switch_case_ then
---                    _switch_case_(instance)          -- _switch_case_ is never assigned
+```
+py -3 tools/qdlua/lua51_decomp.py <chunk.luac> --lines
+py -3 tools/qdlua/lua51_decomp.py --scan <binary> <file_offset_hex>
 ```
 
-This is the idiom the QD compiler emits for its `switch` construct, so the
-lost initializer made every extracted switch read as a call to an undefined
-global. Two defects fed it:
+Add `--offset 0x...` when the chunk does not start at the beginning of the file.
+`--lines` is what a mod author wants: it makes the recovered source line up with
+the original `-- L<line>` numbers, so a decompiled script can be compared with
+the engine's own error messages.
 
-1. `cond_branch` (TEST/TESTSET) preferred the local's name as soon as its
-   scope started at the test instruction. But that register still holds the
-   *initializer value* at that pc; the name is not assigned yet. It now uses
-   `test_operand()`, which returns the tracked register value for a local that
-   starts exactly at `pc`.
-2. `emit_if` merged the short-circuit pairs into the `if` condition and
-   consumed the merge pc, where `declare` would have emitted `local x = ...`.
-   It now detects that the tested register becomes a local at the merge pc,
-   rebuilds the value from the pair operands (`or` when the first test jumps on
-   true, `and` when it jumps on false), and emits
-   `local name = <value>` before `if name then`.
+### 13.6 Short-circuit initializers (`local x = a or b`) - fixed 2026-11-08
 
-TESTSET was also misclassified: `run()` treated it as a value instruction only
-when `sbx == 0`, but sBx is meaningless for TEST/TESTSET and is never zero, so
-`emit_if` hijacked it and `step()`'s pending-merge branch was dead. TESTSET now
-always goes through `step()`, which produces `local x = a or b` /
-`local x = a and b` again.
-
-Validation (2026-11-08): `local x = a or b`, `local x = a and b`, `local x = a`,
-`if a or b`, and the four-way switch all round-trip correctly. All 18 extracted
-scripts that contained the broken switch idiom (44 sites, including
-`ZInterrogationDoor`, `ZInterrogationChair`, `ZChoice`, `Storyboard map`,
-`GM fGestionOptions`) now decompile to valid Lua with the case local declared
-and zero occurrences of the old pattern.
+`local x = a or b` / `local x = a and b` and the QD `switch` idiom now
+round-trip. The failure analysis and validation are in
+[`history/qdlua-defect-journal.md`](history/qdlua-defect-journal.md) S13.6.
 
 ### 13.7 Table constructors and duplicated calls - fixed 2026-11-09
 
-Two more defects surfaced when a whole shipped script (`ZInterrogationDoor`)
-was recompiled and its instruction stream diffed against the original. Both
-were silent at the source level: the output looked plausible and compiled.
-
-1. **SETLIST off-by-one.** `values(a, b, pc)` walks `b - 1` registers, which is
-   right for `CALL`/`RETURN` (B counts the function plus arguments) but wrong
-   for `SETLIST`, whose B *is* the element count. The last array element was
-   always dropped: `{ "a", "b", "c" }` became `{ "a", "b" }`, and the game's
-   `table.concat({ uuid, uuid })` sites became `table.concat({})`. `SETLIST`
-   now asks for `b + 1` values (`b == 0` still takes the count from the next
-   word).
-2. **`consumed()` only looked one instruction ahead.** When a call result was
-   used after some intervening `LOADK`s (the common
-   `f(..., g(...))` argument shape), the call was emitted both as a statement
-   *and* inline, so the callee ran twice. This duplicated
-   `CppCall(..., "GetCI")` at 4 sites, `CppCall(..., "GetVariableInt", ...)` at
-   6 sites, and - the dangerous one - `NewOS("", 4288, 6367/6370)`. `consumed()`
-   is now a forward liveness scan: it walks until the register is read
-   (consumed), overwritten, or the block ends, using a new `writes_reg()`
-   helper. `reads_reg(TESTSET)` was also corrected to read B only.
-
-Validation (2026-11-09): the recompiled `ZInterrogationDoor` was compared
-instruction-by-instruction with the shipped chunk. Both have 138 prototypes
-after the chunk wrapper and the injected helper; only 7 differ, all explained:
-4 are the intended flag injection (body, `IF.Test`, the `topJauge_Hanksave`
-case body, plus one upvalue-binding instruction in the switch table), 2 are
-unused-result calls compiled as 0 rather than 1 result (C=1 vs C=2, with no
-read of that register afterwards), and 1 is a constant-table reorder (same
-values, shifted indices). Decompiling the recompiled chunk reproduces the
-original source exactly except for the 3 injection hunks. The 18-script
-corpus still decompiles to valid Lua.
+`SETLIST` element counts and inline call reuse are fixed; rebuilt chunks are
+validated with `verify`. The defect analysis is in
+[`history/qdlua-defect-journal.md`](history/qdlua-defect-journal.md) S13.7.
 
 
 ### 13.8 Symbols: GUIDs and ids become names (2026-11-09)
@@ -614,8 +562,9 @@ numeric BigFile fileID, which is looked up as SEQUENCE.
   inside an accepted table are skipped.
 - A 64-byte record is `+0 u64 index`; then three slots of `u8 flag + 16-byte
   payload` at `+8`, `+25`, `+43`. Each payload holds two 8-byte ids in file
-  byte order. The last 4 bytes of the record are padding. A non-zero flag means
-  the slot is in use.
+  byte order. The last 4 bytes of the record are padding. The flag byte is the
+  fallback value used only when the slot has no expression; it is not a
+  presence bit.
 - `find` searches both orientations (file order and reversed) and prints the
   offsets, which is how patch targets are confirmed; `hex` dumps raw bytes.
 
@@ -636,26 +585,9 @@ all - the reason the shipped condition never completes.
 
 ### 13.11 Chunk-wrapper detection and multi-result declarations (2026-11-09)
 
-Two more defects, both found by the new self-test:
-
-1. **The chunk wrapper was matched too loosely.** Shipped chunks begin with
-   `CLOSURE 0 0; CALL 0 1 1; RETURN` and the decompiler unwraps them. The test
-   was "starts with CLOSURE and has at most four instructions", which also
-   matches a genuine main chunk such as
-   `local function f(a) if a then end end` (`CLOSURE 0 0; RETURN`). That chunk
-   was decompiled as the *closure body* instead of the chunk. The wrapper test
-   now also requires the following `CALL` with `A == 0`. The same fix is in
-   `verify.py`, which strips the wrapper before comparing trees.
-2. **`local a, b = f()` dropped `b`.** The call stores a `Multi` in `R[a]` and
-   nothing in `R[b]`, so `declare` emitted `local a, b` and then `a = f()` -
-   `b` always nil. It now detects a `Multi` initializer whose following locals
-   have no value and emits a single `local a, b = f()`, letting Lua assign the
-   extra results. Assignments to *existing* locals are still lossy (13.4).
-
-Validation: `local function f(a) if a then end end` now decompiles to the
-function (was empty), and `local a, b = f()` keeps both names. The shipped
-`ZInterrogationDoor` source is byte-identical to the previous decompile apart
-from the injection hunks.
+The wrapper test now requires `CALL A == 0`, and `local a, b = f()` keeps both
+names. The defect analysis is in
+[`history/qdlua-defect-journal.md`](history/qdlua-defect-journal.md) S13.11.
 
 ### 13.12 Self-test (2026-11-09)
 
@@ -689,45 +621,9 @@ chunk.
 
 ### 13.13 Return epilogues and empty else branches (2026-11-10)
 
-The annotation self-test compiles the decompiled output, and that caught a
-construct the text-only checks missed: `return` was emitted twice.
-
-```lua
-return CppCall(...)        -- from TAILCALL
-return CppCall, ...        -- from the RETURN that follows TAILCALL
-```
-
-`return f(x)` compiles to `TAILCALL` plus a `RETURN`, and every function ends
-with `RETURN 0 1`. Both trailing returns are unreachable, but Lua 5.1 requires
-`return` to be the last statement of its block, so the source was a syntax
-error (`luac -p`: `'end' expected ... near 'return'`). `run()` now drops a
-`RETURN` that directly follows `TAILCALL` or another `RETURN`; the existing
-TAILCALL handler already prints the return.
-
-One cosmetic asymmetry also remained in `roundtrip`: a guard whose branches
-were both empty rendered as three lines in the first pass and one line in the
-second (`if cond then` / `else` / `end` vs `if cond then end`). `emit_if` now
-collapses that layout to the one-line form, so the sole remaining round-trip
-noise is comparison operand order (`x > 0` vs `0 < x`), which is equivalent
-Lua.
-
-Validation: `selftest` 16/16; the 18-script corpus still decompiles to valid
-Lua (all `broken=0`); the 24-chunk round-trip sample is unchanged in pass/fail
-counts while one script's diff shrank from 13 to 8 lines; and the shipped
-`ZInterrogationDoor` source still differs from a fresh decompile only by the
-three injection hunks.
-
-### 13.5 Using it
-
-```
-py -3 tools/qdlua/lua51_decomp.py <chunk.luac> --lines
-py -3 tools/qdlua/lua51_decomp.py --scan <binary> <file_offset_hex>
-```
-
-Add `--offset 0x...` when the chunk does not start at the beginning of the file.
-`--lines` is what a mod author wants: it makes the recovered source line up with
-the original `-- L<line>` numbers, so a decompiled script can be compared with
-the engine's own error messages.
+Trailing `RETURN` after `TAILCALL`/`RETURN` is dropped and empty two-branch
+guards collapse to one line. The defect analysis is in
+[`history/qdlua-defect-journal.md`](history/qdlua-defect-journal.md) S13.13.
 
 ## 14. M5 - the replace-a-chunk spike (done: a shipped chunk runs our build)
 

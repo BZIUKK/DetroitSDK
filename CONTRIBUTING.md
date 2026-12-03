@@ -32,6 +32,8 @@ python tools/qdlua/qdlua.py selftest
 bash tools/check_lua_syntax.sh
 ```
 
+On Windows, use `py -3` in place of `python`.
+
 `check_lua_syntax.sh` needs `luac` from the vendored Lua 5.1.5 build; the
 `qdlua` self-test needs the float-ABI `luac` (`tools/build_luac_float.ps1` on
 Windows, or set `DBH_LUAC` to a path). See [`docs/qdlua-tool.md`](docs/qdlua-tool.md).

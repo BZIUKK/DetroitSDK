@@ -127,20 +127,14 @@ Version history, newest first. Current state and open work live in
 - **0.12.6 (workshop)** - **namespace primitives that mods were writing by
   hand.** `DBH.Perf.GetTimeMs()` (monotonic, frame-rate independent),
   `DBH.LogRate(key, ms, fmt, ...)`, `DBH.Mem.Valid/At/ReadU64At/ReadF32At/
-  ScanQword/WriteMat4`, `DBH.File.Exists/Delete`, `DBH.Input.NumLock/Twin/Held`,
-  `DBH.Config.Load/Save/Template`, and `DBH.OnUnload(fn)`. `ScanQword` is the
-  bounded counterpart to `FindVtable` (the caller states the range, capped at
-  64 MB, holes skipped); `Config.Load` coerces values to the default's type and
-  writes a commented template on first run; `OnUnload` is dispatch-owned
-  teardown, run by `ClearModCallbacks` before a reload or removal drops the
-  mod's chunk, with CppCall fault recovery and per-mod attribution. The boot
-  chunk now pushes 46 closures. `mods/freecam.lua` was rewritten onto all of
-  it (no per-frame table allocation, time-based calibration and logging, twin
-  handling via `Input.Twin`). `mods/ps_buttons.lua` dropped its `ps_buttons.cfg`:
-  settings are hardcoded (target=PS4, poll=250ms, wall-clock); it relies on
-  `DBH.SetGlobalVariable` with no external file. Undocumented script features
-  now recorded: `DBH.Config.Template`, `DBH.Input.NumLock/Twin/Held`,
-  `DBH.Mem.ScanQword`; `freecam.cfg` stays for bind customization.
+  ScanQword/WriteMat4`, `DBH.File.Exists/Delete`, and
+  `DBH.Input.NumLock/Twin/Held`. `ScanQword` is the bounded counterpart to
+  `FindVtable` (the caller states the range, capped at 64 MB, holes skipped).
+  The boot chunk now pushes 46 closures. `mods/freecam.lua` was rewritten onto
+  all of it (no per-frame table allocation, time-based calibration and logging,
+  twin handling via `Input.Twin`). Undocumented script features now recorded:
+  `DBH.Input.NumLock/Twin/Held`, `DBH.Mem.ScanQword`; `freecam.cfg` stays for
+  bind customization.
 
 - **0.12.5** — **`mods/freecam.lua` cleaned up** (default `calibrate = false`, no per-frame table allocation), `DBH.Perf` added `GetFrameTimeMs()/GetFps()`, `mods/ps_buttons.lua` removed its `ps_buttons.cfg` — settings are now hardcoded (target=0 PS4, poll interval 250ms, wall-clock). `DBH.Config` primitives (`Load`/`Save`/`Template`) now available for mods that keep a cfg (`freecam.cfg`); `DBH.OnUnload` dispatches teardown before reload/removal drops the chunk.
 - **0.12.4** — **camera readiness is identity-validated.** The 0.12.3 gate

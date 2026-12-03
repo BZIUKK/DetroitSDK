@@ -1,6 +1,6 @@
 // DXGI_Helper.dll proxy — Phase 2 seamless injection path.
 //
-// Install (see docs/phase2-injection.md and tools/install_proxy.ps1):
+// Install (see docs/history/phase2-injection.md and tools/install_proxy.ps1):
 //   1. rename the original  game\DXGI_Helper.dll -> game\DXGI_Helper_orig.dll
 //   2. copy this build        -> game\DXGI_Helper.dll
 //   3. copy DBHook.dll        -> game\DBHook.dll

@@ -13,7 +13,7 @@ offline single-player only.
 
 Doc map: `docs/status.md` (current state), `docs/hooks.md` (hook framework),
 `docs/history/phase0-baseline.md` (tooling/version-key baseline), `docs/script-model.md`
-(scripting/frame model), `docs/phase2-injection.md` (injection + bootstrap),
+(scripting/frame model), `docs/history/phase2-injection.md` (injection + bootstrap),
 `docs/lua-api-surface.md` (observed Lua surface), `docs/bigfile-scripts.md`
 (shipped-script extraction), `docs/qdlua-tool.md` (script toolchain plan),
 `docs/history/code-audit.md` (repository audit), and
