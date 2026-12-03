@@ -54,11 +54,15 @@ std::uint64_t SeqPatchAppliedCount();
 std::size_t SeqPatchRuleCount();
 
 // Rule registration. `owner` is the loading mod's name (`DBH._loading`), or
-// "ini" for `seq_subst`. A pattern rule rewrites every matching run of bytes
-// in any stream; an offset rule rewrites only inside a stream whose total size
-// equals `stream_size`, at the fixed logical `offset`. Both verify `from`
-// before writing `to`, so a size collision cannot corrupt another resource.
-// Returns false on an invalid rule or when the fixed table is full.
+// "ini" for `seq_subst`; calls outside a mod (empty owner) are owned by the
+// reserved "<console>" name. Owners of 128 bytes or more are rejected so unload
+// can match every rule exactly. A pattern rule rewrites every matching run of bytes in
+// any stream; an offset rule rewrites only inside a stream whose total size
+// equals `stream_size`, at the fixed logical `offset`. Every rewritten byte is
+// checked against the corresponding `from` byte first; offset rules may span
+// separate reads, so this verification is per byte rather than one atomic
+// whole-run check. The stream-size + offset anchor keeps a size collision from
+// selecting unrelated bytes. Returns false on an invalid rule or a full table.
 bool SequenceAddPattern(const std::uint8_t* from, const std::uint8_t* to,
                         std::size_t size, const char* owner);
 bool SequenceAddOffset(std::uint32_t stream_size, std::uint32_t offset,

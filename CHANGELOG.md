@@ -5,6 +5,22 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.5** — **event and rule-lifecycle hardening.** The event bus now
+  publishes immutable subscriber snapshots through `std::shared_ptr` with atomic
+  load/store, so a publish no longer takes the registry mutex, copies the
+  subscriber table, or retries on concurrent registration; `Event*` is
+  documented as callback-lifetime only. The `lua_load` substitution table stores
+  replacement bytes in a shared buffer and hands a reference to the detour,
+  retries a failed lazy load on the next matching chunk, opens paths as UTF-8,
+  and rejects overlong owners; chunk-name decoding is one `size_t`-aware helper
+  shared by the trace and substitution probe. `seq_patch` snapshots are now
+  reference-counted instead of leaked, `PublishLocked` clamps the rule count,
+  handler scratch allocation is non-throwing, and rewrite logging moved outside
+  the guarded region. Both rule modules use 128-byte exact-match owner fields
+  (`<console>` for console calls) and document per-byte offset verification.
+  Tests now cover publish-time subscription, owner limits, and Lua chunk-name
+  parsing; `dbh_tests` reports 245 checks.
+
 - **0.14.4** — **runtime lifecycle, core safety, and documentation truth.** This
   release bundles the runtime work that landed after `v0.14.3` with the current
   core and docs pass. The runtime now resolves every `TargetVersion` anchor once

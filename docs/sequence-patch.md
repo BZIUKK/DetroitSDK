@@ -39,7 +39,7 @@ ahead window as a belt-and-braces path.
 Both detours are plain function-entry detours and are MSVC-safe. They are
 installed whenever the anchors resolve and `seq_patch` is not `0` — even with
 zero rules — because mods load **after** hooks. With no rules the hot read path
-is one atomic pointer load plus the trampoline call.
+is one atomic snapshot load plus the trampoline call.
 
 ## 2. Rule kinds
 
@@ -53,14 +53,21 @@ A rule is one of:
   record, because the parser reads the ids 4 bytes at a time. The stream size
   identifies the resource; the offset pins the field.
 
-Both verify `from` before writing `to`. A stream that merely happens to share
-the size is left untouched, and a pattern that does not match is not rewritten.
-This is why an 8-byte dead-id rule is safe here even though the same id also
-occurs in an expression-definition bank (`BigFile_PC.dat` 0x23a603b).
+Every rewritten byte is checked against the corresponding `from` byte first.
+Offset rules are anchored by the stream's total size, so a different resource
+(including the expression bank, which has a different size) is not considered
+at all. Because the parser may read an 8-byte field in two 4-byte pieces, this
+verification is per byte rather than one atomic whole-run check: a same-size
+stream whose leading bytes match but whose remaining bytes do not can be
+partially rewritten. Pattern rules avoid that caveat because they require the
+whole run in one read. This is why an 8-byte dead-id rule is safe here even
+though the same id also occurs in an expression-definition bank
+(`BigFile_PC.dat` 0x23a603b).
 
 Limits: 16 rules per session, 256 bytes per `from`/`to` pattern. Rules are
 immutable snapshots read lock-free by the loader threads; changing the set
-builds a new snapshot and publishes it with one release store.
+builds a new snapshot and publishes it with one release store. The previous
+snapshot is freed once the last in-flight reader releases it.
 
 ## 3. Lua API
 
@@ -78,7 +85,10 @@ values above 2^24 if exactness matters (177086 is exact).
 Rules are owned by the mod named in `DBH._loading` (the loader sets it before
 running a mod's chunk, and it is also set while its callbacks run). Unloading or
 reloading that mod releases its rules via `SequenceReleaseOwner`, called from
-`ClearModCallbacks`. A mod can also call `Clear()` itself.
+`ClearModCallbacks`. A mod can also call `Clear()` itself. Owner names are
+limited to 127 bytes; calls made outside a mod use the reserved `<console>`
+owner, and a longer name is rejected so every stored rule can always be released
+by exact match.
 
 The THANKS example that motivated this API needs no rule at all: its shipped
 record already means "visible, locked until `bHankHelpedInterrogation` is true".
@@ -145,11 +155,12 @@ Measured offline (`out/police/bench_seq_patch.cpp`, 300k calls, single thread):
 | one offset rule | ~16 ns/call |
 | no rules | ~6 ns/call |
 
-The hot path never takes a lock, allocates, or calls `VirtualQuery`. The
+Matching never takes a lock, allocates, or calls `VirtualQuery`. The
 destination buffer was filled by the engine's own copy and is committed by
-definition. The rare handler-entry path validates the ring window against
-committed memory before scanning, the same clamp that prevents the 2026-11-04
-crash.
+definition. A rewrite is counted and logged after `GuardRun` returns (and the
+log is rate-limited), so logging cannot hold a lock inside the recovery region.
+The rare handler-entry path validates the ring window against committed memory
+before scanning, the same clamp that prevents the 2026-11-04 crash.
 
 ## 6. Implementation map
 

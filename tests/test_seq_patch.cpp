@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "check.h"
 #include "seq_patch.h"
@@ -27,6 +28,24 @@ void RunSeqPatchTests() {
   CHECK(!SequenceAddOffset(0, 0x20, from, to, sizeof(from), "unit-test"));
   CHECK(!SequenceAddOffset(0x10, 0x20, from, to, sizeof(from), "unit-test"));
   CHECK(!SequenceAddOffset(0x10, 0x10, from, to, sizeof(from), "unit-test"));
+  CHECK_EQ(SeqPatchRuleCount(), base + 2);
+
+  // Owner names must fit the 128-byte field; an overlong name is refused rather
+  // than truncated, so its rules can always be released by exact match.
+  const std::string max_owner(127, 'a');
+  CHECK(SequenceAddPattern(from, to, sizeof(from), max_owner.c_str()));
+  CHECK_EQ(SeqPatchRuleCount(), base + 3);
+  CHECK_EQ(SequenceReleaseOwner(max_owner.c_str()), std::size_t{1});
+  CHECK_EQ(SeqPatchRuleCount(), base + 2);
+  const std::string too_long_owner(128, 'b');
+  CHECK(!SequenceAddPattern(from, to, sizeof(from), too_long_owner.c_str()));
+  CHECK_EQ(SeqPatchRuleCount(), base + 2);
+
+  // Calls outside a mod pass an empty owner; it maps to the reserved
+  // "<console>" owner and can be released by the same empty name.
+  CHECK(SequenceAddPattern(from, to, sizeof(from), nullptr));
+  CHECK_EQ(SeqPatchRuleCount(), base + 3);
+  CHECK_EQ(SequenceReleaseOwner(""), std::size_t{1});
   CHECK_EQ(SeqPatchRuleCount(), base + 2);
 
   // Releasing one owner leaves every other owner's rules alone.

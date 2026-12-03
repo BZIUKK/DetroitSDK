@@ -7,8 +7,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -19,7 +19,7 @@
 #include "guard.h"
 #include "hooks.h"
 #include "log.h"
-#include "process_util.h"
+#include "lua_chunk.h"
 
 namespace dbh {
 namespace {
@@ -78,50 +78,18 @@ const char* TraceFilter() {
   return filter.c_str();
 }
 
-char AsciiLower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
-
-bool ContainsCI(const char* hay, const char* needle) {
-  if (needle[0] == '\0') return true;
-  for (; *hay != '\0'; ++hay) {
-    const char* h = hay;
-    const char* n = needle;
-    while (*h != '\0' && *n != '\0' && AsciiLower(*h) == AsciiLower(*n)) {
-      ++h;
-      ++n;
-    }
-    if (*n == '\0') return true;
-  }
-  return false;
-}
-
 void TraceLuaLoad(void* data, const char* chunkname) {
   const LoadSView* ls = static_cast<const LoadSView*>(data);
   const char* src = ls != nullptr ? ls->s : nullptr;
   const std::size_t len = ls != nullptr ? ls->size : 0;
 
   char name[160];
-  name[0] = '\0';
   bool binary = false;
-  if (src != nullptr && len >= 16 && static_cast<unsigned char>(src[0]) == 0x1b && src[1] == 'L' &&
-      src[2] == 'u' && src[3] == 'a') {
-    // Standard Lua 5.1 binary chunk: 12-byte header, then a size_t-prefixed
-    // source string (sizeof(size_t) == 4 for this VM). The stored length
-    // includes the trailing NUL.
-    binary = true;
-    std::uint32_t slen = 0;
-    std::memcpy(&slen, src + 12, sizeof(slen));
-    if (slen > 0 && static_cast<std::size_t>(12) + 4 + slen <= len) {
-      const std::size_t copy = slen < sizeof(name) - 1 ? slen : sizeof(name) - 1;
-      std::memcpy(name, src + 16, copy);
-      name[copy] = '\0';
-    }
-  } else if (chunkname != nullptr) {
-    std::snprintf(name, sizeof(name), "%s", chunkname);
-  }
+  LuaChunkName(src, len, chunkname, name, sizeof(name), &binary);
 
   const char* filter = TraceFilter();
   if (filter[0] != '\0') {
-    if (!ContainsCI(name, filter)) return;  // watch one script, uncapped
+    if (!ContainsCaseInsensitive(name, filter)) return;  // watch one script, uncapped
   } else {
     if (!binary) return;  // skip the dynamic SCRIPT_EXPRESSION_* noise
     const std::uint64_t idx = g_lua_load_logged.fetch_add(1, std::memory_order_relaxed);
@@ -145,9 +113,8 @@ struct TraceBody {
 };
 
 void RunTrace(void* ctx) {
-  // Installed for subst even when trace_scripts=0; the trace body must honor
-  // the switch itself or the subst install re-enables the log flood silently.
-  if (!TraceEnabled()) return;
+  // Only reached when the detour saw TraceEnabled(); the body itself must not
+  // re-read the config (it used to do that on every traced load).
   TraceBody* b = static_cast<TraceBody*>(ctx);
   TraceLuaLoad(b->data, b->chunkname);
 }
@@ -165,12 +132,13 @@ constexpr std::size_t kMaxSubstBytes = 64u * 1024u * 1024u;
 struct SubstRule {
   char match[96];
   char path[480];
-  char owner[64];
-  char* data;
-  std::size_t size;
-  bool loaded;
-  bool ok;
-  bool active;
+  char owner[128];
+  bool ok;       // bytes are present
+  bool active;   // slot belongs to a live rule
+  bool warned;   // one failure has been logged; retries stay quiet
+  // Shared with any in-flight lua_load, so releasing a rule on mod unload
+  // cannot free the bytes under the engine. No per-load copy is needed.
+  std::shared_ptr<const std::vector<char>> bytes;
 };
 
 SubstRule g_subst[kMaxSubstRules];
@@ -218,19 +186,18 @@ void ParseSubstRules() {
       const char* path = eq + 1;
       if (pattern[0] != '\0' && path[0] != '\0') {
         SubstRule& r = g_subst[g_subst_count];
-        std::snprintf(r.match, sizeof(r.match), "%s", pattern);
-        std::snprintf(r.path, sizeof(r.path), "%s", path);
-        std::snprintf(r.owner, sizeof(r.owner), "%s", "ini");
         if (std::strlen(pattern) >= sizeof(r.match) ||
             std::strlen(path) >= sizeof(r.path)) {
-          LogWarn("subst: rule pattern/path too long; truncated to fit.");
+          LogWarn("subst: rule pattern/path too long; rule ignored.");
+        } else {
+          std::snprintf(r.match, sizeof(r.match), "%s", pattern);
+          std::snprintf(r.path, sizeof(r.path), "%s", path);
+          std::snprintf(r.owner, sizeof(r.owner), "%s", "ini");
+          r.ok = false;
+          r.warned = false;
+          r.active = true;
+          ++g_subst_count;
         }
-        r.data = nullptr;
-        r.size = 0;
-        r.loaded = false;
-        r.ok = false;
-        r.active = true;
-        ++g_subst_count;
       }
     }
     *end = sep;
@@ -252,84 +219,87 @@ bool SubstEnabled() {
   return false;
 }
 
+// Opens a UTF-8 path (the Lua API resolves mod paths as UTF-8) without going
+// through the process ANSI code page.
+HANDLE OpenFileUtf8(const char* path) {
+  const int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+  if (wlen <= 0) return INVALID_HANDLE_VALUE;
+  std::wstring wide(static_cast<std::size_t>(wlen), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, path, -1, &wide[0], wlen);
+  return CreateFileW(wide.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                     FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
 bool LoadSubstRule(SubstRule& r) {
-  if (r.loaded) return r.ok;
-  r.loaded = true;
-  HANDLE h = CreateFileA(r.path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (r.ok) return true;
+  // A failed attempt is retried on the next matching load: authors often
+  // register a rule and write the .luac while the game is running.
+  r.ok = false;
+  r.bytes.reset();
+
+  HANDLE h = OpenFileUtf8(r.path);
   if (h == INVALID_HANDLE_VALUE) {
-    LogWarn("subst: cannot open \"%s\" (error %lu).", r.path, GetLastError());
+    if (!r.warned) {
+      LogWarn("subst: cannot open \"%s\" (error %lu); will retry.", r.path, GetLastError());
+      r.warned = true;
+    }
     return false;
   }
   LARGE_INTEGER sz;
   if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 ||
       static_cast<unsigned long long>(sz.QuadPart) > kMaxSubstBytes) {
-    LogWarn("subst: \"%s\" has an unsupported size.", r.path);
+    if (!r.warned) {
+      LogWarn("subst: \"%s\" has an unsupported size.", r.path);
+      r.warned = true;
+    }
     CloseHandle(h);
     return false;
   }
   const std::size_t size = static_cast<std::size_t>(sz.QuadPart);
-  char* buf = static_cast<char*>(std::malloc(size));
-  if (buf == nullptr) {
+  std::shared_ptr<std::vector<char>> buf;
+  try {
+    buf = std::make_shared<std::vector<char>>(size);
+  } catch (const std::bad_alloc&) {
     LogWarn("subst: out of memory for \"%s\".", r.path);
     CloseHandle(h);
     return false;
   }
   DWORD got = 0;
-  const BOOL read = ReadFile(h, buf, static_cast<DWORD>(size), &got, nullptr);
+  const BOOL read = ReadFile(h, buf->data(), static_cast<DWORD>(size), &got, nullptr);
   CloseHandle(h);
   if (!read || got != size) {
-    LogWarn("subst: short read on \"%s\".", r.path);
-    std::free(buf);
+    if (!r.warned) {
+      LogWarn("subst: short read on \"%s\".", r.path);
+      r.warned = true;
+    }
     return false;
   }
-  if (size < 16 || static_cast<unsigned char>(buf[0]) != 0x1b || buf[1] != 'L' || buf[2] != 'u' ||
-      buf[3] != 'a') {
-    LogWarn("subst: \"%s\" is not a Lua binary chunk.", r.path);
-    std::free(buf);
+  if (size < 16 || static_cast<unsigned char>((*buf)[0]) != 0x1b || (*buf)[1] != 'L' ||
+      (*buf)[2] != 'u' || (*buf)[3] != 'a') {
+    if (!r.warned) {
+      LogWarn("subst: \"%s\" is not a Lua binary chunk.", r.path);
+      r.warned = true;
+    }
     return false;
   }
-  r.data = buf;
-  r.size = size;
+  r.bytes = buf;
   r.ok = true;
   LogInfo("subst: loaded \"%s\" (%zu bytes) for pattern \"%s\".", r.path, size, r.match);
   return true;
 }
 
-// Name of the chunk being loaded, from the binary header or the loader's name.
-void DescribeChunk(const char* src, std::size_t len, const char* chunkname, char* name,
-                   std::size_t cap, bool* binary) {
-  name[0] = '\0';
-  *binary = false;
-  if (src != nullptr && len >= 16 && static_cast<unsigned char>(src[0]) == 0x1b && src[1] == 'L' &&
-      src[2] == 'u' && src[3] == 'a') {
-    *binary = true;
-    std::uint32_t slen = 0;
-    std::memcpy(&slen, src + 12, sizeof(slen));
-    if (slen > 0 && static_cast<std::size_t>(12) + 4 + slen <= len) {
-      const std::size_t copy = slen < cap - 1 ? slen : cap - 1;
-      std::memcpy(name, src + 16, copy);
-      name[copy] = '\0';
-    }
-  } else if (chunkname != nullptr) {
-    std::snprintf(name, cap, "%s", chunkname);
-  }
-}
-
 // Finds the first active rule matching `name`, ensures its bytes are loaded, and
-// copies them into `out` while the mutex is held. Handing out a copy (rather
-// than the slot pointer) means a concurrent mod unload/reload cannot free the
-// buffer while lua_load is reading it: release and slot reuse both happen under
-// the same mutex. Returns false if no rule matches.
-bool MatchSubstRuleCopy(const char* name, std::vector<char>& out, char* path_out,
-                        std::size_t path_cap) {
+// returns them through a shared_ptr while the mutex is held. A concurrent mod
+// unload may reset the slot, but the in-flight load keeps its own reference.
+bool MatchSubstRule(const char* name, std::shared_ptr<const std::vector<char>>& out,
+                    char* path_out, std::size_t path_cap) {
   std::lock_guard<std::mutex> lock(g_subst_mutex);
   ParseSubstRules();
   for (int i = 0; i < g_subst_count; ++i) {
     if (!g_subst[i].active) continue;
-    if (!ContainsCI(name, g_subst[i].match) || !LoadSubstRule(g_subst[i])) continue;
-    if (g_subst[i].data == nullptr || g_subst[i].size == 0) continue;
-    out.assign(g_subst[i].data, g_subst[i].data + g_subst[i].size);
+    if (!ContainsCaseInsensitive(name, g_subst[i].match) || !LoadSubstRule(g_subst[i])) continue;
+    if (!g_subst[i].bytes || g_subst[i].bytes->empty()) continue;
+    out = g_subst[i].bytes;
     if (path_out != nullptr && path_cap != 0) {
       std::snprintf(path_out, path_cap, "%s", g_subst[i].path);
     }
@@ -353,20 +323,40 @@ void RunSubstProbe(void* ctx) {
   SubstProbe* p = static_cast<SubstProbe*>(ctx);
   const LoadSView* ls = static_cast<const LoadSView*>(p->data);
   if (ls == nullptr || ls->s == nullptr || ls->size < 16 || ls->size > kMaxSubstBytes) return;
-  bool binary = false;
-  DescribeChunk(ls->s, ls->size, p->chunkname, p->name, sizeof(p->name), &binary);
+  LuaChunkName(ls->s, ls->size, p->chunkname, p->name, sizeof(p->name), nullptr);
   p->size = ls->size;
   p->have_name = p->name[0] != '\0';
 }
 
+// Calls made outside a mod (the Lua API passes an empty owner) are attributed
+// to a reserved name no mod file can use, so they can still be released.
+const char* NormalizeOwner(const char* owner) {
+  return (owner == nullptr || owner[0] == '\0') ? "<console>" : owner;
+}
+
+}  // namespace
+
 // Registers a mod-owned replacement. Called on the Lua thread; the slot is
 // reused after the owning mod unloads, so a reload cycle does not exhaust the
 // table. The path is already absolute (resolved under <game>\mods).
-bool ScriptsAddReplaceImpl(const char* owner, const char* match, const char* path) {
-  if (owner == nullptr || match == nullptr || path == nullptr) return false;
+bool ScriptsAddReplace(const char* owner, const char* match, const char* path) {
+  if (match == nullptr || path == nullptr) return false;
+  const char* owner_name = NormalizeOwner(owner);
+  const std::size_t owner_len = std::strlen(owner_name);
+  if (owner_len >= sizeof(g_subst[0].owner)) {
+    LogWarn("subst: owner name is too long (max %zu); rule rejected.",
+            sizeof(g_subst[0].owner) - 1);
+    return false;
+  }
   if (match[0] == '\0' || path[0] == '\0') return false;
   std::lock_guard<std::mutex> lock(g_subst_mutex);
   ParseSubstRules();
+  if (std::strlen(match) >= sizeof(g_subst[0].match) ||
+      std::strlen(path) >= sizeof(g_subst[0].path)) {
+    LogWarn("subst: rule for '%s' is too long (match max %zu, path max %zu); rejected.",
+            owner_name, sizeof(g_subst[0].match) - 1, sizeof(g_subst[0].path) - 1);
+    return false;
+  }
   int slot = -1;
   for (int i = 0; i < g_subst_count; ++i) {
     if (!g_subst[i].active) {
@@ -376,59 +366,49 @@ bool ScriptsAddReplaceImpl(const char* owner, const char* match, const char* pat
   }
   if (slot < 0) {
     if (g_subst_count >= kMaxSubstRules) {
-      LogWarn("subst: cannot register a rule for '%s'; the table is full (%d).", owner,
+      LogWarn("subst: cannot register a rule for '%s'; the table is full (%d).", owner_name,
               kMaxSubstRules);
       return false;
     }
     slot = g_subst_count++;
   }
   SubstRule& r = g_subst[slot];
-  std::free(r.data);
-  r.data = nullptr;
-  r.size = 0;
+  r.bytes.reset();
   std::snprintf(r.match, sizeof(r.match), "%s", match);
   std::snprintf(r.path, sizeof(r.path), "%s", path);
-  std::snprintf(r.owner, sizeof(r.owner), "%s", owner);
-  r.loaded = false;
+  std::snprintf(r.owner, sizeof(r.owner), "%s", owner_name);
   r.ok = false;
+  r.warned = false;
   r.active = true;
   RefreshSubstActiveLocked();
-  LogInfo("subst: \"%s\" registered by '%s' (path \"%s\").", match, owner, path);
+  LogInfo("subst: \"%s\" registered by '%s' (path \"%s\").", match, owner_name, path);
   return true;
 }
 
-void ScriptsReleaseOwnerImpl(const char* owner) {
-  if (owner == nullptr || owner[0] == '\0') return;
+void ScriptsReleaseOwner(const char* owner) {
+  const char* target = NormalizeOwner(owner);
   // `script_subst` rules are process-lifetime configuration, never a mod's to
   // drop; only a mod literally named "ini" could otherwise reach them.
-  if (std::strcmp(owner, "ini") == 0) return;
+  if (std::strcmp(target, "ini") == 0) return;
   std::lock_guard<std::mutex> lock(g_subst_mutex);
   ParseSubstRules();
   int removed = 0;
   for (int i = 0; i < g_subst_count; ++i) {
     SubstRule& r = g_subst[i];
-    if (!r.active || std::strncmp(r.owner, owner, sizeof(r.owner)) != 0) continue;
-    std::free(r.data);
-    r.data = nullptr;
-    r.size = 0;
-    r.loaded = false;
+    // Exact compare: registration rejects overlong owners, so truncation can
+    // never leave a rule that its own mod cannot release.
+    if (!r.active || std::strcmp(r.owner, target) != 0) continue;
+    r.bytes.reset();
     r.ok = false;
+    r.warned = false;
     r.active = false;
     ++removed;
   }
   if (removed > 0) {
     RefreshSubstActiveLocked();
-    LogInfo("subst: released %d rule(s) owned by '%s'.", removed, owner);
+    LogInfo("subst: released %d rule(s) owned by '%s'.", removed, target);
   }
 }
-
-}  // namespace
-
-bool ScriptsAddReplace(const char* owner, const char* match, const char* path) {
-  return ScriptsAddReplaceImpl(owner, match, path);
-}
-
-void ScriptsReleaseOwner(const char* owner) { ScriptsReleaseOwnerImpl(owner); }
 
 extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chunkname) {
   g_lua_load_count.fetch_add(1, std::memory_order_relaxed);
@@ -437,6 +417,13 @@ extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chun
     GuardRun(&RunTrace, &tb);
   }
   auto fn = reinterpret_cast<LuaLoadFn>(g_lua_load_trampoline);
+  if (fn == nullptr) {
+    // HookInstall writes the trampoline before enabling the detour, so this is
+    // unreachable outside a failed install. Report a load error rather than
+    // calling a null pointer.
+    LogError("lua_load detour has no trampoline; chunk dropped");
+    return 4;  // LUA_ERRSYNTAX
+  }
 
   // M5: optional substitution at the load path (DBH_SCRIPT_SUBST). With no
   // active rule this must not touch `data` at all: the reader layout is only
@@ -448,10 +435,10 @@ extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chun
     probe.chunkname = chunkname;
     GuardRun(&RunSubstProbe, &probe);
     if (probe.have_name) {
-      std::vector<char> repl_bytes;
+      std::shared_ptr<const std::vector<char>> repl_bytes;
       char repl_path[480] = {0};
-      if (MatchSubstRuleCopy(probe.name, repl_bytes, repl_path, sizeof(repl_path))) {
-        LoadSView repl{repl_bytes.data(), repl_bytes.size()};
+      if (MatchSubstRule(probe.name, repl_bytes, repl_path, sizeof(repl_path))) {
+        LoadSView repl{repl_bytes->data(), repl_bytes->size()};
         LogInfo("subst: \"%s\" bytes=%zu -> %zu (%s)", probe.name, probe.size, repl.size,
                 repl_path);
         return fn(L, reader, &repl, chunkname);
@@ -460,7 +447,6 @@ extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chun
   }
   return fn(L, reader, data, chunkname);
 }
-
 
 bool TraceScriptsEnabled() { return TraceEnabled(); }
 bool SubstConfigured() { return SubstEnabled(); }

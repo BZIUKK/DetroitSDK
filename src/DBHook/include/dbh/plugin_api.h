@@ -52,6 +52,8 @@ typedef struct DBH_Event {
   void* data;     /* event-specific pointer (scheduler, lua_State*, ...) */
 } DBH_Event;
 
+/* `ev` is owned by the host and is valid only for the duration of this call.
+ * Copy any fields you need to keep; do not store the pointer. */
 typedef void (*DBH_EventFn)(const DBH_Event* ev, void* user);
 
 /* Host services handed to the plugin. Calling any of these from an event

@@ -10,6 +10,8 @@ add_executable(dbh_tests
   test_event_bus.cpp
   test_config.cpp
   test_seq_patch.cpp
+  test_lua_chunk.cpp
+  test_script_trace.cpp
   test_game_state.cpp
   test_process_util.cpp
   test_version_db.cpp
@@ -17,6 +19,7 @@ add_executable(dbh_tests
   stubs.cpp
   ../src/DBHook/src/event/event_bus.cpp
   ../src/DBHook/src/event/seq_patch.cpp
+  ../src/DBHook/src/event/script_trace.cpp
   ../src/DBHook/src/core/config.cpp
   ../src/DBHook/src/core/cppcall_diag.cpp
   ../src/DBHook/src/core/cppcall_owner.cpp

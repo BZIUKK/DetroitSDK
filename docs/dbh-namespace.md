@@ -383,10 +383,13 @@ DBH.Scripts.Replace(match, path)   -- path relative to <game>\mods
 
 `match` is a case-insensitive substring of the chunk's embedded source name
 (`{tag}Human Name`); `path` points at a Lua binary chunk built by
-`tools/build_luac_float.ps1` (for example `"SomeMod/some_script.luac"`). The file
-is loaded lazily on the first matching `lua_load`, exactly like an ini rule. The
-rule is owned by the calling mod and freed on unload/reload
-(`ScriptsReleaseOwner` in `ClearModCallbacks`).
+`tools/build_luac_float.ps1` (for example `"SomeMod/some_script.luac"`). The
+path is UTF-8. The file is loaded lazily on the first matching `lua_load`,
+exactly like an ini rule; a failed load (missing file, bad header) is retried on
+the next match, so writing the file while the game is running works. The rule is
+owned by the calling mod and freed on unload/reload (`ScriptsReleaseOwner` in
+`ClearModCallbacks`); owner names longer than 127 bytes are rejected so release
+can always match exactly.
 
 **Caution:** replacing a shipped script only works if the replacement chunk is
 behaviourally equivalent to the original. A chunk rebuilt from

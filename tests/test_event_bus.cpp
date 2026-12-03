@@ -16,14 +16,28 @@ void CountHandler(const dbh::Event* ev, void* /*user*/) {
   g_last_frame = ev->frame;
 }
 
-// Unsubscribes itself on the first delivery. EventsPublish snapshots the
-// subscriber list under the lock and invokes outside it, so this must not
-// deadlock and the in-flight publish must still complete.
+// Unsubscribes itself on the first delivery. EventsPublish invokes a published
+// immutable snapshot, so this must not deadlock and the in-flight publish must
+// still complete.
 void SelfUnsubscribe(const dbh::Event* /*ev*/, void* /*user*/) {
   ++g_calls;
   if (g_unsubscribed) return;
   g_unsubscribed = true;
   dbh::EventsUnsubscribe(dbh::kEventFrameBegin, &SelfUnsubscribe, nullptr);
+}
+
+int g_late_calls = 0;
+bool g_late_subscribed = false;
+
+void LateHandler(const dbh::Event* /*ev*/, void* /*user*/) { ++g_late_calls; }
+
+// Subscribes a new handler while a publish is in progress. The current
+// immutable snapshot must not include it; the next publish must.
+void SubscribeDuringPublish(const dbh::Event* /*ev*/, void* /*user*/) {
+  ++g_calls;
+  if (g_late_subscribed) return;
+  g_late_subscribed = true;
+  dbh::EventsSubscribe(dbh::kEventFrameBegin, &LateHandler, nullptr);
 }
 
 dbh::Event MakeEvent(std::uint32_t type, std::uint64_t frame) {
@@ -73,6 +87,9 @@ void RunEventBusTests() {
   CHECK(!EventsSubscribe(kEventNone, &CountHandler, nullptr));
   CHECK(!EventsSubscribe(kEventTypeCount, &CountHandler, nullptr));
   CHECK(!EventsSubscribe(kEventFrameBegin, nullptr, nullptr));
+  CHECK(!EventsUnsubscribe(kEventNone, &CountHandler, nullptr));
+  CHECK(!EventsUnsubscribe(kEventTypeCount, &CountHandler, nullptr));
+  CHECK(!EventsUnsubscribe(kEventFrameBegin, nullptr, nullptr));
 
   // The fixed table has a hard cap and refuses the next subscriber.
   EventsInit();
@@ -92,6 +109,19 @@ void RunEventBusTests() {
   CHECK_EQ(EventsSubscriberCount(), std::size_t{0});
   EventsPublish(MakeEvent(kEventFrameBegin, 2));
   CHECK_EQ(g_calls, 1);
+
+  // Reentrant subscribe takes effect on the next publish, not the current one.
+  EventsInit();
+  g_calls = 0;
+  g_late_calls = 0;
+  g_late_subscribed = false;
+  CHECK(EventsSubscribe(kEventFrameBegin, &SubscribeDuringPublish, nullptr));
+  EventsPublish(MakeEvent(kEventFrameBegin, 3));
+  CHECK_EQ(g_calls, 1);
+  CHECK_EQ(g_late_calls, 0);
+  EventsPublish(MakeEvent(kEventFrameBegin, 4));
+  CHECK_EQ(g_calls, 2);
+  CHECK_EQ(g_late_calls, 1);
 
   // After shutdown starts, publishes are dropped even though subscriptions
   // still exist; EventsShutdown then clears the table.

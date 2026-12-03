@@ -225,8 +225,9 @@ binary chunk, the source name embedded in the chunk header (`{tag}Human Name`). 
 BigFile script is loaded the `luaL_loadbuffer` way (`reader = getS`, `data =
 LoadS{const char* s; size_t size}`), so the trace reads the loader's `data`
 argument directly; the detour is a **function-entry** hook and runs the trace
-under the crash guard, so a fault while reading engine memory is trapped, not
-fatal. **The trace is opt-in since 0.9.0** (`trace_scripts=1` in `DBHook.ini`, or
+under the crash guard, so a fault whose `RIP` is inside DBHook while reading
+engine memory is trapped, not fatal (a fault that lands inside the CRT is
+outside the guard's image range and still terminates the process). **The trace is opt-in since 0.9.0** (`trace_scripts=1` in `DBHook.ini`, or
 `DBH_TRACE_SCRIPTS=1`): it detours a very hot loader and is not needed to play.
 When enabled it is part of the hook mask (bit 64)
 (`src/DBHook/src/event/script_trace.cpp`, `TraceScriptsEnabled`).

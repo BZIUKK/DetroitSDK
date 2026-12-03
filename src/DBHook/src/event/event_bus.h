@@ -9,7 +9,9 @@
 //
 // Publishing never holds the registry lock while invoking handlers, so a
 // handler may subscribe/unsubscribe or publish reentrantly. The subscriber
-// table is fixed-capacity (kEventMaxSubscribers).
+// table is fixed-capacity (kEventMaxSubscribers). Handlers receive a pointer to
+// the event that is valid only for the duration of that call; copy anything
+// you need to keep.
 
 namespace dbh {
 

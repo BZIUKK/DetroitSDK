@@ -41,6 +41,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <vector>
 
 #include <windows.h>
@@ -82,15 +83,15 @@ struct PatchRule {
   std::uint32_t size;
   std::uint32_t stream_size;
   std::uint32_t stream_offset;
-  char owner[64];
+  char owner[128];
 };
 
 constexpr int kMaxRules = 16;
 
 // Immutable snapshot the hot read detour reads lock-free. A change builds a new
-// table and publishes it with one release store; the old table is retired
-// without freeing because a reader may still be inside it. Rule changes only
-// happen at startup and on mod reload, so the few KB per change are bounded.
+// table and publishes it with one release store. The shared_ptr keeps the old
+// table alive until the last in-flight reader releases it, so rule changes free
+// their memory instead of leaking one table per publish.
 struct RuleTable {
   int count;
   int offset_count;
@@ -98,14 +99,19 @@ struct RuleTable {
   PatchRule rules[kMaxRules];
 };
 
-RuleTable g_empty_table{};
-std::atomic<const RuleTable*> g_table{&g_empty_table};
+using RuleTablePtr = std::shared_ptr<const RuleTable>;
 
 // Writer-side registry. Guarded by g_registry_mutex; only queried off the hot
 // path (registration, unload, stats, install logging).
 std::vector<PatchRule> g_registry;
 bool g_parsed_ini = false;
 std::mutex g_registry_mutex;
+
+RuleTablePtr g_table = std::make_shared<const RuleTable>();
+
+RuleTablePtr LoadTable() {
+  return std::atomic_load_explicit(&g_table, std::memory_order_acquire);
+}
 
 std::atomic<std::uint64_t> g_applied{0};
 
@@ -137,37 +143,59 @@ bool ParseHexBytes(const char* p, std::vector<std::uint8_t>& out) {
   return !out.empty() && hi < 0;
 }
 
+// Calls made outside a mod (the Lua API passes an empty owner) are attributed
+// to a reserved name that no mod file can use, so they can still be cleared.
+const char* NormalizeOwner(const char* owner) {
+  return (owner == nullptr || owner[0] == '\0') ? "<console>" : owner;
+}
+
 bool MakeRule(const std::uint8_t* from, const std::uint8_t* to, std::size_t size,
               std::uint32_t stream_size, std::uint32_t stream_offset, const char* owner,
               PatchRule& out) {
   if (from == nullptr || to == nullptr || size == 0 || size > kMaxSequenceRuleBytes) return false;
+  const char* owner_name = NormalizeOwner(owner);
+  if (std::strlen(owner_name) >= sizeof(out.owner)) {
+    LogWarn("seq_patch: owner name too long (max %zu); rule rejected.", sizeof(out.owner) - 1);
+    return false;
+  }
   out = PatchRule{};
   std::memcpy(out.from, from, size);
   std::memcpy(out.to, to, size);
   out.size = static_cast<std::uint32_t>(size);
   out.stream_size = stream_size;
   out.stream_offset = stream_offset;
-  std::snprintf(out.owner, sizeof(out.owner), "%s", owner != nullptr ? owner : "");
+  std::snprintf(out.owner, sizeof(out.owner), "%s", owner_name);
   return true;
 }
 
 // Rebuilds the immutable snapshot from g_registry. Caller holds the mutex.
 void PublishLocked() {
-  auto* table = new RuleTable();
-  table->count = static_cast<int>(g_registry.size());
+  std::shared_ptr<RuleTable> table;
+  try {
+    table = std::make_shared<RuleTable>();
+  } catch (const std::bad_alloc&) {
+    LogWarn("seq_patch: out of memory publishing %zu rule(s); keeping the previous table.",
+            g_registry.size());
+    return;
+  }
+  const std::size_t wanted = g_registry.size();
+  const std::size_t limit = static_cast<std::size_t>(kMaxRules);
+  const int count = static_cast<int>(wanted < limit ? wanted : limit);
+  table->count = count;
   table->offset_count = 0;
   table->max_pattern_size = 0;
-  for (std::size_t i = 0; i < g_registry.size(); ++i) {
-    table->rules[i] = g_registry[i];
-    if (g_registry[i].stream_size == 0) {
-      if (g_registry[i].size > table->max_pattern_size) {
-        table->max_pattern_size = g_registry[i].size;
+  for (int i = 0; i < count; ++i) {
+    const PatchRule& rule = g_registry[static_cast<std::size_t>(i)];
+    table->rules[i] = rule;
+    if (rule.stream_size == 0) {
+      if (rule.size > table->max_pattern_size) {
+        table->max_pattern_size = rule.size;
       }
     } else {
       ++table->offset_count;
     }
   }
-  g_table.store(table, std::memory_order_release);
+  std::atomic_store_explicit(&g_table, RuleTablePtr(table), std::memory_order_release);
 }
 
 bool AddRuleLocked(const PatchRule& rule) {
@@ -226,7 +254,9 @@ void EnsureParsedLocked() {
 }
 
 bool OwnerEquals(const PatchRule& rule, const char* owner) {
-  return owner != nullptr && std::strncmp(rule.owner, owner, sizeof(rule.owner)) == 0;
+  // Registration rejects owner names that do not fit, so exact comparison is
+  // safe and a truncated name can never strand a rule.
+  return owner != nullptr && std::strcmp(rule.owner, owner) == 0;
 }
 
 }  // namespace
@@ -249,9 +279,13 @@ bool SequenceAddPattern(const std::uint8_t* from, const std::uint8_t* to, std::s
                         const char* owner) {
   PatchRule rule;
   if (!MakeRule(from, to, size, 0, 0, owner, rule)) return false;
-  std::lock_guard<std::mutex> lock(g_registry_mutex);
-  EnsureParsedLocked();
-  if (!AddRuleLocked(rule)) {
+  bool added = false;
+  {
+    std::lock_guard<std::mutex> lock(g_registry_mutex);
+    EnsureParsedLocked();
+    added = AddRuleLocked(rule);
+  }
+  if (!added) {
     LogWarn("seq_patch: pattern rule from '%s' refused; the rule table is full (%d).",
             rule.owner, kMaxRules);
     return false;
@@ -267,9 +301,13 @@ bool SequenceAddOffset(std::uint32_t stream_size, std::uint32_t offset,
   if (offset > stream_size || size > static_cast<std::size_t>(stream_size - offset)) return false;
   PatchRule rule;
   if (!MakeRule(from, to, size, stream_size, offset, owner, rule)) return false;
-  std::lock_guard<std::mutex> lock(g_registry_mutex);
-  EnsureParsedLocked();
-  if (!AddRuleLocked(rule)) {
+  bool added = false;
+  {
+    std::lock_guard<std::mutex> lock(g_registry_mutex);
+    EnsureParsedLocked();
+    added = AddRuleLocked(rule);
+  }
+  if (!added) {
     LogWarn("seq_patch: offset rule from '%s' refused; the rule table is full (%d).",
             rule.owner, kMaxRules);
     return false;
@@ -280,23 +318,26 @@ bool SequenceAddOffset(std::uint32_t stream_size, std::uint32_t offset,
 }
 
 std::size_t SequenceReleaseOwner(const char* owner) {
-  if (owner == nullptr || owner[0] == '\0') return 0;
+  const char* target = NormalizeOwner(owner);
   // `seq_subst` rules are process-lifetime configuration, never a mod's to
   // drop; only a mod literally named "ini" could otherwise reach them.
-  if (std::strcmp(owner, "ini") == 0) return 0;
-  std::lock_guard<std::mutex> lock(g_registry_mutex);
-  EnsureParsedLocked();
-  std::size_t before = g_registry.size();
-  std::vector<PatchRule> kept;
-  kept.reserve(before);
-  for (const PatchRule& rule : g_registry) {
-    if (!OwnerEquals(rule, owner)) kept.push_back(rule);
+  if (std::strcmp(target, "ini") == 0) return 0;
+  std::size_t removed = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_registry_mutex);
+    EnsureParsedLocked();
+    const std::size_t before = g_registry.size();
+    std::vector<PatchRule> kept;
+    kept.reserve(before);
+    for (const PatchRule& rule : g_registry) {
+      if (!OwnerEquals(rule, target)) kept.push_back(rule);
+    }
+    if (kept.size() == before) return 0;
+    g_registry.swap(kept);
+    PublishLocked();
+    removed = before - g_registry.size();
   }
-  if (kept.size() == before) return 0;
-  g_registry.swap(kept);
-  PublishLocked();
-  const std::size_t removed = before - g_registry.size();
-  LogInfo("seq_patch: released %zu rule(s) owned by '%s'.", removed, owner);
+  LogInfo("seq_patch: released %zu rule(s) owned by '%s'.", removed, target);
   return removed;
 }
 
@@ -440,6 +481,10 @@ namespace {
 struct PatchBody {
   void* stream;
   const RuleTable* table;
+  // Rewrite counts are carried out to NoteApplied() so logging (which takes the
+  // log lock) never runs inside GuardRun's recoverable region.
+  std::size_t fixed_offset;
+  std::size_t fixed_pattern;
 };
 
 void RunHandlerPatch(void* ctx) {
@@ -469,7 +514,7 @@ void RunHandlerPatch(void* ctx) {
   // contiguous pattern (the parser reads ids in 4-byte pieces).
   auto* ring_bytes = reinterpret_cast<std::uint8_t*>(ring);
   const std::size_t fixed = PatchRingOffsets(b->table, ring_bytes, count, total, pos, ahead);
-  if (fixed > 0) NoteApplied(fixed, "handler-entry-offset", ring);
+  if (fixed > 0) b->fixed_offset += fixed;
 
   if (b->table->max_pattern_size == 0) return;
   std::size_t span = ahead < count ? ahead : count;
@@ -483,7 +528,8 @@ void RunHandlerPatch(void* ctx) {
   // seam-spanning hits); the whole window must sit in one copy buffer.
   if (pos % count + span > count) span = count - (pos % count);
 
-  auto scratch = std::make_unique<std::uint8_t[]>(span);
+  std::unique_ptr<std::uint8_t[]> scratch(new (std::nothrow) std::uint8_t[span]);
+  if (!scratch) return;
   std::uint8_t* ring_win = ring_bytes + (pos % count);
   std::memcpy(scratch.get(), ring_win, span);
   const std::size_t n = PatchBuffer(b->table, scratch.get(), span);
@@ -492,17 +538,20 @@ void RunHandlerPatch(void* ctx) {
     // producer does not touch (it writes at ring[fill % count], behind the
     // cursor when the ring wraps).
     std::memcpy(ring_win, scratch.get(), span);
-    NoteApplied(n, "handler-entry", ring);
+    b->fixed_pattern += n;
   }
 }
 
 }  // namespace
 
 void SeqPatchDetourBody(void* stream, void* target) {
-  const RuleTable* table = g_table.load(std::memory_order_acquire);
-  if (table->count != 0) {
-    PatchBody body{stream, table};
+  const RuleTablePtr table = LoadTable();
+  if (table && table->count != 0) {
+    PatchBody body{stream, table.get(), 0, 0};
     GuardRun(&RunHandlerPatch, &body);
+    const std::uintptr_t stream_addr = reinterpret_cast<std::uintptr_t>(stream);
+    if (body.fixed_offset > 0) NoteApplied(body.fixed_offset, "handler-entry-offset", stream_addr);
+    if (body.fixed_pattern > 0) NoteApplied(body.fixed_pattern, "handler-entry", stream_addr);
   }
 
   auto fn = reinterpret_cast<void (*)(void*, void*)>(g_seq_patch_trampoline);
@@ -516,13 +565,15 @@ void SeqPatchDetourBody(void* stream, void* target) {
 // --- Detour 2: the generic stream read primitive (FUN_1405A8040) -------------
 //
 // HOT PATH. This detour runs for every stream read in the engine (millions
-// during a chapter load), possibly on several loader threads at once. It must
-// never take a lock, allocate, or call VirtualQuery:
+// during a chapter load), possibly on several loader threads at once. Matching
+// never takes a lock, allocates, or calls VirtualQuery:
 //   * the destination buffer was just filled by the original memcpy, so it is
 //     committed and readable by definition — no validation needed;
 //   * the rule table is a lock-free immutable snapshot (g_table);
 //   * the ring is not touched here (the handler-entry detour covers the ring
-//     ahead window on the rare, non-hot path).
+//     ahead window on the rare, non-hot path);
+//   * rewrite logging happens after GuardRun, outside the recoverable region
+//     (and is rate-limited), so the log lock cannot be leaked by a fault.
 
 namespace {
 
@@ -532,6 +583,8 @@ struct ReadBody {
   unsigned n;
   std::uint32_t pos_before;
   const RuleTable* table;
+  std::size_t fixed_offset;
+  std::size_t fixed_pattern;
 };
 
 void RunReadPatch(void* ctx) {
@@ -559,12 +612,12 @@ void RunReadPatch(void* ctx) {
   // condition ids 4 bytes at a time).
   const std::size_t fixed =
       PatchLogicalWindow(b->table, dst, b->pos_before, copied, total);
-  if (fixed > 0) NoteApplied(fixed, "read-dst-offset", reinterpret_cast<std::uintptr_t>(dst));
+  if (fixed > 0) b->fixed_offset += fixed;
 
   // Contiguous pattern rules: only when this single read could contain one.
   if (b->table->max_pattern_size != 0 && copied >= b->table->max_pattern_size) {
     const std::size_t n = PatchBuffer(b->table, dst, copied);
-    if (n > 0) NoteApplied(n, "read-dst", reinterpret_cast<std::uintptr_t>(dst));
+    if (n > 0) b->fixed_pattern += n;
   }
 }
 
@@ -577,10 +630,10 @@ void SeqReadDetourBody(void* stream, void* dst, unsigned n) {
     return;
   }
 
-  const RuleTable* table = g_table.load(std::memory_order_acquire);
+  const RuleTablePtr table = LoadTable();
   // Fast path: no rules, nothing to do — just call the original. This is also
   // the path a session with no SEQUENCE mods pays (~3 ns).
-  if (table->count == 0) {
+  if (!table || table->count == 0) {
     fn(stream, dst, n);
     return;
   }
@@ -602,8 +655,11 @@ void SeqReadDetourBody(void* stream, void* dst, unsigned n) {
   // Original semantics (cursor advances; dst filled up to n bytes).
   fn(stream, dst, n);
 
-  ReadBody body{stream, dst, n, pos_before, table};
+  ReadBody body{stream, dst, n, pos_before, table.get(), 0, 0};
   GuardRun(&RunReadPatch, &body);
+  const std::uintptr_t stream_addr = reinterpret_cast<std::uintptr_t>(stream);
+  if (body.fixed_offset > 0) NoteApplied(body.fixed_offset, "read-dst-offset", stream_addr);
+  if (body.fixed_pattern > 0) NoteApplied(body.fixed_pattern, "read-dst", stream_addr);
 }
 
 }  // namespace dbh

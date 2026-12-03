@@ -249,10 +249,15 @@ Details that matter:
 
 ## 5. Event bus
 
-`dbh::EventsPublish(Event)` is a fixed-capacity (64) pub/sub table. Subscriber
-lists are snapshotted under a mutex and invoked **outside** it, so a handler may
-subscribe/unsubscribe or publish reentrantly without deadlocking.
-Handlers are invoked inside `GuardRun` (section 6). The event value is POD and
+`dbh::EventsPublish(Event)` publishes into a fixed-capacity (64) subscriber
+list. Subscribe/unsubscribe build an immutable snapshot and publish it with one
+atomic store; a publish loads that snapshot and invokes handlers without taking
+the registry lock, so a handler may subscribe/unsubscribe or publish reentrantly
+without deadlocking. The old snapshot stays alive until the last in-flight
+publish finishes, and a handler added during a publish starts with the next
+event. Handlers are invoked inside `GuardRun` (section 6). The `Event` /
+`DBH_Event` pointer is valid only for the duration of the callback; a plugin
+that needs the value later must copy its fields. The event value is POD and
 layout-identical to the plugin-visible `DBH_Event` (asserted with
 `static_assert`):
 

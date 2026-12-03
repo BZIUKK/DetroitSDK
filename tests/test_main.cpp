@@ -7,6 +7,8 @@ int main() {
   RunEventBusTests();
   RunConfigTests();
   RunSeqPatchTests();
+  RunLuaChunkTests();
+  RunScriptTraceTests();
   RunGameStateTests();
   RunProcessUtilTests();
   RunVersionDbTests();
