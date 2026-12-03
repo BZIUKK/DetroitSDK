@@ -55,8 +55,8 @@ is not saturated and DBH's own read layer is thin.
    path without modifying the archive. See [`qdlua-tool.md`](qdlua-tool.md) S11
    and S14.
 5. **Phase 5 remainder** — a mod manager and a live smoke test of the 0.7.4
-   quarantine / reentrant shutdown request. The release pipeline exists and
-   `v0.14.3` is tagged locally; publishing it is a push step.
+   quarantine / reentrant shutdown request. Releases are not published; tags
+   are version markers only.
 6. **Script-level modding** — QDLuaTool (extract, decompile, recompile, inject)
    is complete through M6. The shipped `mods/archive/unlock_fps.lua` raised the
    runtime frame-rate cap live without script substitution. Details and the
@@ -69,9 +69,9 @@ is not saturated and DBH's own read layer is thin.
    `strAllResolutions`. A `DBH_UI_SUBST` hook does not exist yet; `tools/comui`
    has the read-only parser and a patcher for fileID 217. The runtime load path
    for `UI_MENU_RESOURCE` is still unknown.
-8. **Public release** — `LICENSE` (MIT), third-party notices and community files
-   are in place, and no game-derived data is tracked. `v0.14.3` is tagged
-   locally; pushing it lets `release.yml` publish the first artifact.
+8. **Public distribution** — `LICENSE` (MIT), third-party notices and community
+   files are in place, and no game-derived data is tracked. The tag-triggered
+   release workflow was removed; no release artifacts are published.
 9. **Native audio score filter** — integrated in 0.8.0 as a version-keyed hook
    plus a separate native-hash list. The custom list is empty by default, so no
    chapter-1 hash ships as a global mute. Remaining: per-chapter discovery and a
