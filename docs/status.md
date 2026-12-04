@@ -6,12 +6,13 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 [`../CHANGELOG.md`](../CHANGELOG.md); the document index is
 [`README.md`](README.md).
 
-- **Current build: DBH `0.14.5`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.6`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
-- **Target:** `game/DetroitBecomeHuman.exe`, Steam app 1222140, ICE `8.0.4.Fix`
-  retail, x64, offline single-player.
-- **Version key (SHA-256):**
-  `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`.
+- **Targets:** `game/DetroitBecomeHuman.exe`, ICE `8.0.4.Fix`, x64, offline
+  single-player — retail (Steam app 1222140) and Steam demo (app 1224230).
+- **Version keys (SHA-256):**
+  - retail: `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`
+  - demo: `99383373FEA7B8086375BC100E212DC66296FE2A6402125F4CEBDE2AF7198FCF`
 - **Toolchain:** MinGW-w64 UCRT (gcc/g++ 16.1.0) verified; the MSVC path is
   retained but unverified.
 - **License:** MIT — see [`LICENSE`](../LICENSE).
@@ -29,10 +30,18 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 | 4 — Lua bridge | **Infra done; goal in progress** | `docs/hooks.md`, `docs/history/phase3-journal.md` S13-S25 |
 | 5 — Hardening & distribution | **In progress** | `docs/history/phase3-journal.md` S26 |
 
-Phase 3 is complete and verified live: version-keyed detours on the frame loop
-and the script-event primitive, a typed event bus, a crash guard, and a native
-plugin ABI. `verify_anchors` resolves 101/101 anchors, 97/97 signature-bearing
-anchors `sig-unique`, 0 failures.
+Phase 3 is complete and verified live on both supported builds: version-keyed
+detours on the frame loop and the script-event primitive, a typed event bus, a
+crash guard, and a native plugin ABI. `verify_anchors` resolves 101/101 anchors,
+97/97 signature-bearing anchors `sig-unique`, 0 failures on retail; on the demo
+it resolves all 18 named field anchors (0 failures) and skips the 83 retail-only
+recon anchors.
+
+The demo live smoke test (2026-12-04) selected the demo entry, loaded 9 hooks
+and two Lua mods (`freecam`, `no_music`), reached the `MENU DEMO` and `0101
+Hostage` scenes, logged 213 distinct `CppCall` signatures / 77 named methods,
+and produced no guard recoveries. Pause/resume kept the chapter loaded; a manual
+checkpoint reload was not re-tested.
 
 Phase 4's *infrastructure* ships (the `DBH` namespace, per-frame callbacks, the
 `mods/*.lua` loader, boot-crash quarantine, the script-load trace). Its *goal* —

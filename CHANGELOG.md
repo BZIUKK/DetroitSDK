@@ -5,6 +5,21 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.6** — **Steam demo build support.** The version database now carries a
+  second `TargetVersion` for the Steam demo executable
+  (`99383373...7198FCF`), with demo-specific signature tails for the two
+  script-event functions and `lua_pushlstring`, and data globals shifted by
+  `-0x1000`. `verify_anchors` now hashes the executable and selects the matching
+  entry instead of always using the retail one; it reports
+  `SIG-MISSING`/`SIG-AMBIGUOUS`/`SIG-MOVED` instead of the misleading
+  `SIG-NOT-UNIQUE`, and skips the 83 retail-only recon anchors for non-default
+  entries. The plugin API's `target_label` now reports the build actually
+  resolved at runtime rather than always the retail label. Tests cover the demo
+  lookup by hash. A live smoke test on the Steam demo selected the demo entry,
+  resolved all 18 named field anchors, loaded 9 hooks and two Lua mods, reached
+  the `MENU DEMO` and `0101 Hostage` scenes, logged 213 distinct `CppCall`
+  signatures / 77 named methods, and produced no guard recoveries.
+
 - **0.14.5** — **event and rule-lifecycle hardening.** The event bus now
   publishes immutable subscriber snapshots through `std::shared_ptr` with atomic
   load/store, so a publish no longer takes the registry mutex, copies the

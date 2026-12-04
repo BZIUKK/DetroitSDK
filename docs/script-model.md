@@ -371,8 +371,8 @@ table stores `module_base + RVA`.
 **Verification.** `tools/verify_anchors` resolves every named anchor and every
 table row through the real DBHSDK path (`ModuleImageSize` + `ParseBytePattern` +
 `VerifyAnchor`/`ScanModule`), then re-locates each signature with its RVA forced
-to 0. It covers 101 anchors (83 recon + 18 hook anchors); all 97
-signature-bearing anchors are image-unique, 0 failures. The current run is in
+to 0. On the retail build it covers 101 anchors (83 recon + 18 hook anchors); all
+97 signature-bearing anchors are image-unique, 0 failures. The current run is in
 [`status.md`](status.md).
 
 **Confidence.** All 83 rows are RVA decompiler-confirmed *and*

@@ -19,7 +19,8 @@ Offline helper tools:
 - `frida_recon_phase2.js` — Frida recon script: observes when `DXGI_Helper.dll`
   loads and reads the live frame-dispatcher scheduler (evidence only).
 - `install_proxy.ps1` — install/uninstall the `DXGI_Helper.dll` proxy into the
-  game directory (`install` / `uninstall` / `status`).
+  game directory (`install` / `uninstall` / `status`). The script defaults to
+  the retail Steam folder; pass `-GameDir` for the demo.
 - `verify_anchors.cpp` — maps a game executable as an image (no execution) and
   resolves every version-DB anchor through the real DBHSDK path; prints RVA
   resolution and signature-fallback uniqueness. Built by CMake as

@@ -5,12 +5,13 @@ in the version database is **safe but inert**: the DLL loads, logs the unknown
 hash, resolves no engine anchors and does nothing. Supporting another build means
 adding a `TargetVersion` entry and testing it.
 
-Contributions for new builds are especially welcome - there is one supported
-build today.
+Contributions for new builds are especially welcome - the retail build and the
+Steam demo are supported today.
 
 ## What you need
 
-- The game executable from the build you want to support (Steam app 1222140).
+- The game executable from the build you want to support (retail Steam app
+  1222140, demo app 1224230).
 - A Windows machine that can build the repo and run the game.
 - The build/test loop from the [README](../README.md).
 - Optionally, REA or Ghidra for recovering anchors that moved. The existing
@@ -40,9 +41,11 @@ If the hash matches an existing entry, no work is needed.
 build\bin\verify_anchors.exe game\DetroitBecomeHuman.exe
 ```
 
-The tool prints each anchor with its RVA and signature result and exits `0` only
-when every anchor resolves by RVA and every signature is unique. With an unknown
-build it will fail on the first mismatch - that is the list you need to fix.
+The tool hashes the executable, selects the matching `TargetVersion` entry and
+prints each anchor with its RVA and signature result. It exits `0` only when
+every anchor resolves by RVA and every signature is unique. With an unknown
+build it prints `unknown target: no version-database entry for sha256=...` and
+exits `1` - add an entry, then re-run to get the list of anchors that need work.
 `verify_anchors` needs a local exe; CI builds it but does not run it.
 
 ## 3. Add the entry
@@ -51,7 +54,7 @@ Entries live in `src/DBHSDK/src/version_db.cpp`, in the `kTargets[]` array
 (`constexpr TargetVersion kTargets[]`, around line 32). Copy the existing entry
 and change:
 
-- `sha256_hex` - lowercase hex of your executable (the primary key).
+- `sha256_hex` - the executable's SHA-256 hex (lookup is case-insensitive).
 - `label` - a human-readable build label, shown in the DBHook banner.
 - The `Anchor` values - each has `rva`, an IDA-style `aob` signature (`48 8B ??
   ...`) and `aob_offset` (bytes from the start of the match to the anchor).
@@ -81,9 +84,11 @@ build\bin\verify_anchors.exe game\DetroitBecomeHuman.exe
 ```
 
 Aim for exit code `0`: every anchor resolved by RVA and every signature unique.
-Then run the game with the rebuilt DLL and check `DBHook.log` for the new
-`bootstrap: using version entry '<label>'` line and a healthy
-`DBHook: online. N hook(s), M plugin(s)` line.
+The 83 recon anchors are validated only for the default retail entry; for any
+other build the tool prints `recon named anchors: skipped` and the named field
+anchors are the acceptance set. Then run the game with the rebuilt DLL and check
+`DBHook.log` for the new `bootstrap: using version entry '<label>'` line and a
+healthy `DBHook: online. N hook(s), M plugin(s)` line.
 
 Live checks worth doing before submitting:
 
@@ -99,8 +104,9 @@ Live checks worth doing before submitting:
 The 83 Phase-4 recon anchors (Lua C functions and `CppCall` targets) are not part
 of `TargetVersion`; they are compiled into `verify_anchors` only, from
 `tools/recon_named_anchors.cpp`, and are reached through `ReconNamedAnchors()`.
-They drive no hooks. Update them only if you are also refreshing the reference
-tables; a build entry does not require them.
+They drive no hooks. The table is retail-only, so `verify_anchors` skips it for
+other entries. Update it only if you are also refreshing the reference tables; a
+build entry does not require it.
 
 ## 6. Submit
 

@@ -49,13 +49,15 @@ drifted/unknown rebuild) the scanner searches the mapped image, but only accepts
 an **unambiguous** match — several recovered signatures recur (standard
 large-frame prologues), and hooking the wrong site is worse than not hooking.
 
-`tools/verify_anchors.exe <exe>` maps the executable as an image and exercises
-the real resolution code (no execution). It covers **101 anchors**: 18
-`TargetVersion` anchors plus 83 table-driven `NamedAnchor` rows (the Phase-4
-recon; the literal signature bytes live in `tools/recon_named_anchors.cpp`).
-It reports **101/101 resolve, 97/97 signature-bearing anchors `sig-unique`, 0
-failures** (the four `.data` globals are RVA-only by nature); the current run
-is recorded in [`status.md`](status.md).
+`tools/verify_anchors.exe <exe>` hashes the executable, selects the matching
+`TargetVersion` entry, maps it as an image and exercises the real resolution
+code (no execution). For retail it covers **101 anchors**: 18 `TargetVersion`
+anchors plus 83 table-driven `NamedAnchor` rows (the Phase-4 recon; the literal
+signature bytes live in `tools/recon_named_anchors.cpp`). It reports **101/101
+resolve, 97/97 signature-bearing anchors `sig-unique`, 0 failures** (the four
+`.data` globals are RVA-only by nature). For the demo it covers the 18 named
+field anchors and skips the retail-only recon table. The current run is recorded
+in [`status.md`](status.md).
 
 ---
 

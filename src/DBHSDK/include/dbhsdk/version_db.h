@@ -40,7 +40,7 @@ struct NamedAnchor {
 };
 
 struct TargetVersion {
-  const char* sha256_hex;  // lowercase hex SHA-256 of the executable; primary key
+  const char* sha256_hex;  // hex SHA-256 of the executable; primary key (case-insensitive)
   const char* label;       // human-readable build label for logs
 
   // --- Frame loop --------------------------------------------------------

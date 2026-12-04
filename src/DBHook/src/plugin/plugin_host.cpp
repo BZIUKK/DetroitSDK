@@ -7,10 +7,10 @@
 #include <string>
 #include <vector>
 
+#include "bootstrap.h"
 #include "dbh/plugin_api.h"
 #include "dbhsdk/aob.h"
 #include "dbhsdk/version.h"
-#include "dbhsdk/version_db.h"
 #include "event_bus.h"
 #include "guard.h"
 #include "log.h"
@@ -127,10 +127,7 @@ void ApiLog(int level, const char* msg) {
 
 const char* ApiSdkVersion() { return dbhsdk::version_string(); }
 
-const char* ApiTargetLabel() {
-  const dbhsdk::TargetVersion* tv = dbhsdk::KnownTargetVersion();
-  return (tv != nullptr) ? tv->label : "";
-}
+const char* ApiTargetLabel() { return ResolvedTargetLabel(); }
 
 const DBH_Api g_api = {
     DBH_PLUGIN_ABI_VERSION,
