@@ -20,7 +20,6 @@ Checks:
 from __future__ import annotations
 
 import os
-import re
 import sys
 import tempfile
 import subprocess
@@ -117,6 +116,65 @@ FIXTURES = {
         ["local a = ..."],
         [],
     ),
+    "repeat": (
+        "local i = 0\n"
+        "repeat i = i + 1 until i >= 10\n"
+        "return i\n",
+        ["repeat", "until 10 <= i"],
+        ["-- unrecognised loop"],
+    ),
+    "while-true-break": (
+        "local i = 0\n"
+        "while true do\n"
+        "  i = i + 1\n"
+        "  if i > 3 then break end\n"
+        "end\n"
+        "return i\n",
+        ["while true do", "if 3 < i then break end"],
+        ["-- unrecognised loop"],
+    ),
+    "while-conditional-break": (
+        "local i = 0\n"
+        "while i < 10 do\n"
+        "  i = i + 1\n"
+        "  if i == 3 then break end\n"
+        "end\n"
+        "return i\n",
+        ["while i < 10 do", "if i == 3 then break end"],
+        ["-- unrecognised loop"],
+    ),
+    "numeric-for-break": (
+        "local s = 0\n"
+        "for i = 1, 10 do\n"
+        "  if i == 3 then break end\n"
+        "  s = s + i\n"
+        "end\n"
+        "return s\n",
+        ["for i =", "if i == 3 then break end"],
+        ["-- unhandled FORLOOP"],
+    ),
+    "generic-for-call": (
+        "local getTable = function() return {} end\n"
+        "local s = 0\n"
+        "for k, v in pairs(getTable()) do s = s + 1 end\n"
+        "return s\n",
+        ["for k, v in pairs(getTable()) do"],
+        ["local l1,l2,l3"],
+    ),
+    "depth-after-if": (
+        "local a = 1\n"
+        "if a then a = 2 end\n"
+        "a = 3\n"
+        "return a\n",
+        ["a = 3"],
+        ["end\n  a = 3"],
+    ),
+    "wrapper-false-positive": (
+        "local f = function() return 1 end\n"
+        "f()\n",
+        ["local f = function()", "f()"],
+        [],
+    ),
 }
 
 # Fixtures whose recovered source must recompile to the same bytecode. Only
@@ -126,7 +184,7 @@ ROUNDTRIP = {"vararg-multi", "vararg-three", "vararg-one", "multi-return",
              "table-ctor", "nested-call"}
 
 # rule: a call that is used inline must be emitted once
-COUNT_ONCE = {"nested-call": "g()"}
+COUNT_ONCE = {"nested-call": "g()", "generic-for-call": "getTable()"}
 
 SYMBOL_CASES = [
     ("5585cafa-d839-433c-b476-decbae0b0b6f", "bHankHelpedInterrogation"),
@@ -259,8 +317,14 @@ def check_annotations(luac, work, verbose):
         text = decompile(fh.read(), 0, opts)
     if "bHankHelpedInterrogation" not in text:
         return [("annot", "GUID not annotated")]
-    if "None" in text:
+    if "--[[None]]" in text:
         return [("annot", "annotation leaked a Python None")]
+    sample = ('local long = [["5585cafa-d839-433c-b476-decbae0b0b6f"]]\n'
+              '-- "5585cafa-d839-433c-b476-decbae0b0b6f"\n'
+              'local short = "5585cafa-d839-433c-b476-decbae0b0b6f"\n')
+    annotated = symbols.annotate(sample, table)
+    if annotated.count("--[[bHankHelpedInterrogation]]") != 1:
+        return [("annot", "lexer annotated a comment or long string")]
     out = os.path.join(work, "annot.rebuilt.lua")
     with open(out, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)

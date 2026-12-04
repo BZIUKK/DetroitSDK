@@ -198,7 +198,8 @@ def cmd_choices(data: bytes, label: str, table, args) -> int:
         if args.name and args.name.upper() not in " ".join(
                 r["name"] for r in t["records"]).upper():
             continue
-        print(f"@0x{t['offset']:x} count={t['count']} [{prefix}]")
+        if not args.json:
+            print(f"@0x{t['offset']:x} count={t['count']} [{prefix}]")
         for r in t["records"]:
             if args.name:
                 stripped = r["name"]
@@ -206,17 +207,19 @@ def cmd_choices(data: bytes, label: str, table, args) -> int:
                     stripped = stripped[len(prefix):].lstrip("_")
                 if args.name.upper() not in stripped.upper():
                     continue
-            print(f"  {r['index']:3d} {r['name']}  @0x{r['record_offset']:x}")
+            if not args.json:
+                print(f"  {r['index']:3d} {r['name']}  @0x{r['record_offset']:x}")
             row = {"index": r["index"], "name": r["name"],
                    "record_offset": hex(r["record_offset"]), "slots": []}
             for s in r["slots"]:
                 if not s["flag"] and s["payload"] == "00" * 16:
                     continue
                 names = [resolve(table, i) for i in s["ids"]]
-                pretty = "  ".join(
-                    f"{i}" + (f"  <{nm}>" if nm else "")
-                    for i, nm in zip(s["ids"], names))
-                print(f"        {s['slot']}: flag={s['flag']}  {pretty}")
+                if not args.json:
+                    pretty = "  ".join(
+                        f"{i}" + (f"  <{nm}>" if nm else "")
+                        for i, nm in zip(s["ids"], names))
+                    print(f"        {s['slot']}: flag={s['flag']}  {pretty}")
                 row["slots"].append({**s, "names": names})
             out.append(row)
     if args.json:
@@ -307,7 +310,7 @@ def main(argv=None) -> int:
     parsers["choices"].add_argument("--name", default=None, help="filter by choice name")
     parsers["choices"].add_argument("--table", type=int, default=None,
                                     help="table index (default: all)")
-    parsers["choices"].add_argument("--json", action="store_true", help="also emit JSON")
+    parsers["choices"].add_argument("--json", action="store_true", help="emit JSON only")
     parsers["strings"].add_argument("--min", type=int, default=8, help="minimum run length")
     parsers["find"].add_argument("hex", help="16 hex digits, file byte order")
     parsers["hex"].add_argument("offset", type=lambda s: int(s, 0))

@@ -44,6 +44,12 @@ jobs:
       - name: qdlua self-test
         run: python tools/qdlua/qdlua.py selftest
 
+      - name: qdlua CLI smoke
+        run: |
+          printf 'local x = 1\nreturn x\n' > qdlua-smoke.lua
+          python tools/qdlua/qdlua.py build qdlua-smoke.lua --out qdlua-smoke.luac
+          python tools/qdlua/qdlua.py decompile qdlua-smoke.luac > /dev/null
+
       - name: Lua syntax (luac -p)
         run: bash tools/check_lua_syntax.sh
 

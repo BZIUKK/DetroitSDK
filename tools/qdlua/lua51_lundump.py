@@ -91,7 +91,8 @@ class Lundump:
     def __init__(self, data: bytes, pos: int):
         self.r = Reader(data, pos)
         sig = self.r.bytes(4)
-        assert sig == b"\x1bLua", f"bad signature {sig!r}"
+        if sig != b"\x1bLua":
+            raise ValueError(f"bad signature {sig!r}")
         self.version = self.r.byte()
         self.fmt = self.r.byte()
         self.endian = self.r.byte()
@@ -100,8 +101,14 @@ class Lundump:
         self.size_ins = self.r.byte()
         self.size_num = self.r.byte()
         self.integral = self.r.byte()
-        assert self.endian == 1, "only little-endian supported"
+        if self.endian != 1:
+            raise ValueError("only little-endian Lua chunks are supported")
+        if self.size_int not in (4, 8):
+            raise ValueError(f"unsupported lua_Integer size {self.size_int}")
+        if self.size_szt not in (4, 8):
+            raise ValueError(f"unsupported size_t size {self.size_szt}")
         self.int_fmt = "<i" if self.size_int == 4 else "<q"
+        self.size_fmt = "<I" if self.size_szt == 4 else "<Q"
         if self.size_num == 8:
             self.num_fmt = "<i" if self.integral else "<d"
         elif self.size_num == 4:
@@ -120,7 +127,7 @@ class Lundump:
         return v
 
     def read_size(self) -> int:
-        v = struct.unpack_from(self.int_fmt, self.r.d, self.r.p)[0]
+        v = struct.unpack_from(self.size_fmt, self.r.d, self.r.p)[0]
         self.r.p += self.size_szt
         return v
 
@@ -202,7 +209,7 @@ def main() -> int:
     path, off = sys.argv[1], int(sys.argv[2], 16)
     data = open(path, "rb").read()
     lu = Lundump(data, off)
-    print(f"Lua chunk at file offset 0x{off:x} -> VA 0x{0x140000000 + off + 0x1000:x}")
+    print(f"Lua chunk at file offset 0x{off:x}")
     print(lu.header())
     print("-" * 60)
     proto = lu.parse()

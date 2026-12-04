@@ -11,9 +11,11 @@ Two checks, both needed before a chunk is shipped through script substitution:
     fields. Source names, line tables and constant-table order are not
     semantic, so they are reported separately.
 
-    Exit code: 0 by default (the report is the output). `--strict` returns 1
-    when any prototype differs or cannot be paired, which is the right mode
-    when the recompile is supposed to be instruction-identical.
+    Exit code: 0 by default (the report is the output), except that 1 is
+    returned when prototypes are left unpaired on both sides (the trees do not
+    correspond one-to-one). `--strict` returns 1 when any prototype differs or
+    cannot be paired, which is the right mode when the recompile is supposed to
+    be instruction-identical.
 
 `roundtrip CHUNK.luac [--out DIR]`
     Decompiles the chunk, recompiles the source with the game's float-ABI
@@ -44,10 +46,8 @@ for _p in (_HERE, _REPO):
         sys.path.insert(0, _p)
 
 from lua51_lundump import Lundump, Proto    # noqa: E402
-from lua51_disasm import OPCODES, disasm    # noqa: E402
-
-_CLOSURE = next(i for i, (name, _mode) in enumerate(OPCODES) if name == "CLOSURE")
-_CALL = next(i for i, (name, _mode) in enumerate(OPCODES) if name == "CALL")
+from lua51_disasm import disasm             # noqa: E402
+from lua51_decomp import Options, decompile, unwrap_root  # noqa: E402
 
 LUAC_CANDIDATES = (
     os.path.join(_REPO, "build", "luac-float", "luac.exe"),
@@ -62,19 +62,7 @@ LUAC_CANDIDATES = (
 def load(path: str) -> Proto:
     with open(path, "rb") as f:
         data = f.read()
-    root = Lundump(data, 0).parse()
-    # Shipped game chunks are wrapped in `CLOSURE 0 0; CALL 0 1 1; RETURN`
-    # (the loader executes the closure). luac-float emits the main function
-    # directly, so strip the wrapper before comparing the two trees. The CALL
-    # must be checked too: `local function g() ...` compiles to a short main
-    # chunk that also starts with CLOSURE.
-    code = root.code
-    if (root.protos and 3 <= len(code) <= 4
-            and (code[0] & 0x3F) == _CLOSURE
-            and (code[1] & 0x3F) == _CALL
-            and ((code[1] >> 6) & 0xFF) == 0):
-        root = root.protos[0]
-    return root
+    return unwrap_root(Lundump(data, 0).parse())
 
 
 def flatten(root: Proto):
@@ -194,7 +182,7 @@ def compare(pair, show_diff):
 def luac_path():
     override = os.environ.get("DBH_LUAC")
     if override:
-        return override
+        return override if os.path.exists(override) else None
     for candidate in LUAC_CANDIDATES:
         if os.path.exists(candidate):
             return candidate
@@ -262,13 +250,8 @@ def cmd_verify(args) -> int:
 
 
 def decompile_file(path: str) -> str:
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "lua51_decomp", os.path.join(_HERE, "lua51_decomp.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
     with open(path, "rb") as f:
-        return mod.decompile(f.read(), 0, mod.Options())
+        return decompile(f.read(), 0, Options())
 
 
 def cmd_roundtrip(args) -> int:

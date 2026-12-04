@@ -5,11 +5,11 @@ Walks the game's index, pulls the script container resources, finds every
 embedded Lua 5.1 chunk (`\\x1bLua\\x51`), parses each with `lua51_lundump.py`, and
 reports or writes them. Read-only.
 
-    py -3 tools/bigfile/extract_lua.py list  [--type SCRIPT_COLLECTION] [--filter CppCall] [--limit N]
-    py -3 tools/bigfile/extract_lua.py dump  --entry N [--chunk K]
-    py -3 tools/bigfile/extract_lua.py write --out DIR [--filter S] [--max-entries N]
-    py -3 tools/bigfile/extract_lua.py sweep [--types SEQUENCE,DATA_CONTAINER] [--out sweep.tsv]
-                                             [--stage sig|parse] [--max-size N]
+    py -3 tools/qdlua/extract_lua.py list  [--type SCRIPT_COLLECTION] [--filter CppCall] [--limit N]
+    py -3 tools/qdlua/extract_lua.py dump  --entry N [--chunk K]
+    py -3 tools/qdlua/extract_lua.py write --out DIR [--filter S] [--max-entries N]
+    py -3 tools/qdlua/extract_lua.py sweep [--types SEQUENCE,DATA_CONTAINER] [--out sweep.tsv]
+                                              [--stage sig|parse] [--max-size N]
 
 `list` prints one line per chunk: entry index, file id, source name (the chunk
 name, usually `{uuid}Human Name`), and string-constant count. `--filter` keeps
@@ -31,6 +31,7 @@ import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_HERE)
+_REPO = os.path.dirname(_PARENT)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 if _PARENT not in sys.path:
@@ -128,12 +129,19 @@ def iter_scripts(bf: BigFile, type_id: int, max_entries: int, chunk_filter: str 
             yield e, chunk_no, off, end, proto, data
 
 
+def _string_const_count(proto) -> int:
+    n = sum(1 for kind, _val in proto.consts if kind == "str")
+    for child in proto.protos:
+        n += _string_const_count(child)
+    return n
+
+
 def cmd_list(bf: BigFile, args):
     type_id = resolve_type(args.type)
     n = 0
     for e, chunk_no, off, end, proto, _data in iter_scripts(bf, type_id, args.max_entries, args.filter):
         n += 1
-        strs = sum(1 for _ in proto.strings())
+        strs = _string_const_count(proto)
         name = proto.source or "<unnamed>"
         print(f"#{e.index:7d} fileID={e.file_id:<7d} chunk={chunk_no:<3d} off=0x{off:06x} "
               f"size={end - off:<7d} strs={strs:<4d} {name}")
@@ -279,24 +287,35 @@ def cmd_sweep(bf: BigFile, args):
 def cmd_write(bf: BigFile, args):
     type_id = resolve_type(args.type)
     os.makedirs(args.out, exist_ok=True)
+    # script_api imports this module, so import its parsers lazily.
+    from script_api import split_source, first_uuid
     written = 0
     used = {}
-    for e, chunk_no, off, end, proto, data in iter_scripts(bf, type_id, args.max_entries, args.filter):
-        base = safe_name(proto.source, e.index, chunk_no)
-        key = used.get(base, 0)
-        used[base] = key + 1
-        fn = base if key == 0 else f"{base}__{key}"
-        path = os.path.join(args.out, fn + ".luac")
-        with open(path, "wb") as f:
-            f.write(data[off:end])
-        written += 1
-        print(f"wrote {end - off:>8d} bytes -> {fn}.luac   ({proto.source!r})")
-    print(f"-- wrote {written} chunk(s) to {args.out}")
+    manifest_path = os.path.join(args.out, "manifest.tsv")
+    with open(manifest_path, "w", encoding="utf-8", newline="\n") as manifest:
+        manifest.write("file\tentry\tfileid\tchunk\toffset\tsize\tsource\ttag\tname\tuuid\n")
+        for e, chunk_no, off, end, proto, data in iter_scripts(bf, type_id, args.max_entries, args.filter):
+            base = safe_name(proto.source, e.index, chunk_no)
+            key = used.get(base, 0)
+            used[base] = key + 1
+            fn = base if key == 0 else f"{base}__{key}"
+            path = os.path.join(args.out, fn + ".luac")
+            with open(path, "wb") as f:
+                f.write(data[off:end])
+            tag, name = split_source(proto.source or "")
+            uuid = first_uuid(proto)
+            manifest.write("\t".join(str(x) for x in (
+                fn + ".luac", e.index, e.file_id, chunk_no, off, end - off,
+                proto.source or "", tag or "", name, uuid)) + "\n")
+            written += 1
+            print(f"wrote {end - off:>8d} bytes -> {fn}.luac   ({proto.source!r})")
+    print(f"-- wrote {written} chunk(s) to {args.out}  (manifest: {manifest_path})")
+    return 0
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--idx", default=os.path.join(os.path.dirname(_HERE), "..", "game", "BigFile_PC.idx"))
+    ap.add_argument("--idx", default=os.path.join(_REPO, "game", "BigFile_PC.idx"))
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("list")
@@ -331,7 +350,10 @@ def main(argv=None) -> int:
 
     args = ap.parse_args(argv)
     bf = BigFile(args.idx)
-    args.func(bf, args)
+    try:
+        args.func(bf, args)
+    finally:
+        bf.close_archives()
     return 0
 
 

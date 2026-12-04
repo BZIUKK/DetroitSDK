@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lua 5.1 bytecode -> Lua source (clean-room, MIT).
 
-Built on `tools/lua51_lundump.py` (parser, knows the engine's 4-byte
+Built on `tools/qdlua/lua51_lundump.py` (parser, knows the engine's 4-byte
 `lua_Number`) and the public Lua 5.1 opcode layout. No third-party decompiler
 code is used.
 
@@ -21,12 +21,13 @@ Constructs it cannot structure are left as a comment rather than silently
 dropped.
 
 Usage:
-    py -3 tools/lua51_decomp.py <file.luac> [--offset 0x0] [--lines]
-    py -3 tools/lua51_decomp.py --scan <binary> <file_offset_hex> [--lines]
+    py -3 tools/qdlua/lua51_decomp.py <file.luac> [--offset 0x0] [--lines]
+    py -3 tools/qdlua/lua51_decomp.py --scan <binary> <file_offset_hex> [--lines]
 """
 from __future__ import annotations
 
 import os
+import re
 import struct
 import sys
 
@@ -65,12 +66,11 @@ class E:
 
 
 class Table:
-    __slots__ = ("items", "fields", "open")
+    __slots__ = ("items", "fields")
 
     def __init__(self):
         self.items: list[E] = []
         self.fields: list[tuple[str, E]] = []
-        self.open = True
 
     def src(self) -> str:
         """Relative-indented source: fields at +1 level, closing brace at 0."""
@@ -183,8 +183,11 @@ def quote(s: str) -> str:
     return "".join(out)
 
 
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
 def ident_ok(name: str) -> bool:
-    return name.isidentifier() and name not in KEYWORDS
+    return bool(_IDENT_RE.match(name)) and name not in KEYWORDS
 
 
 def global_text(name: str) -> str:
@@ -225,7 +228,8 @@ class Fn:
         self.loops = self._find_loops()
         self._loc_cache: dict[int, dict[int, str]] = {}
         self.pending: dict[int, list[tuple[int, str, E]]] = {}
-        self.depth = 0
+        # End (break target) of each active loop, innermost last.
+        self.loop_stack: list[int] = []
 
     # -- helpers ----------------------------------------------------------
 
@@ -254,7 +258,6 @@ class Fn:
         if isinstance(v, E):
             return v
         if isinstance(v, Table):
-            v.open = False
             return E(v.src())
         if isinstance(v, Multi):
             return E(v.src)
@@ -397,7 +400,7 @@ class Fn:
             self.regs[r] = E(name)
             self.last_write[r] = pc
 
-    def flush(self, pc: int, regs_written) -> None:
+    def flush(self, pc: int, regs_written, depth: int) -> None:
         loc = self.locals_at(pc)
         for r in regs_written:
             if r not in loc:
@@ -409,7 +412,7 @@ class Fn:
             e = self.as_e(v)
             if e.s == name:
                 continue
-            self.emit(self.depth, f"{name} = {e.s}", pc)
+            self.emit(depth, f"{name} = {e.s}", pc)
             self.regs[r] = E(name)
 
     # -- values -----------------------------------------------------------
@@ -444,6 +447,9 @@ class Fn:
     def call_text(self, fnval, args: list[E]) -> str:
         if isinstance(fnval, Method):
             # R(A+1) holds the receiver; `obj:name(...)` supplies it implicitly.
+            if fnval.name.startswith("[") and fnval.name.endswith("]"):
+                argt = ", ".join([paren(fnval.obj, P_ATOM)] + [x.s for x in args[1:]])
+                return f"{paren(fnval.obj, P_ATOM)}{fnval.name}({argt})"
             argt = ", ".join(x.s for x in args[1:])
             return f"{paren(fnval.obj, P_ATOM)}:{fnval.name}({argt})"
         argt = ", ".join(x.s for x in args)
@@ -482,11 +488,11 @@ class Fn:
         if nm == "CONCAT":
             return b <= r <= c
         if nm in ("CALL", "TAILCALL"):
-            return b == 0 or (a + 1) <= r < (a + b)
+            return (b == 0 and r >= a + 1) or (b > 0 and (a + 1) <= r < (a + b))
         if nm == "RETURN":
-            return b == 0 or (b > 1 and a <= r < a + b - 1)
+            return (b == 0 and r >= a) or (b > 1 and a <= r < a + b - 1)
         if nm == "SETLIST":
-            return b == 0 or (a + 1) <= r < (a + b)
+            return (b == 0 and r >= a + 1) or (b > 0 and (a + 1) <= r < (a + b))
         if nm in ("SETGLOBAL", "SETUPVAL"):
             return a == r
         if nm == "TEST":
@@ -583,18 +589,19 @@ class Fn:
         return jump_if, tgt, test_pc
 
     def cond_target(self, pc: int):
-        op, _a, _b, _c, _bx, sbx = self.f(pc)
+        op, _a, _b, _c, _bx, _sbx = self.f(pc)
         nm = OPCODES[op][0]
         if nm in ("TEST", "TESTSET"):
-            if sbx == 0 and pc + 1 < len(self.p.code):
+            # TEST/TESTSET have no jump offset of their own: they skip the
+            # following JMP when the test is true.
+            if pc + 1 < len(self.p.code) and self.ins_name(pc + 1) == "JMP":
                 return self.jump_target(pc + 1)
-            return pc + 1 + sbx
+            return pc + 1
         if nm in ("EQ", "LT", "LE") and pc + 1 < len(self.p.code):
             return self.jump_target(pc + 1)
         return None
 
     def exec_silent(self, pc: int) -> None:
-        self.depth += 0
         old = self.out
         self.out = []
         try:
@@ -604,8 +611,7 @@ class Fn:
 
     # -- main loop --------------------------------------------------------
 
-    def run(self, start: int, end: int, depth: int) -> None:
-        self.depth = depth
+    def run(self, start: int, end: int, depth: int, skip_declare: bool = False) -> None:
         pc = start
         guard = 0
         while pc < end:
@@ -629,14 +635,18 @@ class Fn:
                     self.ins_name(pc - 1) in ("TAILCALL", "RETURN"):
                 pc += 1
                 continue
-            self.declare(pc, depth)
             nm = self.ins_name(pc)
+            # Generic-for iterator setup lives in the registers immediately
+            # before this JMP. Handle it before `declare` so the compiler's
+            # synthetic iterator slots are not materialised as locals.
+            if nm == "JMP" and self._is_generic_for(pc):
+                pc = self.emit_generic_for(pc, depth)
+                continue
+            if not (skip_declare and pc == start):
+                self.declare(pc, depth)
 
             if nm == "FORPREP":
                 pc = self.emit_numeric_for(pc, end, depth)
-                continue
-            if nm == "JMP" and self._is_generic_for(pc):
-                pc = self.emit_generic_for(pc, depth)
                 continue
             if pc in self.loops and self.loops[pc] <= end:
                 pc = self.emit_loop(pc, self.loops[pc], depth)
@@ -679,7 +689,7 @@ class Fn:
         elif nm == "GETUPVAL":
             put(a, E(self.upval_name(b)))
         elif nm == "GETGLOBAL":
-            put(a, E(global_text(self.const_str(bx), )))
+            put(a, E(global_text(self.const_str(bx))))
         elif nm == "GETTABLE":
             put(a, field_text(self.rk_e(b, pc), self.rk_e(c, pc)))
         elif nm == "SETGLOBAL":
@@ -698,7 +708,7 @@ class Fn:
         elif nm == "SELF":
             obj = self.rk_e(b, pc)
             put(a + 1, obj)
-            put(a, Method(obj, self.field_label(self.rk_e(c, pc), dot=True)))
+            put(a, Method(obj, self.field_label(self.rk_e(c, pc))))
         elif nm in ("ADD", "SUB", "MUL", "DIV", "MOD", "POW"):
             sym = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/", "MOD": "%", "POW": "^"}[nm]
             prec = P_POW if nm == "POW" else (P_MUL if nm in ("MUL", "DIV", "MOD") else P_ADD)
@@ -779,7 +789,7 @@ class Fn:
             pass
         elif nm == "JMP":
             tgt = pc + 1 + sbx
-            if self.loops and tgt == max(self.loops.values()) and tgt > pc:
+            if self.loop_stack and tgt >= self.loop_stack[-1] and tgt > pc:
                 self.emit(depth, "break", pc)
             elif tgt < pc:
                 pass
@@ -803,7 +813,7 @@ class Fn:
         else:
             self.emit(depth, f"-- unhandled {nm} {a} {b} {c}", pc)
 
-        self.flush(pc, written)
+        self.flush(pc, written, depth)
         return pc + 1
 
     # -- naming -----------------------------------------------------------
@@ -820,7 +830,7 @@ class Fn:
             return self.p.upvalues[i]
         return f"U{i}"
 
-    def field_label(self, key: E, dot: bool = False) -> str:
+    def field_label(self, key: E) -> str:
         if key.s.startswith('"') and key.s.endswith('"') and len(key.s) >= 2:
             raw = key.s[1:-1]
             if ident_ok(raw):
@@ -874,7 +884,11 @@ class Fn:
         self.emit(depth, head + " do", pc)
         self.suppress.add((pc + 1, var_reg))
         self.regs[var_reg] = E(name)
-        self.run(pc + 1, forloop, depth + 1)
+        self.loop_stack.append(forloop + 1)
+        try:
+            self.run(pc + 1, forloop, depth + 1)
+        finally:
+            self.loop_stack.pop()
         self.emit(depth, "end")
         return forloop + 1
 
@@ -885,11 +899,18 @@ class Fn:
     def emit_generic_for(self, pc: int, depth: int) -> int:
         tfor = self.jump_target(pc)
         _op, a, _b, c, _bx, _sbx = self.f(tfor)
-        exprs = [self.reg(a + k, pc) for k in range(3)]
-        if exprs[1].s == "nil":
-            exprs = exprs[:1]
-        elif exprs[2].s == "nil":
-            exprs = exprs[:2]
+        first = self.regs.get(a)
+        if isinstance(first, Multi):
+            # `for k,v in pairs(t) do` compiles the call as one Multi that
+            # supplies iterator/state/control. Reusing the three register
+            # values would re-evaluate the call and truncate it to one result.
+            exprs = [E(first.src)]
+        else:
+            exprs = [self.reg(a + k, pc) for k in range(3)]
+            if exprs[1].s == "nil":
+                exprs = exprs[:1]
+            elif exprs[2].s == "nil":
+                exprs = exprs[:2]
         names = []
         for k in range(c):
             r = a + 3 + k
@@ -898,33 +919,55 @@ class Fn:
             self.regs[r] = E(nm)
             names.append(nm)
         self.emit(depth, f"for {', '.join(names)} in {', '.join(e.s for e in exprs)} do", pc)
-        self.run(pc + 1, tfor, depth + 1)
+        self.loop_stack.append(tfor + 2)
+        try:
+            self.run(pc + 1, tfor, depth + 1)
+        finally:
+            self.loop_stack.pop()
         self.emit(depth, "end")
         return tfor + 2
 
     def emit_loop(self, pc: int, end_pc: int, depth: int) -> int:
         last = end_pc - 1
         back = last >= pc and self.ins_name(last) == "JMP" and self.jump_target(last) == pc
-        is_repeat = (back and last - 1 >= pc and self.is_cond(last - 1)
-                     and self.cond_target(last - 1) == end_pc)
+        # `repeat ... until c` is the only loop whose condition sits directly
+        # before the back edge. The conditional jump targets the loop start
+        # (continue when c is false), not end_pc.
+        is_repeat = back and last - 1 >= pc and self.is_cond(last - 1)
         if is_repeat:
             cond_pc = last - 1
-            start = cond_pc
-            line = self.p.lines[cond_pc] if cond_pc < len(self.p.lines) else -1
-            while (start > pc and start - 1 < len(self.p.lines)
-                   and self.p.lines[start - 1] == line and not self.is_cond(start - 1)):
-                start -= 1
             self.out.append("  " * depth + "repeat")
-            self.run(pc, start, depth + 1)
-            for p in range(start, cond_pc):
-                self.exec_silent(p)
-            jump_if, _tgt, _nxt = self.cond_branch(cond_pc)
-            self.emit(depth, f"until {negate(jump_if).s}")
+            self.loop_stack.append(end_pc)
+            try:
+                # Run the body and any condition setup up to the conditional.
+                # The old same-line heuristic could walk back into the body
+                # (especially for one-line repeats) and drop it.
+                self.run(pc, cond_pc, depth + 1, skip_declare=True)
+                jump_if, _tgt, _nxt = self.cond_branch(cond_pc)
+                self.emit(depth, f"until {negate(jump_if).s}")
+            finally:
+                self.loop_stack.pop()
             return end_pc
         cond, tgt, test_pc = self.read_cond(pc, end_pc)
         if tgt == end_pc and test_pc < end_pc:
             self.out.append("  " * depth + f"while {negate(cond).s} do")
-            self.run(test_pc + 2, last, depth + 1)
+            self.loop_stack.append(end_pc)
+            try:
+                self.run(test_pc + 2, last, depth + 1)
+            finally:
+                self.loop_stack.pop()
+            self.emit(depth, "end")
+            return end_pc
+        if back:
+            # `while true do ... end`: the back edge is unconditional. Any
+            # guarded break in the body is handled by emit_if using the loop
+            # stack.
+            self.out.append("  " * depth + "while true do")
+            self.loop_stack.append(end_pc)
+            try:
+                self.run(pc, last, depth + 1, skip_declare=True)
+            finally:
+                self.loop_stack.pop()
             self.emit(depth, "end")
             return end_pc
         self.emit(depth, "-- unrecognised loop", pc)
@@ -937,6 +980,18 @@ class Fn:
         return end_pc
 
     def emit_if(self, pc: int, end: int, depth: int):
+        # Inside a loop, `if c then break end` has two shapes: the condition
+        # jumps over a JMP to the loop end (normal case), or it jumps back to
+        # the loop start while the fallthrough JMP exits (guard at the bottom).
+        # In both cases `negate(condition)` is the break condition.
+        if self.loop_stack and pc + 2 < end and self.ins_name(pc + 2) == "JMP":
+            loop_end = self.loop_stack[-1]
+            body_tgt = self.jump_target(pc + 1)
+            break_tgt = self.jump_target(pc + 2)
+            if break_tgt >= loop_end:
+                cond = self.cond_branch(pc)[0]
+                self.emit(depth, f"if {negate(cond).s} then break end", pc)
+                return loop_end if body_tgt <= pc else body_tgt
         # Collect a run of comparisons. Every comparison but the last jumps to
         # the same target B (the body); the last one jumps past it. That is the
         # `if a or b or ... then` shape. Loads between comparisons are silent.
@@ -1065,28 +1120,34 @@ class Fn:
         return f"local {names}\n" + "\n".join(self.out)
 
 
+def unwrap_root(root: Proto) -> Proto:
+    """Return the main body of a wrapped chunk, or `root` when it is real code.
+
+    The shipped chunk wrapper is exactly `CLOSURE 0 0; CALL 0 1 1; RETURN`.
+    Require the no-argument/no-result CALL and the trailing RETURN(s), so a
+    real `local f = function() end f()` is not mistaken for the wrapper (its
+    call is preceded by a MOVE and is not the second instruction).
+    """
+    code = root.code
+    if not root.protos or len(code) not in (3, 4):
+        return root
+    op0, a0, _b0, _c0, bx0, _sbx0 = fields(code[0])
+    op1, a1, b1, c1, _bx1, _sbx1 = fields(code[1])
+    if (op0 != OPS["CLOSURE"] or a0 != 0 or bx0 != 0
+            or op1 != OPS["CALL"] or a1 != 0 or b1 != 1 or c1 != 1):
+        return root
+    if any((ins & 0x3F) != OPS["RETURN"] for ins in code[2:]):
+        return root
+    return root.protos[0]
+
+
 def decompile(data: bytes, offset: int = 0, opts: Options | None = None) -> str:
     opts = opts or Options()
     lu = Lundump(data, offset)
-    root = lu.parse()
-    # The chunk wrapper is `CLOSURE 0 0; CALL 0 1 1; RETURN`: emit the body.
-    # Check the CALL, not just the leading CLOSURE: a main chunk that happens to
-    # start with a closure and fit in four instructions (`local function g() ...`
-    # alone) would otherwise be mistaken for the wrapper and decompiled as the
-    # closure body.
-    code = root.code
-    if (root.protos and 3 <= len(code) <= 4
-            and (code[0] & 0x3F) == OPS["CLOSURE"]
-            and (code[1] & 0x3F) == OPS["CALL"]
-            and ((code[1] >> 6) & 0xFF) == 0):
-        body = root.protos[0]
-        fn = Fn(opts, body)
-        fn.run(0, len(body.code), 0)
-        text = fn.text()
-    else:
-        fn = Fn(opts, root)
-        fn.run(0, len(root.code), 0)
-        text = fn.text()
+    root = unwrap_root(lu.parse())
+    fn = Fn(opts, root)
+    fn.run(0, len(root.code), 0)
+    text = fn.text()
     # the implicit `return` of a chunk body carries no meaning for a reader
     lines = text.split("\n")
     while lines and (not lines[-1].strip() or _bare_return(lines[-1])):

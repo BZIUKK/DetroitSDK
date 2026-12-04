@@ -55,7 +55,7 @@ FLOAT_RE = re.compile(r"^-?[0-9]+\.[0-9]+(?:[eE][-+]?[0-9]+)?$")
 
 PAIR_WINDOW = 512        # max byte distance between a name record and its GUID
 MAX_TEXT = 1024          # longest accepted record text (script contexts are long)
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 # Script-context registration records (`QDR["..."].nodes[...].OnInit`) are
 # compiler bookkeeping, not symbols; 45k of them only bloat the cache.
@@ -70,22 +70,29 @@ DEFAULT_CACHE = os.path.join(_REPO, "out", "symbols", "symbols.json")
 
 # ------------------------------------------------------------------ extraction
 
-def iter_text_records(data: bytes):
+def iter_text_records(data, start: int = 0, end: int | None = None):
     """Yield `(offset, record_id_hex, text)` for every text record in `data`.
 
     `offset` is the position of the 8-byte id (i.e. `marker - 8`), so the
     distance between two records and the record's own address are comparable.
+    `start`/`end` bound a memory-mapped bank without copying it.
     """
-    i = data.find(MARK)
+    if end is None:
+        end = len(data)
+    i = data.find(MARK, start, end)
     while i != -1:
-        if i >= 12 and i + 9 <= len(data):
+        if i >= start + 8 and i + 9 <= end:
             rid = data[i - 8:i]
             (n,) = struct.unpack_from("<I", data, i + 5)
-            if 0 < n <= MAX_TEXT and i + 9 + n <= len(data):
+            if 0 < n <= MAX_TEXT and i + 9 + n <= end:
                 raw = data[i + 9:i + 9 + n]
-                if all(32 <= c < 127 or c == 9 for c in raw):
-                    yield i - 8, rid.hex(), raw.decode("ascii")
-        i = data.find(MARK, i + 1)
+                try:
+                    text = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    text = None
+                if text and all(c == "\t" or c.isprintable() for c in text):
+                    yield i - 8, rid.hex(), text
+        i = data.find(MARK, i + 1, end)
 
 
 def classify(text: str) -> str:
@@ -185,6 +192,7 @@ class SymbolTable:
             "conflicts": self.conflicts,
             "by_id": self.by_id,
             "by_guid": self.by_guid,
+            "by_name": self.by_name,
         }
         with open(path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=0, sort_keys=True)
@@ -206,10 +214,14 @@ class SymbolTable:
         t.conflicts = payload.get("conflicts", 0)
         t.by_id = dict(payload.get("by_id") or {})
         t.by_guid = dict(payload.get("by_guid") or {})
-        for rid, text in t.by_id.items():
-            t.by_name.setdefault(text, {})["id"] = rid
-        for guid, name in t.by_guid.items():
-            t.by_name.setdefault(name, {})["guid"] = guid
+        saved_names = payload.get("by_name")
+        if saved_names:
+            t.by_name = {name: dict(info) for name, info in saved_names.items()}
+        else:
+            for rid, text in t.by_id.items():
+                t.by_name.setdefault(text, {})["id"] = rid
+            for guid, name in t.by_guid.items():
+                t.by_name.setdefault(name, {})["guid"] = guid
         t._cache_path = os.path.abspath(path)
         return t
 
@@ -227,10 +239,9 @@ def build(bf, entries: int = 0, progress=None) -> SymbolTable:
         if entries and count >= entries:
             break
         mm, start, size = bf.entry_view(e)
-        data = mm[start:start + size]
         count += 1
         table.entries += 1
-        records = list(iter_text_records(data))
+        records = list(iter_text_records(mm, start, start + size))
         table.records += len(records)
         prev_text: tuple[int, str] | None = None
         for off, rid, text in records:
@@ -278,36 +289,88 @@ def ensure_cache(idx: str = DEFAULT_IDX, cache: str = DEFAULT_CACHE,
 
 # ------------------------------------------------------------------ annotation
 
-_LITERAL_RE = re.compile(
-    r'"('
-    r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
-    r'|[0-9a-fA-F]{16}'
-    r')"'
-)
+def _long_bracket_end(source: str, i: int) -> int | None:
+    """Index just past a long bracket starting at `source[i] == '['`."""
+    j = i + 1
+    while j < len(source) and source[j] == "=":
+        j += 1
+    if j >= len(source) or source[j] != "[":
+        return None
+    level = j - i - 1
+    close = "]" + "=" * level + "]"
+    k = source.find(close, j + 1)
+    return len(source) if k < 0 else k + len(close)
+
+
+def _short_string_end(source: str, i: int) -> int:
+    """Index just past a single- or double-quoted Lua string at `source[i]`."""
+    quote = source[i]
+    j = i + 1
+    while j < len(source):
+        if source[j] == "\\":
+            j += 2
+            continue
+        if source[j] == quote:
+            return j + 1
+        j += 1
+    return len(source)
+
+
+def _annotation(key: str, table, max_name: int) -> str:
+    name = table.name(key)
+    if not name:
+        return ""
+    name = " ".join(str(name).split()).replace("]]", "] ]").strip()
+    if not name:
+        return ""
+    if len(name) > max_name:
+        name = name[:max_name - 3] + "..."
+    return f" --[[{name}]]"
 
 
 def annotate(source: str, table, max_name: int = 72) -> str:
-    """Append `--[[name]]` after every literal the symbol bank knows.
+    """Append `--[[name]]` after every known short-string literal.
 
-    Long-bracket comments are used so the result remains valid Lua even when
-    the literal sits inside an argument list or a table constructor.
+    This is a small lexer rather than a regex so it never edits text inside
+    comments or long-bracket strings. Long-bracket comments are used so the
+    result remains valid Lua even in an argument list or table constructor.
     """
     if table is None:
         return source
 
-    def repl(m: re.Match) -> str:
-        key = m.group(1)
-        name = table.name(key)
-        if not name:
-            return m.group(0)
-        name = " ".join(str(name).split()).replace("]]", "] ]").strip()
-        if not name:
-            return m.group(0)
-        if len(name) > max_name:
-            name = name[:max_name - 3] + "..."
-        return f'{m.group(0)} --[[{name}]]'
-
-    return _LITERAL_RE.sub(repl, source)
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        if source.startswith("--", i):
+            if i + 2 < n and source[i + 2] == "[":
+                end = _long_bracket_end(source, i + 2)
+                if end is not None:
+                    out.append(source[i:end])
+                    i = end
+                    continue
+            end = source.find("\n", i)
+            end = n if end < 0 else end
+            out.append(source[i:end])
+            i = end
+            continue
+        if source[i] == "[":
+            end = _long_bracket_end(source, i)
+            if end is not None:
+                out.append(source[i:end])
+                i = end
+                continue
+        if source[i] in "\"'":
+            end = _short_string_end(source, i)
+            raw = source[i + 1:end - 1]
+            out.append(source[i:end])
+            if GUID_RE.match(raw) or HEX16_RE.match(raw):
+                out.append(_annotation(raw, table, max_name))
+            i = end
+            continue
+        out.append(source[i])
+        i += 1
+    return "".join(out)
 
 
 # ------------------------------------------------------------------ CLI

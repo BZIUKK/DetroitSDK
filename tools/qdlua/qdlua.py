@@ -38,19 +38,21 @@ import os
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_QDLUA = os.path.join(_HERE, "qdlua")
-if _QDLUA not in sys.path:
-    sys.path.insert(0, _QDLUA)
-_PARENT = os.path.dirname(_HERE)
-if _PARENT not in sys.path:
-    sys.path.insert(0, _PARENT)
+_REPO = os.path.dirname(os.path.dirname(_HERE))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
 
 
 def cmd_index(args) -> int:
     from bigfile import BigFile
     from script_api import cmd_index
     bf = BigFile(args.idx)
-    return cmd_index(bf, args)
+    try:
+        return cmd_index(bf, args)
+    finally:
+        bf.close_archives()
 
 
 def cmd_extract(args) -> int:
@@ -60,13 +62,22 @@ def cmd_extract(args) -> int:
 
     class ExtractArgs:
         pass
+    if args.all and args.name:
+        print("extract error: use either --name or --all, not both")
+        return 2
+    if not args.all and not args.name:
+        print("extract error: specify --name or --all")
+        return 2
     ea = ExtractArgs()
     ea.type = args.type
-    ea.filter = args.name or None
+    ea.filter = None if args.all else args.name
     ea.max_entries = args.max_entries or 0
     ea.out = args.out
     ea.idx = args.idx
-    return cmd_write(bf, ea)
+    try:
+        return cmd_write(bf, ea)
+    finally:
+        bf.close_archives()
 
 
 def cmd_build(args) -> int:
@@ -94,12 +105,7 @@ def cmd_build(args) -> int:
 
 
 def cmd_decompile(args) -> int:
-    import importlib.util
-    decomp_path = os.path.join(_QDLUA, "lua51_decomp.py")
-    spec = importlib.util.spec_from_file_location("lua51_decomp", decomp_path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, _QDLUA)
-    spec.loader.exec_module(mod)
+    import lua51_decomp as mod
     with open(args.file, "rb") as f:
         data = f.read()
     opts = mod.Options()
@@ -107,8 +113,12 @@ def cmd_decompile(args) -> int:
     if not args.no_symbols:
         try:
             import symbols as syms
-            idx = os.path.join(_PARENT, "game", "BigFile_PC.idx")
-            opts.symbols = syms.ensure_cache(idx, args.symbols or syms.DEFAULT_CACHE)
+            idx = os.path.join(_REPO, "game", "BigFile_PC.idx")
+            table = syms.ensure_cache(idx, args.symbols or syms.DEFAULT_CACHE)
+            if table is not None:
+                opts.symbols = table
+            else:
+                print("symbols: unavailable (no game/BigFile_PC.idx); decompiling without names")
         except Exception as exc:            # symbols are decoration, never fatal
             print(f"symbols: unavailable ({exc}); decompiling without names")
     source = mod.decompile(data, args.offset, opts)
@@ -147,8 +157,8 @@ def cmd_selftest(args) -> int:
 
 
 def cmd_inject(args) -> int:
-    print("inject: requires DBHook runtime (`DBH_SCRIPT_SUBST` hook); not implemented in CLI yet.")
-    return 0
+    print("inject: requires DBHook runtime (`DBH_SCRIPT_SUBST` hook); not implemented in CLI yet.", file=sys.stderr)
+    return 2
 
 
 def main(argv=None) -> int:
@@ -156,7 +166,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("index", help="name -> chunk location over BigFile")
-    p.add_argument("--idx", default=os.path.join(_PARENT, "game", "BigFile_PC.idx"))
+    p.add_argument("--idx", default=os.path.join(_REPO, "game", "BigFile_PC.idx"))
     p.add_argument("--out", default=None, help="write TSV (else stdout)")
     p.add_argument("--type", default="SCRIPT_COLLECTION")
     p.add_argument("--max-entries", type=int, default=0)
@@ -166,7 +176,7 @@ def main(argv=None) -> int:
     p.add_argument("--name", default=None)
     p.add_argument("--all", action="store_true")
     p.add_argument("--out", required=True, help="output directory")
-    p.add_argument("--idx", default=os.path.join(_PARENT, "game", "BigFile_PC.idx"))
+    p.add_argument("--idx", default=os.path.join(_REPO, "game", "BigFile_PC.idx"))
     p.add_argument("--type", default="SCRIPT_COLLECTION")
     p.add_argument("--max-entries", type=int, default=0)
     p.set_defaults(func=cmd_extract)

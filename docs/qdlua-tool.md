@@ -33,13 +33,14 @@ and provides the round trip.
 BigFile_PC.idx
   -> name index        (script_api.py index: name/tag/uuid/type/entry/chunk/offset/size)
   -> chunk extract     (extract_lua.py: body chunk, stub skipped)
-  -> decompile         (ours; S3 below)
-  -> out/scripts/{tag}_<Human Name>.lua  +  out/scripts/manifest.tsv
+  -> out/scripts/{tag}_<Human Name>.luac  +  out/scripts/manifest.tsv
+  -> decompile         (lua51_decomp.py, or the qdlua decompile command; S3 below)
 ```
 
-The output is **name-addressed**: a developer picks a script by its recovered name
-and gets a `.lua` file, not an offset. `out/` is already gitignored (`.gitignore`),
-so extracted and decompiled content never enters the repository (S6).
+The extracted output is **name-addressed**: a developer picks a script by its
+recovered name and gets a `.luac` chunk plus the manifest, not an offset.
+`out/` is already gitignored (`.gitignore`), so extracted and decompiled content
+never enters the repository (S6).
 
 ## 3. The decompiler is ours (MIT-clean)
 
@@ -130,8 +131,9 @@ The load path is already localised: `runScript`/`scriptFile`/`scriptName`, the
 
 ```
 qdlua index     --idx game/BigFile_PC.idx            # name -> location
-qdlua extract   --name "Amanda Garden Gameplay"      # -> out/scripts/*.lua
+qdlua extract   --name "Amanda Garden Gameplay"      # -> out/scripts/*.luac + manifest.tsv
 qdlua extract   --all                                # whole bundle + manifest.tsv
+qdlua decompile out/scripts/<name>.luac              # -> readable Lua source
 qdlua build     out/scripts/<name>.lua               # -> chunk (+ round-trip check)
 qdlua inject    --name <name> --chunk <file>         # runtime substitution (S5)
 ```
@@ -466,9 +468,9 @@ py -3 tools/qdlua/qdlua.py symbols lookup a5b49b6ccb325e4a
 py -3 tools/qdlua/qdlua.py symbols stats
 ```
 
-`build` writes `out/symbols/symbols.json` (gitignored, ~5 MB, built in about a
-second). Current totals: 1,156 entries scanned, 146,852 text records, 46,039
-ids, 28,284 GUIDs, 33,635 names. 1,179 names are ambiguous because the same id
+`build` writes `out/symbols/symbols.json` (gitignored, ~9 MB, built in about a
+second). Current totals: 1,156 entries scanned, 146,855 text records, 46,042
+ids, 28,284 GUIDs, 33,637 names. 1,179 names are ambiguous because the same id
 is reused per scene (`!Unspawn01`); the first definition wins and the count is
 reported. Records whose text starts with `QDR[` are compiler bookkeeping (about
 45k of them) and are skipped. Scoped engine keys such as
@@ -598,12 +600,14 @@ py -3 tools/qdlua/qdlua.py selftest [--verbose]
 Runs the regression suite for the stack, with no fixed paths besides the
 repository:
 
-1. Eight decompiler fixtures (switch initializer, `local x = a or b`,
+1. Eighteen decompiler fixtures (switch initializer, `local x = a or b`,
    `local x = a and b`, empty `if`, empty `if` inside a function, table
-   constructors, inline nested calls, multiple results). Each fixture is
-   compiled with `build/luac-float/luac.exe`, decompiled, checked for the
-   construct the emitter used to lose, and the recovered source must pass
-   `luac -p`.
+   constructors, inline nested calls, multiple results, varargs, `repeat ...
+   until`, `while true` with `break`, conditional `break` in a `while`,
+   numeric `for` with `break`, generic `for` over a call, indentation after an
+   `if`, and the wrapper false-positive shape). Each fixture is compiled with
+   `build/luac-float/luac.exe`, decompiled, checked for the construct the
+   emitter used to lose, and the recovered source must pass `luac -p`.
 2. An annotation fixture: a GUID-bearing `CppCall` must gain the
    `--[[bHankHelpedInterrogation]]` comment, must not leak a Python `None`, and
    the annotated source must still compile (13.13 explains why this check

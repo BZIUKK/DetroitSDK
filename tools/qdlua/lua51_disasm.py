@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Lua 5.1 bytecode disassembler (clean-room, from the public Lua 5.1 opcode layout).
 
-`tools/lua51_lundump.py` parses a chunk into a prototype tree with constants and
-upvalue names. This module decodes the *instruction stream* so the body of a
-function (argument handling, global/table reads, closures) is readable without
-running it.
+`tools/qdlua/lua51_lundump.py` parses a chunk into a prototype tree with
+constants and upvalue names. This module decodes the *instruction stream* so the
+body of a function (argument handling, global/table reads, closures) is readable
+without running it.
 
 Usage:
-    py -3 tools/lua51_disasm.py <binary> <file_offset_hex> [--filter SUBSTR] [--depth N]
+    py -3 tools/qdlua/lua51_disasm.py <binary> <file_offset_hex> [--filter SUBSTR] [--depth N]
 """
 from __future__ import annotations
 
@@ -109,16 +109,16 @@ def matches(proto: Proto, needle: str) -> bool:
 
 def walk(proto: Proto, needle: str | None, depth: int, maxdepth: int,
          path: str, out: list[str]) -> None:
+    if depth > maxdepth:
+        return
     keep = needle is None or matches(proto, needle)
     if keep:
         out.append(f"# proto {path}  line {proto.linedef}-{proto.lastlinedef}")
         out.extend(disasm(proto, "    "))
         out.append("")
-    elif depth < maxdepth:
-        # still useful to descend without printing
-        pass
-    for i, child in enumerate(proto.protos):
-        walk(child, needle, depth + 1, maxdepth, f"{path}.{i}", out)
+    if depth < maxdepth:
+        for i, child in enumerate(proto.protos):
+            walk(child, needle, depth + 1, maxdepth, f"{path}.{i}", out)
 
 
 def find_proto(root: Proto, path: str) -> Proto | None:
@@ -148,11 +148,18 @@ def main() -> int:
     one = None
     i = 2
     while i < len(args):
+        if args[i] in ("--filter", "--depth", "--path") and i + 1 >= len(args):
+            print(f"{args[i]} needs an argument")
+            return 2
         if args[i] == "--filter":
             needle = args[i + 1]
             i += 2
         elif args[i] == "--depth":
-            maxdepth = int(args[i + 1])
+            try:
+                maxdepth = int(args[i + 1])
+            except ValueError:
+                print("--depth needs an integer")
+                return 2
             i += 2
         elif args[i] == "--path":
             one = args[i + 1]

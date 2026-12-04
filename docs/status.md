@@ -57,10 +57,12 @@ is not saturated and DBH's own read layer is thin.
 5. **Phase 5 remainder** — a mod manager and a live smoke test of the 0.7.4
    quarantine / reentrant shutdown request. Releases are not published; tags
    are version markers only.
-6. **Script-level modding** — QDLuaTool (extract, decompile, recompile, inject)
-   is complete through M6. The shipped `mods/archive/unlock_fps.lua` raised the
-   runtime frame-rate cap live without script substitution. Details and the
-   remaining menu work are in [`qdlua-tool.md`](qdlua-tool.md).
+6. **Script-level modding** — QDLuaTool (extract, decompile, recompile) is
+   complete through M6; script substitution works through `DBH_SCRIPT_SUBST`,
+   while the `qdlua inject` CLI is still a planned stub. The shipped
+   `mods/archive/unlock_fps.lua` raised the runtime frame-rate cap live without
+   script substitution. Details and the remaining menu work are in
+   [`qdlua-tool.md`](qdlua-tool.md).
 7. **UI-resource tooling (`UI_MENU_RESOURCE`)** — the options-screen control
    definitions live in the binary BigFile resource `#373743` (fileID 217),
    format `COM_CONT` v6. The FPS control is the static binding

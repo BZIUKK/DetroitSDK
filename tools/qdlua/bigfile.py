@@ -13,12 +13,11 @@ resource-type id -> name map below is the subset this title actually uses and is
 credited to that prior art. Filenames are not stored (the index is id-addressed).
 
 Usage:
-    py -3 tools/bigfile/bigfile.py info
-    py -3 tools/bigfile/bigfile.py types
-    py -3 tools/bigfile/bigfile.py list <type>
-    py -3 tools/bigfile/bigfile.py extract <type> <fileID> <out>
-    py -3 tools/bigfile/bigfile.py scan [--types 0x1d,0x3f] [--max-size BYTES]
-                                        [--limit N] [--sig]
+    py -3 tools/qdlua/bigfile.py info
+    py -3 tools/qdlua/bigfile.py types
+    py -3 tools/qdlua/bigfile.py list <type>
+    py -3 tools/qdlua/bigfile.py extract <type> <fileID> <out>
+    py -3 tools/qdlua/bigfile.py scan [--types 0x1d,0x3f] [--max-size BYTES]
 
 `<type>` is a hex id (`0x3f`) or a name (`SCRIPT_COLLECTION`, case-insensitive).
 """
@@ -28,7 +27,9 @@ import argparse
 import mmap
 import os
 import struct
-import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(os.path.dirname(_HERE))
 
 MAGIC = b"QUANTICDREAMTABINDEX"
 ENTRY_SIZE = 28
@@ -154,8 +155,10 @@ class BigFile:
     def archive_path(self, package_id: int) -> str:
         return f"{self.base}.dat" if package_id == 0 else f"{self.base}.d{package_id:02d}"
 
-    def read(self, entry: Entry) -> bytes:
-        n = max(entry.size, entry.padded_size) if entry.padded_size else entry.size
+    def read(self, entry: Entry, padded: bool = False) -> bytes:
+        """Read an entry. By default read exactly `entry.size` bytes; optionally
+        include the archive padding (`padded=True`)."""
+        n = max(entry.size, entry.padded_size) if padded and entry.padded_size else entry.size
         path = self.archive_path(entry.package_id)
         with open(path, "rb") as f:
             f.seek(entry.offset)
@@ -244,25 +247,25 @@ def cmd_scan(bf: BigFile, args):
     for e in bf.entries:
         if types is not None and e.type_id not in types:
             continue
-        size = max(e.size, e.padded_size)
-        if args.max_size and size > args.max_size:
+        if args.max_size and e.size > args.max_size:
             continue
-        if size == 0:
+        if e.size == 0:
             continue
         try:
-            data = bf.read(e)
+            mm, start, size = bf.entry_view(e)
         except OSError:
             continue
         scanned_entries += 1
-        scanned_bytes += len(data)
-        start = 0
+        scanned_bytes += size
         found = []
+        pos = start
+        end = start + size
         while True:
-            j = data.find(needle, start)
+            j = mm.find(needle, pos, end)
             if j < 0:
                 break
-            found.append(j)
-            start = j + 1
+            found.append(j - start)
+            pos = j + 1
         if found:
             hits += 1
             print(f"LUA  #{e.index:7d} {e.type_name:32s} fileID={e.file_id:<8d} "
@@ -272,7 +275,7 @@ def cmd_scan(bf: BigFile, args):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--idx", default=os.path.join(os.path.dirname(__file__), "..", "..", "game", "BigFile_PC.idx"),
+    ap.add_argument("--idx", default=os.path.join(_REPO, "game", "BigFile_PC.idx"),
                     help="path to BigFile_PC.idx (default: game/BigFile_PC.idx)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -293,12 +296,14 @@ def main(argv=None) -> int:
     p = sub.add_parser("scan")
     p.add_argument("--types", help="comma-separated type ids/names to restrict to")
     p.add_argument("--max-size", type=int, default=0, help="skip entries larger than this many bytes")
-    p.add_argument("--sig", action="store_true", help="(kept for symmetry; scans for the Lua 5.1 signature)")
     p.set_defaults(func=cmd_scan)
 
     args = ap.parse_args(argv)
     bf = BigFile(args.idx)
-    args.func(bf, args)
+    try:
+        args.func(bf, args)
+    finally:
+        bf.close_archives()
     return 0
 
 

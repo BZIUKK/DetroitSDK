@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Script API scanner: name index + static Lua->C++ `CppCall` sites.
 
-Phase 4 closure tooling. `tools/bigfile/extract_lua.py` finds the shipped Lua
+Phase 4 closure tooling. `tools/qdlua/extract_lua.py` finds the shipped Lua
 chunks; this tool turns them into the two artifacts the plan called for:
 
   * `index`      - a **name -> (type, entry, chunk, offset)** index, so a script
@@ -17,9 +17,9 @@ chunks; this tool turns them into the two artifacts the plan called for:
 
 Read-only; no asset pipeline. See docs/bigfile-scripts.md.
 
-    py -3 tools/bigfile/script_api.py index     [--type SCRIPT_COLLECTION] [--out index.tsv]
-    py -3 tools/bigfile/script_api.py cppcalls  [--type SCRIPT_COLLECTION] [--out calls.tsv] [--top 40]
-    py -3 tools/bigfile/script_api.py correlate [--calls calls.tsv] [--known docs/lua-api-surface.md]
+    py -3 tools/qdlua/script_api.py index     [--type SCRIPT_COLLECTION] [--out index.tsv]
+    py -3 tools/qdlua/script_api.py cppcalls  [--type SCRIPT_COLLECTION] [--out calls.tsv] [--top 40]
+    py -3 tools/qdlua/script_api.py correlate [--calls calls.tsv] [--known docs/lua-api-surface.md]
 """
 from __future__ import annotations
 
@@ -46,13 +46,7 @@ except Exception:
 
 # --- Lua 5.1 instruction decode ---------------------------------------------
 # Standard 32-bit layout: op[0:6] A[6:14] C[14:23] B[23:32]; Bx[14:32].
-OPNAMES = (
-    "MOVE", "LOADK", "LOADBOOL", "LOADNIL", "GETUPVAL", "GETGLOBAL", "GETTABLE",
-    "SETGLOBAL", "SETUPVAL", "SETTABLE", "NEWTABLE", "SELF", "ADD", "SUB", "MUL",
-    "DIV", "MOD", "POW", "UNM", "NOT", "LEN", "CONCAT", "JMP", "EQ", "LT", "LE",
-    "TEST", "TESTSET", "CALL", "TAILCALL", "RETURN", "FORLOOP", "FORPREP",
-    "TFORLOOP", "SETLIST", "CLOSE", "CLOSURE", "VARARG",
-)
+# B and C are 9 bits wide.
 (OP_MOVE, OP_LOADK, OP_LOADBOOL, OP_LOADNIL, OP_GETUPVAL, OP_GETGLOBAL,
  OP_GETTABLE, OP_SETGLOBAL, OP_SETUPVAL, OP_SETTABLE, OP_NEWTABLE, OP_SELF,
  OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_POW, OP_UNM, OP_NOT, OP_LEN,
@@ -67,8 +61,8 @@ def decode(ins: int):
     """Return (op, a, b, c, bx, sbx) for one Lua 5.1 instruction word."""
     op = ins & 0x3F
     a = (ins >> 6) & 0xFF
-    c = (ins >> 14) & 0xFF
-    b = (ins >> 23) & 0xFF
+    c = (ins >> 14) & 0x1FF
+    b = (ins >> 23) & 0x1FF
     bx = (ins >> 14) & 0x3FFFF
     sbx = bx - 131071
     return op, a, b, c, bx, sbx
@@ -84,8 +78,7 @@ def _const_str(proto, index):
 
 def _kind_of_const(proto, index):
     if 0 <= index < len(proto.consts):
-        kind, _ = proto.consts[index]
-        return {"num": "num", "str": "str", "bool": "bool", "nil": "nil"}.get(kind, kind)
+        return proto.consts[index][0]
     return "?"
 
 
@@ -109,7 +102,7 @@ def cpp_call_sites(proto):
 def _cpp_call_sites_in(proto):
     reg: dict[int, str] = {}
     for ins in proto.code:
-        op, a, b, c, bx, sbx = decode(ins)
+        op, a, b, c, bx, _sbx = decode(ins)
         if op == OP_GETGLOBAL:
             g = _const_str(proto, bx)
             reg[a] = "CPPCALL" if g == "CppCall" else (f"g:{g}" if g else "g:?")
@@ -143,8 +136,6 @@ def _cpp_call_sites_in(proto):
             for r in range(a, a + max(results, 0)):
                 reg.pop(r, None)
             reg[a] = "callresult"
-        elif op == OP_SETGLOBAL:
-            pass
     return
 
 
@@ -352,7 +343,11 @@ def main(argv=None) -> int:
 
     args = ap.parse_args(argv)
     bf = BigFile(args.idx) if args.cmd != "correlate" or not args.calls else None
-    args.func(bf, args)
+    try:
+        args.func(bf, args)
+    finally:
+        if bf is not None:
+            bf.close_archives()
     return 0
 
 

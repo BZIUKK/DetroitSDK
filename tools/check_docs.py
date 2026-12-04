@@ -3,10 +3,10 @@
 
 Flags documentation that has drifted from the code:
 
-  * the current DBH version (from src/DBHook/src/dbh_version.h) is newer than the
+  * the current DBH version (from src/DBHook/src/core/dbh_version.h) is newer than the
     newest version any doc mentions, or is missing from docs/status.md;
-  * a `src/`/`docs/`/`tools/`/`mods/`/`third_party/` path referenced in a doc does
-    not exist in the tree;
+  * a `src/`/`docs/`/`tools/`/`mods/`/`third_party/` path referenced in a doc or
+    a tool's Python docstring does not exist in the tree;
   * the non-ASCII section sign glyph (U+00A7) appears in a doc (use "S25").
 
 Exit code is non-zero if anything is flagged. Read-only: it never touches a
@@ -54,6 +54,16 @@ def doc_files() -> list[Path]:
     return files
 
 
+def py_files() -> list[Path]:
+    files: list[Path] = []
+    for p in sorted((REPO / "tools").rglob("*.py")):
+        parts = set(p.relative_to(REPO).parts)
+        if parts & SKIP_DIRS:
+            continue
+        files.append(p)
+    return files
+
+
 def main() -> int:
     version = code_version()
     vtuple = tuple(int(x) for x in version.split("."))
@@ -86,6 +96,14 @@ def main() -> int:
             if t > newest_doc_version:
                 newest_doc_version = t
                 newest_doc_where = rel
+
+    for path in py_files():
+        rel = path.relative_to(REPO).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for i, line in enumerate(text.splitlines(), 1):
+            for ref in PATH_RE.findall(line):
+                if not (REPO / ref).exists():
+                    findings.append(f"{rel}:{i}: references missing path '{ref}'")
 
     if not status_has_version:
         findings.append(f"{STATUS_DOC.relative_to(REPO).as_posix()}: does not mention the current version {version}")
