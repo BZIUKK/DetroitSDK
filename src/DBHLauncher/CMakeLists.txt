@@ -10,5 +10,5 @@ target_compile_definitions(DBHLauncher PRIVATE
 
 if(MINGW)
   # wmain entry point + no external libgcc/libstdc++ runtime.
-  target_link_options(DBHLauncher PRIVATE -municode -static-libgcc -static-libstdc++)
+  target_link_options(DBHLauncher PRIVATE -municode -static -static-libgcc -static-libstdc++)
 endif()

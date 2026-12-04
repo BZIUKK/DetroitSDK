@@ -15,3 +15,8 @@ set_target_properties(verify_anchors PROPERTIES
   CXX_STANDARD 17
   CXX_STANDARD_REQUIRED ON
 )
+
+if(MINGW)
+  # Run outside the MinGW shell: no libgcc/libstdc++/libwinpthread runtime DLLs.
+  target_link_options(verify_anchors PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
