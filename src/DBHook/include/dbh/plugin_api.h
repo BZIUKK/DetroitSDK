@@ -19,8 +19,14 @@
 extern "C" {
 #endif
 
-/* Bump when the ABI changes incompatibly. */
+/* Bump when the ABI changes incompatibly. The provider surface is append-only:
+ * DBH_Api keeps this value and adds fields at the end. Check
+ * `api->struct_size` before reading any field beyond the base table. */
 #define DBH_PLUGIN_ABI_VERSION 1u
+
+/* Version of the provider data contracts (field meanings, string encoding,
+ * availability rules). This is independent of the ABI layout version. */
+#define DBH_PROVIDER_SCHEMA_VERSION 1u
 
 /* Export names. */
 #define DBH_PLUGIN_INIT_NAME "DBH_PluginInit"
@@ -56,6 +62,105 @@ typedef struct DBH_Event {
  * Copy any fields you need to keep; do not store the pointer. */
 typedef void (*DBH_EventFn)(const DBH_Event* ev, void* user);
 
+/* Provider capability bits (`DBH_Api.capabilities`). A bit is set only while
+ * the provider has a target-specific anchor and the data is currently
+ * publishable. Consumers must still handle a provider returning unavailable. */
+enum {
+  DBH_CAP_FLOW = 1u << 0,
+  DBH_CAP_CONTROLLER = 1u << 1,
+  DBH_CAP_LANGUAGE = 1u << 2,
+  DBH_CAP_AUDIO = 1u << 3,
+  DBH_CAP_GAME_VARS = 1u << 4
+};
+
+/* Provider return values (functions returning int). */
+enum {
+  DBH_PROVIDER_INVALID = -1,
+  DBH_PROVIDER_UNAVAILABLE = 0,
+  DBH_PROVIDER_OK = 1
+};
+
+/* Read-only copy of the game flow state. The host fills `struct_size` only if
+ * the caller left it zero; callers should set `out->struct_size =
+ * sizeof(DBH_FlowSnapshot)` before calling. Strings are UTF-8, truncated to the
+ * fixed arrays. The snapshot is internally consistent for one generation. */
+typedef struct DBH_FlowSnapshot {
+  uint32_t struct_size;
+  uint32_t generation;
+  uint64_t frame;
+  uint32_t scene_active;
+  uint32_t scan;
+  uint32_t paused;
+  int32_t subscene;
+  char chapter[96];
+  char checkpoint[96];
+  char scene[96];
+  char last_event[32];
+} DBH_FlowSnapshot;
+
+/* Language indices read from the game's own menu/audio/subtitle settings.
+ * Values are 0..25. Confirmed on the Steam demo: 1 = English, 12 = Polish.
+ * `gui` and `subtitle` are the interface and subtitle indices; this build has a
+ * single text-language setting, so they normally match. `-1` means unknown.
+ * The host only reports values it has read and validated on the game thread; it
+ * never guesses from the OS locale (`GetSystemLanguage` is not used). Callers
+ * should zero-initialize and set `struct_size = sizeof(DBH_LanguageInfo)` (zero
+ * is also accepted). */
+typedef struct DBH_LanguageInfo {
+  uint32_t struct_size;
+  uint32_t generation;
+  int32_t gui;
+  int32_t audio;
+  int32_t subtitle;
+  uint32_t reserved;
+} DBH_LanguageInfo;
+
+/* One native Wwise post observed by the audio hook. `com_id` and `name` come
+ * from the host's event table; both are zero/empty when the hash is unknown.
+ * The array returned by `audio_recent` is newest-first. */
+typedef struct DBH_AudioPost {
+  uint32_t hash;
+  uint32_t com_id;
+  uint64_t frame;
+  uint32_t blocked;
+  uint32_t reserved;
+  char name[64];
+} DBH_AudioPost;
+
+/* Variable read request scope/type. */
+enum {
+  DBH_VAR_SCOPE_OBJECT = 0,
+  DBH_VAR_SCOPE_GLOBAL = 1
+};
+
+enum {
+  DBH_VAR_TYPE_FLOAT = 1,
+  DBH_VAR_TYPE_INT = 2,
+  DBH_VAR_TYPE_BOOL = 3,
+  DBH_VAR_TYPE_STRING = 4
+};
+
+enum {
+  DBH_VAR_STATUS_OK = 0,
+  DBH_VAR_STATUS_PENDING = 1,
+  DBH_VAR_STATUS_UNAVAILABLE = 2,
+  DBH_VAR_STATUS_ERROR = 3
+};
+
+/* Result of a variable read. For FLOAT, `float_value` is set; for INT/BOOL,
+ * `int_value`; for STRING, `string_value` is UTF-8/truncated. Callers should
+ * zero-initialize and set `struct_size = sizeof(DBH_VarValue)` (zero is also
+ * accepted). */
+typedef struct DBH_VarValue {
+  uint32_t struct_size;
+  uint32_t type;
+  uint32_t status;
+  uint32_t reserved;
+  int64_t int_value;
+  double float_value;
+  char string_value[128];
+} DBH_VarValue;
+
 /* Host services handed to the plugin. Calling any of these from an event
  * callback is allowed (publish/subscribe are reentrant). */
 typedef struct DBH_Api {
@@ -76,7 +181,58 @@ typedef struct DBH_Api {
   /* Host build identity. */
   const char* (*sdk_version)(void);
   const char* (*target_label)(void);
+
+  /* --- Provider surface (append-only, schema 1) -------------------------
+   * All provider calls are safe from any thread. They never call the engine;
+   * they copy state the host has already observed at a game-thread safe point.
+   * A provider returns DBH_PROVIDER_UNAVAILABLE until its capability is live.
+   * Strings are fixed arrays and copied into the caller's struct; no pointer
+   * remains valid after the call.
+   */
+  uint32_t provider_schema_version; /* == DBH_PROVIDER_SCHEMA_VERSION */
+  uint32_t (*capabilities)(void);   /* DBH_CAP_* bitmask */
+
+  /* Flow state (scene/chapter/checkpoint/pause). */
+  int (*flow_snapshot)(DBH_FlowSnapshot* out);
+
+  /* Current controller type: 0 PS4, 1 Xbox, 2 keyboard, 3 mouse. */
+  int (*controller_type)(int32_t* out);
+
+  /* Menu/audio/subtitle language indices, polled from the game's own getters. */
+  int (*language_info)(DBH_LanguageInfo* out);
+
+  /* Copy up to `capacity` recent audio posts, newest first. Returns the number
+   * copied (0 is valid when the ring is empty or audio is unavailable). */
+  uint32_t (*audio_recent)(DBH_AudioPost* out, uint32_t capacity);
+
+  /* Queue a variable read. Returns a non-zero request id, or 0 if the queue is
+   * full/unavailable. `name` is a global name or an object GUID; `holder` is
+   * the holder GO name for object scope and may be null for global scope.
+   * The caller owns the strings only for the duration of this call. */
+  uint32_t (*vars_request)(uint32_t scope, uint32_t type, const char* name,
+                           const char* holder);
+
+  /* Copy the result for `request_id`. Returns DBH_PROVIDER_OK when a result was
+   * copied (inspect `out->status` for its outcome), UNAVAILABLE while pending,
+   * or INVALID for an unknown/cancelled id. The result remains readable until
+   * the request is cancelled or its slot is recycled. */
+  int (*vars_result)(uint32_t request_id, DBH_VarValue* out);
+
+  /* Release a request and its result slot. Safe to call more than once. */
+  void (*vars_cancel)(uint32_t request_id);
 } DBH_Api;
+
+/* In-process consumer entry point (not part of the plugin load path). Pass
+ * DBH_PLUGIN_ABI_VERSION and the size of the DBH_Api your build knows about;
+ * the host returns null when the ABI is incompatible. Check the returned
+ * table's `struct_size` before reading fields beyond your own definition. The
+ * pointer refers to static host storage and stays valid for the process. */
+const DBH_Api* DBHook_GetApi(uint32_t abi_version, uint32_t caller_struct_size);
+
+/* Size of the provider-extended table. A consumer built against this header
+ * should require `api->struct_size >= sizeof(DBH_Api)` before using any field
+ * above; a consumer that only needs the base fields can keep the older check. */
+#define DBH_API_CURRENT_SIZE ((uint32_t)sizeof(DBH_Api))
 
 /* Plugin entry point. Return non-zero on success. `api` is valid for the
  * lifetime of the process.

@@ -320,8 +320,60 @@ callbacks are recovered like DBHook code. Plugins are shut down in
 reverse load order; modules are intentionally **not** unloaded, which keeps
 shutdown safe under the loader lock.
 
+### 7.1 Provider surface (schema 1)
+
+The table is append-only. `DBH_PLUGIN_ABI_VERSION` stays `1`, so a plugin built
+against the older header still loads; the new fields live after the base table
+and are gated by `api->struct_size`. A consumer that wants them must check
+`api->struct_size >= sizeof(DBH_Api)` (or compare against `DBH_API_CURRENT_SIZE`)
+and `api->provider_schema_version == DBH_PROVIDER_SCHEMA_VERSION`.
+
+Every provider returns a copy of state DBHook already observed on the game
+thread. None of them calls the engine, so they are safe from a worker thread.
+Return values are `DBH_PROVIDER_OK` (1), `DBH_PROVIDER_UNAVAILABLE` (0), or
+`DBH_PROVIDER_INVALID` (-1).
+
+- `capabilities()` — `DBH_CAP_*` bitmask. A bit is set only while the provider
+  has a live source and publishable data.
+- `flow_snapshot(DBH_FlowSnapshot*)` — chapter, checkpoint, live scene,
+  `scene_active`, scan, paused, subscene, frame, generation, last event.
+- `controller_type(int32_t*)` — last `iControllerType` value (0 PS4, 1 Xbox,
+  2 keyboard, 3 mouse). Populated by observing `SetVariableInt`/`AddVariableInt`
+  in the CppCall detour, with a global-variable fallback probe.
+- `language_info(DBH_LanguageInfo*)` — text (GUI/subtitle) and audio language
+  indices, polled from the live `QDR.GameManager` getters on the game thread and
+  validated to `0..25`. Confirmed on the demo: `1` is English and `12` is
+  Polish. The demo drives the interface and subtitles from one text-language
+  setting, so `gui` and `subtitle` normally match; the system language is not
+  exposed. The old settings-offset probe was removed because it did not
+  validate.
+- `audio_recent(DBH_AudioPost*, capacity)` — newest-first copy of the native
+  audio post ring, with hash, COM id, frame, blocked flag and name. Returns the
+  number copied.
+- `vars_request(scope, type, name, holder)` — queue a variable read and return
+  a request id (0 when the queue is full). `scope` is object/global, `type` is
+  float/int/bool/string.
+- `vars_result(id, DBH_VarValue*)` — copy the result, or report that it is
+  still pending/unavailable.
+- `vars_cancel(id)` — release the request slot.
+
+Variable reads go through an asynchronous queue serviced by `DBH._tick` on the
+game thread (`provnext`/`provreply` in the boot chunk), because `CppCall` is
+game-thread-only. The Lua tick runs whenever a provider request is pending, even
+if no mod registered a callback. The same tick polls the three language getters
+every 60 frames (`provlang`) and runs when a poll is due, so the snapshot stays
+fresh without a mod. Strings are fixed arrays and truncated; no pointer outlives
+the call.
+
+`DBHook_GetApi(uint32_t abi_version, uint32_t caller_struct_size)` returns the
+same table for an in-process consumer that is not loaded from `plugins\`, or
+null when the ABI or caller struct size is incompatible.
+
 `DBHPluginSample.dll` subscribes to the frame/task/script events and logs a
 throttled summary, e.g. `sample: frames=600 tasks=86400 scriptEvents=12 ...`.
+It also prints a provider snapshot (`caps`, flow, controller, language, audio)
+on the first frame and every 600 frames, and queues Connor's deviance score
+through `vars_request` every 300 frames as a live exercise of the async path.
 
 `DBHPluginFaultTest.dll` is the opt-in crash-guard probe, built only with
 `-DDBH_BUILD_FAULT_TEST_PLUGIN=ON` and not shipped. It faults inside a frame

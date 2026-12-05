@@ -55,6 +55,9 @@ it is loaded:
 - `audio_example.lua.off` — native-filter example: blocks only the chapter-1
   score start `Music_Play_Hostage` via `DBH.Audio.AddBlockedEvent` +
   `SetNativeFilter(true)`; see [`docs/audio-hooks.md`](../docs/audio-hooks.md).
+- `langprobe.lua` — polls the live `QDR.GameManager` language getters and
+  Connor's deviance score on change. Superseded by the native provider but kept
+  for live checks.
 - API probes: `hello.lua`, `gamestate.lua`, `vars.lua`, `deepapi.lua`,
   `luna_probe2.lua`, `faulttest.lua`, `test_timescale.lua`, `ThanksProbe/`.
 - Earlier RE probes: `introspect.lua`, `introspect2.lua`, `classmap.lua`,

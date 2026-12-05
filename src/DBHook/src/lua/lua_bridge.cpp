@@ -23,6 +23,7 @@
 #include "lua_internal.h"
 #include "lua_sources.h"
 #include "process_util.h"
+#include "provider.h"
 #include "runtime.h"
 #include "script_trace.h"
 #include "seq_patch.h"
@@ -324,6 +325,50 @@ int LuaGameDrain(void* L) {
   return LuaPushString(L, buf, used) ? 1 : 0;
 }
 
+// --- Provider request service ----------------------------------------------
+// The boot chunk asks for one pending request and replies with the result. The
+// actual CppCall runs in Lua on the game thread (inside DBH._tick), so a
+// worker-thread consumer of DBH_Api.vars_request never touches the engine.
+// Wire format: "id<TAB>scope<TAB>type<TAB>name<TAB>holder".
+
+int LuaProviderNext(void* L) {
+  PendingRequest req{};
+  if (!ProviderNextRequest(&req)) return LuaPushNil(L) ? 1 : 0;
+  char buf[288];
+  std::snprintf(buf, sizeof(buf), "%u\t%u\t%u\t%s\t%s", req.id, req.scope, req.type,
+                req.name, req.holder);
+  return LuaPushString(L, buf) ? 1 : 0;
+}
+
+int LuaProviderReply(void* L) {
+  const char* id_arg = (g_tolstring != nullptr) ? g_tolstring(L, 1, nullptr) : nullptr;
+  const char* status_arg = (g_tolstring != nullptr) ? g_tolstring(L, 2, nullptr) : nullptr;
+  const char* text = (g_tolstring != nullptr) ? g_tolstring(L, 3, nullptr) : nullptr;
+  if (id_arg == nullptr) return 0;
+  const std::uint32_t id = static_cast<std::uint32_t>(std::strtoul(id_arg, nullptr, 10));
+  const std::uint32_t status =
+      (status_arg != nullptr)
+          ? static_cast<std::uint32_t>(std::strtoul(status_arg, nullptr, 10))
+          : static_cast<std::uint32_t>(DBH_VAR_STATUS_ERROR);
+  if (id != 0) ProviderCompleteRequest(id, status, text);
+  return 0;
+}
+
+// Receives the three live QDR.GameManager language indices from the boot chunk.
+// The boot chunk does the pcall/getter work; this only validates and stores the
+// snapshot. A failed getter is passed as -1/-1/-1, which marks the poll done but
+// leaves the previous valid snapshot (if any) in place.
+int LuaProviderLang(void* L) {
+  if (LuaGetTop(L) < 3) return 0;
+  int values[3] = {-1, -1, -1};
+  for (int i = 0; i < 3; ++i) {
+    const char* arg = (g_tolstring != nullptr) ? g_tolstring(L, i + 1, nullptr) : nullptr;
+    if (arg != nullptr) values[i] = static_cast<int>(std::strtol(arg, nullptr, 10));
+  }
+  ProviderLanguageUpdate(values[0], values[1], values[2]);
+  return 0;
+}
+
 // Called from the Lua registration helpers below (DBH.OnFrame / DBH.Audio.OnPost)
 // so the C++ tick knows a callback exists. Returns nothing useful; the Lua side
 // ignores the result.
@@ -545,7 +590,7 @@ const LuaApiEntry kLuaApi[] = {
 #undef X
 
 constexpr int kLuaApiCount = static_cast<int>(sizeof(kLuaApi) / sizeof(kLuaApi[0]));
-static_assert(kLuaApiCount == 52, "lua_api.inc must stay in sync with boot.lua");
+static_assert(kLuaApiCount == 55, "lua_api.inc must stay in sync with boot.lua");
 
 int LuaDbhApi(void* L) {
   // A string argument selects by name. Check the TValue type first so a number
@@ -615,8 +660,11 @@ void Tick(void* L, std::uint64_t frame) {
     g_in_tick.store(0, std::memory_order_release);
     return;
   }
-  // No mod ever registered OnFrame/OnPost: skip the chunk load and the call.
-  if (g_callback_interest.load(std::memory_order_relaxed) == 0) {
+  // No mod ever registered OnFrame/OnPost: skip the chunk load and the call,
+  // unless a native provider request is waiting to be serviced on this thread
+  // or a language poll is due.
+  if (g_callback_interest.load(std::memory_order_relaxed) == 0 &&
+      !ProviderHasPendingRequests() && !ProviderLanguagePollDue()) {
     g_in_tick.store(0, std::memory_order_release);
     return;
   }

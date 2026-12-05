@@ -10,6 +10,7 @@ int main() {
   RunLuaChunkTests();
   RunScriptTraceTests();
   RunGameStateTests();
+  RunProviderTests();
   RunProcessUtilTests();
   RunVersionDbTests();
   RunGuardTests();

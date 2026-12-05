@@ -13,6 +13,7 @@
 
 #include "audio.h"
 #include "bootstrap.h"
+#include "dbh/plugin_api.h"
 #include "dbhsdk/version.h"
 #include "event_bus.h"
 #include "frame_watch.h"
@@ -122,6 +123,21 @@ extern "C" __declspec(dllexport) void DBHook_SetHookMask(unsigned int mask) {
 
 extern "C" __declspec(dllexport) unsigned int DBHook_HookMask(void) {
   return dbh::HookMask();
+}
+
+// In-process consumer entry point for the plugin/provider ABI. Returns the host
+// table (static storage, process lifetime) when `abi_version` is compatible and
+// the caller's `struct_size` covers the base table; otherwise null. Callers that
+// want the provider fields must also require
+// `api->struct_size >= sizeof(DBH_Api)` and check `provider_schema_version`.
+//
+// The plugin host uses the same table; this export exists so a launcher or an
+// injected consumer does not have to go through the plugins folder.
+extern "C" __declspec(dllexport) const DBH_Api* DBHook_GetApi(
+    unsigned int abi_version, unsigned int caller_struct_size) {
+  if (abi_version != DBH_PLUGIN_ABI_VERSION) return nullptr;
+  if (caller_struct_size < 2 * sizeof(unsigned int)) return nullptr;
+  return dbh::PluginApi();
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {

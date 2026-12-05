@@ -4,6 +4,8 @@
 
 #include <cstddef>
 
+#include "dbh/plugin_api.h"
+
 // Native plugin host: loads every `plugins\*.dll` sitting next to DBHook.dll
 // and calls its exported DBH_PluginInit with the host API (see plugin_api.h).
 // Plugins are loaded in directory order and shut down in reverse load order;
@@ -23,5 +25,10 @@ bool PluginHostInit(HMODULE self);
 void PluginHostShutdown();
 
 std::size_t PluginCount();
+
+// Host API table, for in-process consumers that are not loaded through the
+// plugins folder (the DBHook_GetApi export). The table is static storage and
+// remains valid for the process lifetime.
+const DBH_Api* PluginApi();
 
 }  // namespace dbh

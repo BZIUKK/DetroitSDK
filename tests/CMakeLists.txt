@@ -13,6 +13,7 @@ add_executable(dbh_tests
   test_lua_chunk.cpp
   test_script_trace.cpp
   test_game_state.cpp
+  test_provider.cpp
   test_process_util.cpp
   test_version_db.cpp
   test_guard.cpp
@@ -24,17 +25,20 @@ add_executable(dbh_tests
   ../src/DBHook/src/core/cppcall_diag.cpp
   ../src/DBHook/src/core/cppcall_owner.cpp
   ../src/DBHook/src/core/game_state.cpp
+  ../src/DBHook/src/core/provider.cpp
   ../src/DBHook/src/core/log.cpp
   ../src/DBHook/src/core/process_util.cpp
   ../src/DBHook/src/guard/guard.cpp
 )
 
 target_include_directories(dbh_tests PRIVATE
+  ../src/DBHook/include
   ../src/DBHook/src
   ../src/DBHook/src/core
   ../src/DBHook/src/event
   ../src/DBHook/src/guard
   ../src/DBHook/src/lua
+  ../src/DBHook/src/audio
   ../src/DBHook/src/runtime
   ../src/DBHSDK/include
 )

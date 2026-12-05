@@ -14,6 +14,7 @@
 #include "event_bus.h"
 #include "guard.h"
 #include "log.h"
+#include "provider.h"
 
 namespace dbh {
 namespace {
@@ -139,6 +140,15 @@ const DBH_Api g_api = {
     &ApiLog,
     &ApiSdkVersion,
     &ApiTargetLabel,
+    DBH_PROVIDER_SCHEMA_VERSION,
+    &ProviderCapabilities,
+    &ProviderFlowSnapshot,
+    &ProviderControllerType,
+    &ProviderLanguageInfo,
+    &ProviderAudioRecent,
+    &ProviderVarsRequest,
+    &ProviderVarsResult,
+    &ProviderVarsCancel,
 };
 
 std::wstring FileNameOf(const std::wstring& path) {
@@ -290,5 +300,7 @@ std::size_t PluginCount() {
   std::lock_guard<std::mutex> lock(g_plugins_mutex);
   return g_plugins.size();
 }
+
+const DBH_Api* PluginApi() { return &g_api; }
 
 }  // namespace dbh

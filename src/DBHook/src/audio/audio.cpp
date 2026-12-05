@@ -623,6 +623,38 @@ std::string AudioRecentText(unsigned count) {
   return out;
 }
 
+std::size_t AudioRecentPosts(AudioPostView* out, std::size_t capacity) {
+  if (out == nullptr || capacity == 0) return 0;
+  if (capacity > kRingSlots) capacity = kRingSlots;
+  const std::uint32_t head = g_ring_head.load(std::memory_order_acquire);
+  if (head == 0) return 0;
+  const std::uint32_t available = (head < kRingSlots) ? head : kRingSlots;
+  const std::size_t take = (capacity < available) ? capacity : available;
+  std::size_t written = 0;
+  for (std::size_t i = 0; i < take; ++i) {
+    RingRecord r;
+    if (!RingRead(head - 1 - static_cast<std::uint32_t>(i), &r)) continue;
+    AudioPostView& view = out[written];
+    view.hash = r.hash;
+    view.com_id = 0;
+    view.frame = r.frame;
+    view.blocked = r.blocked;
+    view.name[0] = '\0';
+    const AudioEventInfo* info = FindAudioEvent(r.hash);
+    if (info != nullptr) {
+      view.com_id = info->com_id;
+      CopyName(view.name, sizeof(view.name), info->name);
+    } else {
+      char custom[kBlockedNameCap];
+      if (BlocklistName(r.hash, custom, sizeof(custom))) {
+        CopyName(view.name, sizeof(view.name), custom);
+      }
+    }
+    ++written;
+  }
+  return written;
+}
+
 std::string AudioDrainText(unsigned cap) {
   const std::uint32_t n = ClampCount(cap, 32);
   const std::uint32_t head = g_ring_head.load(std::memory_order_acquire);

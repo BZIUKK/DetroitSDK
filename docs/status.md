@@ -6,7 +6,7 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 [`../CHANGELOG.md`](../CHANGELOG.md); the document index is
 [`README.md`](README.md).
 
-- **Current build: DBH `0.14.6`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.7`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Targets:** `game/DetroitBecomeHuman.exe`, ICE `8.0.4.Fix`, x64, offline
   single-player — retail (Steam app 1222140) and Steam demo (app 1224230).
@@ -94,6 +94,13 @@ is not saturated and DBH's own read layer is thin.
 11. **In-game scan-mode hitch** — closed / not reproducible: it stopped
     appearing once the background Frida session was removed. Reopen only if it
     returns without an external debugger attached.
+12. **Language provider** — closed in 0.14.7: `language_info` is fed by the
+    live `QDR.GameManager` getters polled from `DBH._tick` every 60 frames and
+    validated to `0..25`. The demo confirmed `1` = English and `12` = Polish;
+    GUI and subtitles are one text-language setting, and the OS system language
+    is not used. The candidate settings anchor and its 80/255/123 probe were
+    removed. Only a complete name table for the remaining `0..25` indices is
+    still unknown, and the provider does not need it.
 
 ## Known limitations
 

@@ -23,6 +23,8 @@ struct State {
   bool scene_active;
   bool scan;
   bool paused;
+  bool controller_available;
+  int controller_type = -1;
   int subscene = -1;  // no subscene until SubSceneStart; matches SubSceneEnd/reset
   std::uint64_t frame;
   std::uint32_t generation;
@@ -112,6 +114,18 @@ bool NoteSceneLocked(const char* value, std::uint64_t frame) {
   CopyText(g_state.scene, value);
   EmitLocked("scene", frame, g_state.scene, "");
   return true;
+}
+
+constexpr char kControllerVar[] = "iControllerType";
+constexpr std::uint32_t kControllerVarLen = sizeof(kControllerVar) - 1;
+
+void NoteControllerLocked(int value, std::uint64_t frame) {
+  if (g_state.controller_available && g_state.controller_type == value) return;
+  g_state.controller_available = true;
+  g_state.controller_type = value;
+  char buf[16] = {0};
+  std::snprintf(buf, sizeof(buf), "%d", value);
+  EmitLocked("controller", frame, buf, "");
 }
 
 // The save system writes its full path through SetVariableString. That path is
@@ -257,7 +271,8 @@ void GameStateObserve(void* L, int nargs, std::uint64_t frame) {
     case 10:  // SceneStart, PauseStart
     case 11:  // SubSceneEnd, Reconstruct
     case 13:  // SubSceneStart, MindPalaceEnd
-    case 15:  // MindPalaceStart
+    case 14:  // SetVariableInt, AddVariableInt
+    case 15:  // MindPalaceStart, iControllerType
     case 17:  // SetVariableString, AddVariableString
       break;
     default:
@@ -270,6 +285,8 @@ void GameStateObserve(void* L, int nargs, std::uint64_t frame) {
 
   const bool is_set = std::strcmp(method, "SetVariableString") == 0 ||
                       std::strcmp(method, "AddVariableString") == 0;
+  const bool is_int = std::strcmp(method, "SetVariableInt") == 0 ||
+                      std::strcmp(method, "AddVariableInt") == 0;
   const bool is_life = std::strcmp(method, "SceneStart") == 0 ||
                        std::strcmp(method, "SceneEnd") == 0 ||
                        std::strcmp(method, "SubSceneStart") == 0 ||
@@ -280,9 +297,31 @@ void GameStateObserve(void* L, int nargs, std::uint64_t frame) {
                        std::strcmp(method, "MindPalaceEnd") == 0 ||
                        std::strcmp(method, "Analyze") == 0 ||
                        std::strcmp(method, "Reconstruct") == 0;
-  if (!is_set && !is_life) return;
+  if (!is_set && !is_int && !is_life) return;
 
   std::lock_guard<std::mutex> lock(g_mu);
+  if (is_int) {
+    if (nargs < 4) return;
+    std::uintptr_t name_ts = 0;
+    std::uint32_t name_type = 0;
+    std::uint32_t name_len = 0;
+    if (!SafeReadU32(base + 2 * lua::kTValueSize + lua::kTValueTypeOffset, name_type) ||
+        name_type != lua::kTString ||
+        !SafeReadPtr(base + 2 * lua::kTValueSize, name_ts) || name_ts == 0 ||
+        !SafeReadU32(name_ts + lua::kTStringLenOffset, name_len) ||
+        name_len != kControllerVarLen) {
+      return;
+    }
+    char name[32] = {0};
+    if (!ReadStringValue(base + 2 * lua::kTValueSize, name, sizeof(name) - 1) ||
+        std::strcmp(name, kControllerVar) != 0) {
+      return;
+    }
+    float value = 0.0f;
+    if (!ReadNumber(base + 3 * lua::kTValueSize, value)) return;
+    NoteControllerLocked(static_cast<int>(value), frame);
+    return;
+  }
   if (is_set) {
     if (nargs < 4) return;
     // The live scene label is the only name this hook looks for. Check the
@@ -323,6 +362,30 @@ bool GameStateNoteVariableSet(const char* name, const char* value,
   if (std::strcmp(name, kSceneVarGuid) != 0) return false;
   std::lock_guard<std::mutex> lock(g_mu);
   return NoteSceneLocked(value, frame);
+}
+
+bool GameStateCopyFlow(FlowSnapshot* out) {
+  if (out == nullptr) return false;
+  std::lock_guard<std::mutex> lock(g_mu);
+  std::memcpy(out->chapter, g_state.chapter, sizeof(out->chapter));
+  std::memcpy(out->checkpoint, g_state.checkpoint, sizeof(out->checkpoint));
+  std::memcpy(out->scene, g_state.scene, sizeof(out->scene));
+  std::memcpy(out->last_event, g_state.last_event, sizeof(out->last_event));
+  out->scene_active = g_state.scene_active;
+  out->scan = g_state.scan;
+  out->paused = g_state.paused;
+  out->subscene = g_state.subscene;
+  out->frame = g_state.frame;
+  out->generation = g_state.generation;
+  return true;
+}
+
+bool GameStateControllerType(std::int32_t* out) {
+  if (out == nullptr) return false;
+  std::lock_guard<std::mutex> lock(g_mu);
+  if (!g_state.controller_available) return false;
+  *out = g_state.controller_type;
+  return true;
 }
 
 std::size_t GameStateSnapshot(char* out, std::size_t cap) {

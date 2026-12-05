@@ -73,6 +73,18 @@ std::string AudioStatsText();
 std::string AudioRecentText(unsigned count);
 std::string AudioDrainText(unsigned cap);
 
+// Structured copy for the native provider ABI. Newest first, no allocation,
+// safe from any thread (the ring is lock-free). Returns the number copied;
+// `capacity` is capped at the ring size.
+struct AudioPostView {
+  std::uint32_t hash;
+  std::uint32_t com_id;
+  std::uint64_t frame;
+  bool blocked;
+  char name[64];
+};
+std::size_t AudioRecentPosts(AudioPostView* out, std::size_t capacity);
+
 }  // namespace dbh
 
 extern "C" {

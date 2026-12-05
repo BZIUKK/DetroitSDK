@@ -45,4 +45,12 @@ void RunGameStateTests() {
   CHECK(queued > 0);
   CHECK(std::strstr(out, "scene\t41\t0301C Police Works") != nullptr);
   CHECK(std::strstr(out, "scene\t43\t0401C The Interrogation") != nullptr);
+
+  // The structured provider copy is the same state, taken as a value.
+  FlowSnapshot flow{};
+  CHECK(GameStateCopyFlow(&flow));
+  CHECK(std::strcmp(flow.scene, "0401C The Interrogation") == 0);
+  CHECK(!flow.scene_active);
+  CHECK_EQ(flow.subscene, -1);
+  CHECK(!GameStateCopyFlow(nullptr));
 }

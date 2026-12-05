@@ -5,6 +5,24 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.7** — **native provider slice (ABI schema 1).** `DBH_Api` gains an
+  append-only provider surface while `DBH_PLUGIN_ABI_VERSION` stays `1`: a
+  provider schema version, capability bits, and functions for Flow, controller
+  type, language info, recent audio posts, and asynchronous variable reads.
+  `DBHook_GetApi` now returns the same table to in-process consumers; existing
+  plugins keep loading and are gated by `struct_size`. Flow and audio are
+  structured copies of state the hooks already observe. `iControllerType` is
+  cached from `SetVariableInt`/`AddVariableInt` with a global-variable fallback.
+  Game.Vars reads are queued and serviced by `DBH._tick` on the game thread
+  (`provnext`/`provreply`), so a worker thread never calls `CppCall`. Language
+  is polled from the live `QDR.GameManager` getters every 60 frames
+  (`provlang`) and validated to `0..25`; the demo confirmed `1` = English and
+  `12` = Polish, with GUI and subtitles tied to one text-language setting. The
+  old settings-offset probe was removed because its bytes did not validate. The
+  sample plugin prints a provider snapshot and exercises the async queue with
+  Connor's deviance score; unit tests cover the request queue, result parsing,
+  structured Flow copy, and language validation/generation.
+
 - **0.14.6** — **Steam demo build support.** The version database now carries a
   second `TargetVersion` for the Steam demo executable
   (`99383373...7198FCF`), with demo-specific signature tails for the two

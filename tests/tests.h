@@ -7,6 +7,7 @@ void RunSeqPatchTests();
 void RunLuaChunkTests();
 void RunScriptTraceTests();
 void RunGameStateTests();
+void RunProviderTests();
 void RunProcessUtilTests();
 void RunVersionDbTests();
 void RunGuardTests();

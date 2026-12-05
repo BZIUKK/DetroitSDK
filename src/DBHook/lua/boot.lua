@@ -11,7 +11,7 @@ local function get(name)
 end
 local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,
   astats, arecent, adrain, aconfig, ahash, interest, ownerneed,
-  gamestate, gamedrain, keydown, logflush,
+  gamestate, gamedrain, provnext, provreply, provlang, keydown, logflush,
   membase, memptr, memadd, memdiff, meminmodule,
   memu8, memu32, memu64, memf32, memf32s, memfindvt,
   memw8, memw32, memwf32, memwf32s,
@@ -23,7 +23,8 @@ local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,
   get('cppclear'), get('cppfaulted'),
   get('astats'), get('arecent'), get('adrain'), get('aconfig'), get('ahash'),
   get('interest'), get('ownerneed'),
-  get('gamestate'), get('gamedrain'), get('keydown'), get('logflush'),
+  get('gamestate'), get('gamedrain'), get('provnext'), get('provreply'), get('provlang'),
+  get('keydown'), get('logflush'),
   get('membase'), get('memptr'), get('memadd'), get('memdiff'),
   get('meminmodule'),
   get('memu8'), get('memu32'), get('memu64'), get('memf32'), get('memf32s'),
@@ -1061,7 +1062,92 @@ local function dbh_keys(t, out)
   for i = n + 1, #out do out[i] = nil end
   return n
 end
+-- Native provider request service. DBH_Api.vars_request can be called from any
+-- thread; the reads themselves must run here on the game/Lua thread through the
+-- same CppCall path mods use. A failed or unavailable read is reported back as
+-- status 2/3, never as a crash. Bounded per frame so a flood cannot stall it.
+local function prov_drain()
+  for _ = 1, 8 do
+    local line = provnext()
+    if not line then return end
+    local id, scope, typ, name, holder = line:match(
+      '^(%d+)\t(%d+)\t(%d+)\t([^\t]*)\t(.*)$')
+    if not id then return end
+    local status, text = 2, ''
+    if not DBH._booting and name ~= '' then
+      local v
+      if scope == '1' then
+        local cls = QDScript and QDScript.GS_GLOBAL_VARIABLES
+        local svc = cls and cls['']
+        if svc then
+          local method = (typ == '1' and 'GetVariableFloat') or
+            (typ == '2' and 'GetVariableInt') or
+            (typ == '3' and 'GetVariableBool') or 'GetVariableString'
+          local ok, r = pcall(CppCall, svc, method, name)
+          if ok then v = r end
+        end
+      else
+        local getter = (typ == '1' and 'GetFloat') or
+          (typ == '2' and 'GetInt') or
+          (typ == '3' and 'GetBool') or 'GetString'
+        local fn = DBH.Game.Vars[getter]
+        if fn then
+          local ok, r = pcall(fn, name, holder)
+          if ok then v = r end
+        end
+      end
+      if v ~= nil then status, text = 0, tostring(v) end
+    end
+    provreply(id, status, text)
+  end
+end
+
+-- Poll the live QDR.GameManager language getters. The demo's text-language
+-- setting drives both the interface and subtitles, so gui and subtitle normally
+-- match; they are still read separately because the native API exposes both.
+-- The getters are cheap; 60 frames (~1 s) is enough for a menu change and keeps
+-- the provider snapshot fresh without touching the engine every frame.
+local function prov_language(f)
+  if DBH._booting then return end
+  local last = DBH._lang_frame
+  if last ~= nil and f < last + 60 then return end
+  DBH._lang_frame = f
+  local gm = (type(QDR) == 'table') and QDR.GameManager or nil
+  if not gm then
+    provlang(-1, -1, -1)
+    return
+  end
+  local ok_g, gui = pcall(function() return gm:GetIhmLanguage() end)
+  local ok_a, audio = pcall(function() return gm:GetAudioLanguage() end)
+  local ok_s, sub = pcall(function() return gm:GetSubtitleLanguage() end)
+  if ok_g and ok_a and ok_s and type(gui) == 'number' and type(audio) == 'number' and
+      type(sub) == 'number' then
+    provlang(gui, audio, sub)
+  else
+    provlang(-1, -1, -1)
+  end
+end
+
+local function prov_service(f)
+  if not provnext then return end
+  -- Bracket the reads like a mod callback: the CppCall detour treats them as
+  -- mod-issued, so an engine fault becomes a Lua error instead of a crash. The
+  -- language getters are ordinary userdata methods on QDR.GameManager, polled
+  -- here because they must run on the game/Lua thread.
+  DBH._enter_mod()
+  local ok, e = pcall(function()
+    prov_language(f)
+    prov_drain()
+  end)
+  DBH._leave_mod()
+  if not ok and not DBH._prov_warn then
+    DBH._prov_warn = true
+    DBH.Log('provider: request service failed (reported once): ' .. tostring(e))
+  end
+end
+
 function DBH._tick(f)
+  prov_service(f)
   if not DBH._mods then return end
   DBH._frame = f
   DBH._errs = DBH._errs or {}

@@ -18,6 +18,7 @@
 #include "lua_bridge.h"
 #include "plugin_host.h"
 #include "process_util.h"
+#include "provider.h"
 #include "runtime.h"
 
 namespace dbh {
@@ -58,6 +59,7 @@ void ShutdownLocked() {
   RemoveHooks();
   EventsBeginShutdown();
   PluginHostShutdown();
+  ProviderShutdown();
   LuaBridgeShutdown();
   HooksShutdown();
   EventsShutdown();
@@ -130,6 +132,7 @@ void Bootstrap(HMODULE self) {
   LogInfo("bootstrap: resolved anchors:");
   const bool core_ok = ResolveRuntime(base, *tv, rt);
   SetRuntime(rt);
+  ProviderInit();
   if (stop_requested()) return;
 
   // Lua VM probe (read-only). Injected at process start the manager usually does

@@ -22,6 +22,7 @@
 #include "lua_bridge.h"
 #include "perf.h"
 #include "process_util.h"
+#include "provider.h"
 #include "script_trace.h"
 #include "seq_patch.h"
 
@@ -256,6 +257,9 @@ extern "C" void* DetourFrameDispatcher(void* scheduler) {
   g_cached_frame.store(frame, std::memory_order_relaxed);
   PublishMainAction(kActionFrameDispatch, 0, nullptr);
 
+  // Native provider refresh: queue controller/language work before the Lua tick
+  // so a request created here can be serviced in the same frame.
+  ProviderOnFrame(frame);
   // DBH bridge frame source: drives DBH.OnFrame once per frame, independent of
   // script activity (the VM is idle here, before the dispatcher runs tasks).
   LuaBridgeOnFrame(frame);

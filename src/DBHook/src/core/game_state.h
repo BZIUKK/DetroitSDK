@@ -25,6 +25,26 @@ namespace dbh {
 // lifecycle names plus SetVariableString/AddVariableString do any more work.
 void GameStateObserve(void* L, int nargs, std::uint64_t frame);
 
+// Structured copy for the native provider ABI. This is a plain value copy taken
+// under the same mutex as the Lua snapshot; it never calls the engine.
+struct FlowSnapshot {
+  char chapter[96];
+  char checkpoint[96];
+  char scene[96];
+  char last_event[32];
+  bool scene_active;
+  bool scan;
+  bool paused;
+  std::int32_t subscene;
+  std::uint64_t frame;
+  std::uint32_t generation;
+};
+bool GameStateCopyFlow(FlowSnapshot* out);
+
+// Last observed `iControllerType` value (0 PS4, 1 Xbox, 2 keyboard, 3 mouse).
+// Returns false until the game has written the variable through CppCall.
+bool GameStateControllerType(std::int32_t* out);
+
 // Newline-separated key=value snapshot for the Lua bridge:
 //   chapter, checkpoint, scene, scene_active, scan, paused, subscene, frame,
 //   generation, last_event
