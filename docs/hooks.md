@@ -253,7 +253,7 @@ layout-identical to the plugin-visible `DBH_Event` (asserted with
 | `type` | `kEvent*` |
 | `task` | FP task/slot index (task events) |
 | `frame` | engine frame counter (0 when unknown) |
-| `data` | `scheduler` (frame events) / `lua_State*` (script events) |
+| `data` | `scheduler` (frame events) / `lua_State*` (script events) / `const DBH_ModMessage*` (mod messages) |
 
 Events published per second (60 fps): 1x begin + 1x end + 144x task ~= 8,760/s.
 
@@ -384,6 +384,32 @@ the log should show its guard range, then
 afterwards so a normal launch does not fault.
 
 ---
+
+### 7.2 Mod messages (`DBH_EVENT_MOD_MESSAGE`, 0.14.8)
+
+`DBH.Plugins.Send(channel, text)` in a Lua mod publishes event type 6 with
+`data` pointing at a `DBH_ModMessage` (`struct_size`, `sender`, `channel`,
+`text`, `text_len`). The ABI version is unchanged: the event is new, so older
+plugins never subscribe to it, and `DBH_EVENT_TYPE_COUNT` is now 7.
+
+Delivery happens synchronously on the game thread inside the mod's call, under
+`GuardRun`, with owned NUL-terminated copies of all three strings
+(`src/DBHook/src/plugin/mod_message.cpp`). Everything is valid only during the callback.
+A subscriber should copy what it needs, ignore channels it does not own, and do
+slow work on its own thread:
+
+```c
+static void on_message(const DBH_Event* ev, void* user) {
+  const DBH_ModMessage* m = (const DBH_ModMessage*)ev->data;
+  if (strcmp(m->channel, "speech") != 0) return;
+  queue_copy(m->text, (size_t)m->text_len);  /* speak on a worker thread */
+}
+/* in DBH_PluginInit: api->subscribe(DBH_EVENT_MOD_MESSAGE, on_message, NULL); */
+```
+
+Limits: channel 1..63 bytes (`DBH_MOD_MESSAGE_MAX_CHANNEL`), text at most
+64 KiB (`DBH_MOD_MESSAGE_MAX_TEXT`). Validation, delivery, termination,
+size bounds and fault recovery are covered by `tests/test_mod_message.cpp`.
 
 ## 8. Mod loader and the `DBH` Lua surface
 

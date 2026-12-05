@@ -18,7 +18,7 @@ local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,
   fileread, filewrite, frametimems, fps,
   memvalid, memscan, memat, memu64at, memf32at,
   fileexists, filedelete, numlock, timems,
-  seqsubst, seqpatch, seqclear, seqrules, seqapplied, scriptreplace =
+  seqsubst, seqpatch, seqclear, seqrules, seqapplied, scriptreplace, modmsg =
   get('log'), get('handle'), get('ownerfor'), get('enter'), get('leave'),
   get('cppclear'), get('cppfaulted'),
   get('astats'), get('arecent'), get('adrain'), get('aconfig'), get('ahash'),
@@ -35,7 +35,7 @@ local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,
   get('memf32at'),
   get('fileexists'), get('filedelete'), get('numlock'), get('timems'),
   get('seqsubst'), get('seqpatch'), get('seqclear'), get('seqrules'),
-  get('seqapplied'), get('scriptreplace')
+  get('seqapplied'), get('scriptreplace'), get('modmsg')
 DBH = DBH or {}
 local tickcache, tickcommit = api(0), api(-1)
 local tick_key, tick_fn = tickcache()
@@ -112,6 +112,19 @@ end
 DBH.Scripts = DBH.Scripts or {}
 function DBH.Scripts.Replace(match, path)
   return scriptreplace(DBH._loading or '', match, path)
+end
+-- DBH.Plugins.Send(channel, text): hand a string to native plugins, which
+-- receive it as DBH_EVENT_MOD_MESSAGE with the sending mod's name. Delivery is
+-- synchronous on this thread. Returns true, or false plus a reason ("no plugin
+-- subscribed", a bad channel, text over 64 KiB, or a plugin fault). Channels
+-- are free-form names (1..63 bytes) so unrelated plugins can share the event.
+DBH.Plugins = DBH.Plugins or {}
+function DBH.Plugins.Send(channel, text)
+  if type(channel) ~= 'string' or channel == '' then
+    return false, 'channel string required'
+  end
+  if type(text) ~= 'string' then return false, 'text string required' end
+  return modmsg(DBH._loading or '', channel, text)
 end
 -- DBH.Perf: read-only timing for the frame being dispatched. OnFrame runs
 -- before the engine's camera/actor update, so a mod can scale movement by

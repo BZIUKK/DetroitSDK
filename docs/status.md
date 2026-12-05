@@ -6,7 +6,7 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 [`../CHANGELOG.md`](../CHANGELOG.md); the document index is
 [`README.md`](README.md).
 
-- **Current build: DBH `0.14.7`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.8`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Targets:** `game/DetroitBecomeHuman.exe`, ICE `8.0.4.Fix`, x64, offline
   single-player — retail (Steam app 1222140) and Steam demo (app 1224230).

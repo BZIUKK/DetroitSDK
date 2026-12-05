@@ -363,6 +363,29 @@ is to react to an existing event rather than to change script logic.
 The ini form (`script_subst=match=path`) still works; ini and mod rules share one
 table of 16 slots, matched in registration order.
 
+## 3.11. `DBH.Plugins` (0.14.8)
+
+A one-way channel from Lua mods to native plugins:
+
+```lua
+local ok, why = DBH.Plugins.Send(channel, text)
+```
+
+Mods cannot load native modules (there is no `require`/`package.loadlib`, and a
+module bundling its own Lua would not match the game's float-`lua_Number` VM),
+so work that needs native code - speech output, IPC, file formats - lives in a
+plugin, and the mod hands it strings. `channel` is a free-form name of 1..63
+bytes without NUL, so several plugins can share the event; `text` is up to
+64 KiB of bytes, passed through unchanged (UTF-8 by convention, embedded NULs
+allowed). The plugin receives `DBH_EVENT_MOD_MESSAGE` with a `DBH_ModMessage`
+that also names the sending mod (`DBH._loading`, `""` outside a mod).
+
+Delivery is synchronous on the calling (game) thread. `Send` returns `true` once
+at least one plugin received it, otherwise `false` plus a reason: no plugin
+subscribed, an invalid channel, text over 64 KiB, or a plugin faulted while
+handling it (the guard abandons that delivery). Plugins should copy the strings
+and return; see `hooks.md` S7.2.
+
 ---
 
 ## 4. `DBH.Game` (0.11.0 read-only core, 0.12.0 `Vars`, 0.14.1 live scene)

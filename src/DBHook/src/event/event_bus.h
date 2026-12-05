@@ -22,7 +22,8 @@ enum EventType : std::uint32_t {
   kEventFrameTask = 3,         // one per FP task slot; task = slot index
   kEventScriptEvent = 4,       // one per Luna SendEvent; data = lua_State*
   kEventScriptSystemReady = 5, // GCP_SCRIPT_EVENT registrar ran
-  kEventTypeCount = 6,
+  kEventModMessage = 6,        // DBH.Plugins.Send; data = const DBH_ModMessage*
+  kEventTypeCount = 7,
 };
 
 // The value passed to every handler. Kept POD and ABI-stable.
