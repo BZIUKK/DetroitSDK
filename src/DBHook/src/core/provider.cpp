@@ -12,6 +12,7 @@
 #include "log.h"
 #include "lua_bridge.h"
 #include "runtime.h"
+#include "ui_subst.h"
 
 namespace dbh {
 namespace {
@@ -251,6 +252,7 @@ std::uint32_t ProviderCapabilities() {
     if (g_language_valid) caps |= DBH_CAP_LANGUAGE;
   }
   if (LuaBridgeReady()) caps |= DBH_CAP_GAME_VARS;
+  if (UiSubstAvailable()) caps |= DBH_CAP_UI_FILES;
   return caps;
 }
 

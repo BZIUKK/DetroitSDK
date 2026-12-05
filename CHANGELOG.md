@@ -5,6 +5,23 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.9** — **UI file substitution (`DBH_UI_SUBST`, demo).** The runtime
+  load path for `UI_MENU_RESOURCE` is mapped: every `MENU_RES` reader hands
+  each container file (the Scaleform movie, then inflated images) to
+  `FUN_140bbfff0`, which wraps it as a named in-memory file that the UI
+  service's own Scaleform `FileOpener` serves to `CreateMovie`. A new optional
+  detour there offers each file to plugin filters
+  (`DBH_Api.ui_file_filter_add/remove`, `DBH_UiFile`,
+  `DBH_UiFileReplacement`). A replacement is copied into the engine allocator
+  and the original freed, so ownership is unchanged. Nothing on disk is read or
+  written. `DBH_CAP_UI_FILES` reports availability; hook bit 512; kill switch
+  `ui_subst=0`. Four optional anchors are in the demo entry; retail has not been
+  located yet, so the capability is absent there and `verify_anchors` reports
+  them as not located instead of failing. `DBH_PLUGIN_ABI_VERSION` stays `1`
+  (append-only table); SDK surface 0.6.0. `tests/test_ui_subst.cpp` covers the
+  filter table, ordering, validation, allocation hand-over and a faulting
+  filter. See [`docs/hooks.md`](docs/hooks.md) S7.3.
+
 - **0.14.8** — **Lua mod to native plugin messages.** Mods cannot load native
   modules, so a mod that needs native work (speech output, for example) had no
   way to reach a plugin. `DBH.Plugins.Send(channel, text)` publishes the new

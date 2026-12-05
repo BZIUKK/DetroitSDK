@@ -73,6 +73,7 @@ in [`status.md`](status.md).
 | 5 | `lua_load` chunk loader | `0x6B4750` | function entry | script-load trace — logs each named shipped script (`docs/qdlua-tool.md` S11) |
 | 6 | native audio post `FUN_1406aeca0` | `0x6AECA0` | function entry (GNU thunk) | `DBH.Audio` post ring + native-drop counter; no event-bus event |
 | 7 | SEQUENCE detours: read primitive `FUN_1405A8040` + `SEQ_CHK` handler `FUN_14071BA10` | `0x5A8040` / `0x71BA10` | function entry | mod-owned `DBH.Sequence` rules; both share hook bit 256 (`docs/sequence-patch.md`) |
+| 8 | `UI_MENU_RESOURCE` file add `FUN_140bbfff0` (demo RVA; not located on retail) | `0xBBFFF0` | function entry | plugin UI file filters (S7.3); hook bit 512 |
 
 `CppCall` has no typed event, but it is **not counted-only**: the detour also
 drives the Lua bridge, game-state observer, script-path music filter, crash
@@ -100,7 +101,8 @@ Facts that shaped the design:
 
 Hook bits (used by `DBHook_SetHookMask` / `--hookmask`):
 `1` dispatcher, `2` task, `4` send, `8` registrar, `16` guard, `32` cpp-call,
-`64` script-load trace, `128` native audio post, `256` SEQUENCE detours. Bit
+`64` script-load trace, `128` native audio post, `256` SEQUENCE detours, `512`
+UI file substitution (S7.3). Bit
 `256` is installed by default when the anchors resolve; with no rules it is just
 a trampoline call, and mods can register `DBH.Sequence` rules later. Bit `128` is
 installed by default when the anchor resolves but stays **inert** until a mod
@@ -151,6 +153,7 @@ both are set, so a one-off run can override the file without editing it.
 | `no_mods` | `DBH_NO_MODS` | `0` | disable every mod (same as the `mods\disabled` file) |
 | `mod_poll_ms` | `DBH_MOD_POLL_MS` | `1500` | mod-reload scan interval in ms (`0` disables polling) |
 | `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off |
+| `ui_subst` | `DBH_UI_SUBST` | `1` | UI file substitution detour kill switch (`0` = not installed; S7.3) |
 
 The file is `key = value`, one per line; `;` or `#` start a **whole-line**
 comment (inline `;` and `#` are data — the substitution rules use `;` as a
@@ -410,6 +413,74 @@ static void on_message(const DBH_Event* ev, void* user) {
 Limits: channel 1..63 bytes (`DBH_MOD_MESSAGE_MAX_CHANNEL`), text at most
 64 KiB (`DBH_MOD_MESSAGE_MAX_TEXT`). Validation, delivery, termination,
 size bounds and fault recovery are covered by `tests/test_mod_message.cpp`.
+
+### 7.3 UI file substitution (`DBH_CAP_UI_FILES`, 0.14.9)
+
+A plugin can replace a file of a `UI_MENU_RESOURCE` (type 18002) container in
+memory as the engine loads it, without writing to the BigFile or shipping a
+modified file. Typical use is a patched Scaleform movie: the plugin receives
+the game's own movie bytes, checks them, and returns a patched copy.
+
+**Load path (demo).** Each `MENU_RES` version has a reader (registered
+alongside the type; v6 is `FUN_140bbfb00`). It reads the resource name, a font
+dependency, a file count, then one raw file (the movie, uncompressed `GFX`) and
+N zlib-compressed files (images), each with a u32 size. Every file, the
+compressed ones after inflating, is passed to `FUN_140bbfff0(resource, name,
+size, data)`, which wraps the buffer in a named in-memory file and appends it to
+the resource. Ownership moves into that wrapper, which frees the buffer through
+the engine allocator. The UI service installs its own Scaleform `FileOpener`
+(state type 12). Its `OpenFile` first matches the requested URL against those
+in-memory names, and only on a miss opens a real file. The resource's load
+callback publishes its files to the opener, calls `Loader::CreateMovie` with the
+resource name (for example `MENU_OPTIONS_PC.gfx`), and withdraws them again. So
+Scaleform reads the movie by name from the reader's buffer, and the size passed
+to `FUN_140bbfff0` is the length it sees. The options (`fileID` 217) and demo
+main menu (`fileID` 218) containers parse exactly to their last byte with this
+layout.
+
+**The detour.** `ui_subst` hooks `FUN_140bbfff0`. With no filter registered it
+only calls the trampoline. Otherwise it offers the file (`DBH_UiFile`: name,
+size, read-only data) to each filter in registration order. The first filter
+that returns 1 with a valid `DBH_UiFileReplacement` (non-null, 1 byte to
+`DBH_UI_FILE_MAX_SIZE`) wins. DBHook copies the replacement into a new buffer
+from the engine allocator (`FUN_1405a46c0` on the allocator in
+`DAT_142a13c70`, the call the readers make), frees the original with
+`FUN_1405a68c0` (what the wrapper's destructor reaches) and passes the new
+buffer and size on. Ownership therefore stays exactly as the engine expects. A
+faulting filter is abandoned under the guard, and a failed allocation leaves the
+file unchanged; both are logged.
+
+```c
+static int patch_menu(const DBH_UiFile* f, DBH_UiFileReplacement* out, void* user) {
+  if (strcmp(f->name, "MENU_OPTIONS_PC.gfx") != 0) return 0;
+  if (!is_expected_original(f->data, f->size)) return 0;  /* e.g. SHA-256 */
+  out->data = g_patched;       /* plugin-owned; must outlive the call */
+  out->size = g_patched_size;  /* a movie's header length must match */
+  return 1;
+}
+/* in DBH_PluginInit, after checking api->struct_size >= DBH_API_CURRENT_SIZE:
+   api->ui_file_filter_add(patch_menu, NULL); */
+```
+
+Contract:
+
+- Register before the menu loads (normally in `DBH_PluginInit`). A file the
+  engine has already loaded is not offered again until it reloads it.
+- The filter runs on whichever thread the engine reads the resource on. That
+  thread has not been established and may not be the game thread. Keep filters
+  quick and thread-safe, and do not call into the engine.
+- Identify a file by name **and** content (a hash). The same name can carry
+  different bytes in another build or language; return 0 for anything else.
+- `DBH_CAP_UI_FILES` is set once the anchors resolved and the detour installed.
+  The four anchors (`ui_file_add`, `engine_alloc`, `engine_free`,
+  `engine_allocator`) are in the demo entry and not yet located on retail, so
+  the capability is absent there. `verify_anchors` reports them as "not located
+  for this build" rather than as failures.
+- Whether Scaleform accepts a given patched movie depends on the patch. DBHook
+  only delivers the bytes.
+
+The filter table, ordering, validation and the allocate/copy/free hand-over are
+covered by `tests/test_ui_subst.cpp` with fake allocator functions.
 
 ## 8. Mod loader and the `DBH` Lua surface
 

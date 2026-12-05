@@ -18,6 +18,7 @@ add_executable(dbh_tests
   test_version_db.cpp
   test_guard.cpp
   test_mod_message.cpp
+  test_ui_subst.cpp
   stubs.cpp
   ../src/DBHook/src/event/event_bus.cpp
   ../src/DBHook/src/event/seq_patch.cpp
@@ -31,6 +32,7 @@ add_executable(dbh_tests
   ../src/DBHook/src/core/process_util.cpp
   ../src/DBHook/src/guard/guard.cpp
   ../src/DBHook/src/plugin/mod_message.cpp
+  ../src/DBHook/src/event/ui_subst.cpp
 )
 
 target_include_directories(dbh_tests PRIVATE

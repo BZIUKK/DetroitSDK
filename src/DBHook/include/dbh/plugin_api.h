@@ -93,7 +93,8 @@ enum {
   DBH_CAP_CONTROLLER = 1u << 1,
   DBH_CAP_LANGUAGE = 1u << 2,
   DBH_CAP_AUDIO = 1u << 3,
-  DBH_CAP_GAME_VARS = 1u << 4
+  DBH_CAP_GAME_VARS = 1u << 4,
+  DBH_CAP_UI_FILES = 1u << 5 /* ui_file_filter_add can substitute UI files */
 };
 
 /* Provider return values (functions returning int). */
@@ -184,6 +185,40 @@ typedef struct DBH_VarValue {
   char string_value[128];
 } DBH_VarValue;
 
+/* One file of a UI_MENU_RESOURCE container, offered to UI file filters as the
+ * engine loads it: the Scaleform movie (for example "MENU_OPTIONS_PC.gfx"),
+ * then its images, already inflated. `data` is the engine's own buffer:
+ * read-only, valid only during the filter call. Identify a file by `name` and
+ * check its bytes (e.g. a hash) before patching: the same name can carry
+ * different bytes in another game build or language. */
+typedef struct DBH_UiFile {
+  uint32_t struct_size; /* sizeof(DBH_UiFile) as compiled into the host */
+  uint32_t size;        /* bytes at `data` */
+  const char* name;     /* NUL-terminated file name inside the container */
+  const uint8_t* data;
+} DBH_UiFile;
+
+/* Filled by a filter that replaces a file. `data` and `size` describe the
+ * complete replacement; the host copies it into an engine allocation before
+ * the filter's caller returns, so `data` only has to stay valid until the
+ * filter is called again or removed. A replacement must be self-consistent
+ * (for a movie, its header length must match `size`). */
+typedef struct DBH_UiFileReplacement {
+  const void* data;
+  uint32_t size; /* 1 .. DBH_UI_FILE_MAX_SIZE */
+  uint32_t reserved;
+} DBH_UiFileReplacement;
+
+#define DBH_UI_FILE_MAX_SIZE (256u * 1024u * 1024u)
+
+/* Return 1 after filling `out` to replace the file, 0 to leave it. Filters run
+ * in registration order; the first replacement wins and later filters are not
+ * called for that file. Called on whichever thread the engine reads the
+ * resource on, which may not be the game/Lua thread, under the crash guard:
+ * decide and return quickly, be thread-safe, and do not call into the engine. */
+typedef int (*DBH_UiFileFilterFn)(const DBH_UiFile* file, DBH_UiFileReplacement* out,
+                                  void* user);
+
 /* Host services handed to the plugin. Calling any of these from an event
  * callback is allowed (publish/subscribe are reentrant). */
 typedef struct DBH_Api {
@@ -243,6 +278,17 @@ typedef struct DBH_Api {
 
   /* Release a request and its result slot. Safe to call more than once. */
   void (*vars_cancel)(uint32_t request_id);
+
+  /* --- UI file substitution (append-only; check struct_size) -------------
+   * Register/unregister a filter for UI_MENU_RESOURCE files as the engine
+   * loads them; nothing on disk is read or written. Each returns 1 on
+   * success; add fails for a null fn, a duplicate (fn, user) pair or a full
+   * table. Registration works before the capability is live, but a filter
+   * only runs while DBH_CAP_UI_FILES is set. Register before the target menu
+   * loads (normally from DBH_PluginInit): a file already loaded is not
+   * offered again until the engine reloads it. */
+  int (*ui_file_filter_add)(DBH_UiFileFilterFn fn, void* user);
+  int (*ui_file_filter_remove)(DBH_UiFileFilterFn fn, void* user);
 } DBH_Api;
 
 /* In-process consumer entry point (not part of the plugin load path). Pass

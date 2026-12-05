@@ -46,6 +46,13 @@ std::wstring WidenPath(const char* path) {
 }
 
 void Check(const char* name, const dbhsdk::Anchor& a, std::uintptr_t base, std::size_t size) {
+  // An optional anchor with neither RVA nor signature has not been located for
+  // this build (e.g. the UI-substitution anchors on retail). There is nothing
+  // to verify; its feature simply stays unavailable there.
+  if (!a.has_rva() && a.aob == nullptr) {
+    std::printf("%-34s not located for this build (optional)\n", name);
+    return;
+  }
   bool by_sig = false;
   const std::uintptr_t addr = dbhsdk::ResolveAnchor(base, size, a, &by_sig);
   const std::uintptr_t want = base + a.rva;
@@ -144,10 +151,14 @@ int main(int argc, char** argv) {
       {"audio_post", &tv->audio_post},
       {"seq_chunk_handler", &tv->seq_chunk_handler},
       {"stream_read", &tv->stream_read},
+      {"ui_file_add", &tv->ui_file_add},
+      {"engine_alloc", &tv->engine_alloc},
+      {"engine_free", &tv->engine_free},
       {"runtime_context", &tv->runtime_context},
       {"luna_vm_manager", &tv->luna_vm_manager},
       {"gs_vm_service", &tv->gs_vm_service},
       {"gcp_script_event", &tv->gcp_script_event},
+      {"engine_allocator", &tv->engine_allocator},
   };
 
   std::printf("named field anchors:\n");

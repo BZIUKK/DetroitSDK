@@ -12,3 +12,4 @@ void RunProcessUtilTests();
 void RunVersionDbTests();
 void RunGuardTests();
 void RunModMessageTests();
+void RunUiSubstTests();

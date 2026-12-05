@@ -143,6 +143,13 @@ constexpr TargetVersion kTargets[] = {
          "45 85 C0 0F 84 D9 00 00 00 48 89 5C 24 18 48 89 6C 24 20 41 56 48 83 EC 20",
          0},
 
+        // UI file substitution: not yet located on retail (needs the retail
+        // executable). Unresolved, so ui_subst stays unavailable here.
+        {0, nullptr, 0},  // ui_file_add
+        {0, nullptr, 0},  // engine_alloc
+        {0, nullptr, 0},  // engine_free
+        {0, nullptr, 0},  // engine_allocator
+
         // --- Phase 4 recon named anchors moved to tools/recon_named_anchors.cpp
         // (tool-only; not part of DBHook.dll). ---
     },
@@ -241,6 +248,26 @@ constexpr TargetVersion kTargets[] = {
         {0x5A8140,
          "45 85 C0 0F 84 D9 00 00 00 48 89 5C 24 18 48 89 6C 24 20 41 56 48 83 EC 20",
          0},
+
+        // --- UI file substitution (optional; docs/hooks.md S7.3) -----------
+        // ui_file_add FUN_140bbfff0(resource, name, size, data): called by all
+        // six MENU_RES readers (v6 = FUN_140bbfb00); 31-byte unique prefix.
+        {0xBBFFF0,
+         "40 56 57 41 56 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 58 48 89 6C "
+         "24 60 49 8B E9",
+         0},
+        // engine_alloc FUN_1405a46c0(allocator, size, tag): the readers' buffer
+        // allocator; 20-byte unique prefix.
+        {0x5A46C0, "40 53 48 83 EC 40 85 D2 66 C7 44 24 30 01 00 B8 01 00 00 00", 0},
+        // engine_free FUN_1405a68c0(p): what the in-memory file's destructor
+        // reaches (via FUN_140d5f288). Unique only with the demo displacement
+        // of its allocator-global load, kept in the tail.
+        {0x5A68C0,
+         "40 53 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 8B D9 48 8B 0D 97 D3 46 02",
+         0},
+        // engine_allocator DAT_142a13c70 (data global; RVA-only): *global is the
+        // allocator object passed to engine_alloc.
+        {0x2A13C70, nullptr, 0},
     },
 };
 
