@@ -11,3 +11,4 @@ void RunProviderTests();
 void RunProcessUtilTests();
 void RunVersionDbTests();
 void RunGuardTests();
+void RunModMessageTests();

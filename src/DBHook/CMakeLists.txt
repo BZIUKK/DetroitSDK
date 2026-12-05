@@ -35,6 +35,7 @@ add_library(DBHook SHARED
   src/lua/lua_files.cpp
   src/lua/perf.cpp
   src/plugin/plugin_host.cpp
+  src/plugin/mod_message.cpp
   src/runtime/bootstrap.cpp
   ${DBHOOK_ASM_SOURCES}
 )

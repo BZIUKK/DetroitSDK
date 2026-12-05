@@ -40,7 +40,8 @@ enum {
   DBH_EVENT_FRAME_TASK = 3,          /* once per FP task slot; task = slot index */
   DBH_EVENT_SCRIPT_EVENT = 4,        /* once per Luna SendEvent; data = lua_State* */
   DBH_EVENT_SCRIPT_SYSTEM_READY = 5, /* GCP_SCRIPT_EVENT registrar ran */
-  DBH_EVENT_TYPE_COUNT = 6
+  DBH_EVENT_MOD_MESSAGE = 6,         /* DBH.Plugins.Send; data = const DBH_ModMessage* */
+  DBH_EVENT_TYPE_COUNT = 7
 };
 
 /* Logging severities (DBH_Api.log). */
@@ -57,6 +58,28 @@ typedef struct DBH_Event {
   uint64_t frame; /* engine frame counter (0 when unknown) */
   void* data;     /* event-specific pointer (scheduler, lua_State*, ...) */
 } DBH_Event;
+
+/* Payload of DBH_EVENT_MOD_MESSAGE: a Lua mod called
+ * `DBH.Plugins.Send(channel, text)`. Delivered synchronously on the game (Lua)
+ * thread while the mod's call is on the stack, so a subscriber must copy what
+ * it needs and return quickly; do slow work (speech, I/O) on its own thread.
+ * Every pointer, and the struct itself, is valid only for the duration of the
+ * callback. All strings are NUL-terminated. `channel` (1..63 bytes, no NUL)
+ * lets several plugins share the event; ignore channels you do not own.
+ * `text` carries `text_len` bytes (at most DBH_MOD_MESSAGE_MAX_TEXT) and may
+ * contain embedded NULs; DBHook does not interpret or re-encode it. `sender`
+ * is the sending mod's name, or "" when the call came from outside a mod. */
+#define DBH_MOD_MESSAGE_MAX_CHANNEL 63u
+#define DBH_MOD_MESSAGE_MAX_TEXT 65536u
+
+typedef struct DBH_ModMessage {
+  uint32_t struct_size; /* sizeof(DBH_ModMessage) as compiled into the host */
+  uint32_t reserved;
+  const char* sender;
+  const char* channel;
+  const char* text;
+  uint64_t text_len;
+} DBH_ModMessage;
 
 /* `ev` is owned by the host and is valid only for the duration of this call.
  * Copy any fields you need to keep; do not store the pointer. */

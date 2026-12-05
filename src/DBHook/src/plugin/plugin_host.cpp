@@ -43,6 +43,8 @@ static_assert(static_cast<std::uint32_t>(DBH_EVENT_SCRIPT_EVENT) ==
 static_assert(static_cast<std::uint32_t>(DBH_EVENT_SCRIPT_SYSTEM_READY) ==
                   static_cast<std::uint32_t>(kEventScriptSystemReady),
               "DBH_EVENT_SCRIPT_SYSTEM_READY");
+static_assert(static_cast<std::uint32_t>(DBH_EVENT_MOD_MESSAGE) ==
+                  static_cast<std::uint32_t>(kEventModMessage), "DBH_EVENT_MOD_MESSAGE");
 static_assert(static_cast<std::uint32_t>(DBH_EVENT_TYPE_COUNT) ==
                   static_cast<std::uint32_t>(kEventTypeCount), "DBH_EVENT_TYPE_COUNT");
 static_assert(DBH_LOG_INFO == 0 && DBH_LOG_WARN == 1 && DBH_LOG_ERROR == 2,

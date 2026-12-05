@@ -22,6 +22,7 @@
 #include "lua_abi.h"
 #include "lua_internal.h"
 #include "lua_sources.h"
+#include "mod_message.h"
 #include "process_util.h"
 #include "provider.h"
 #include "runtime.h"
@@ -174,6 +175,28 @@ int LuaInputKeyDown(void* L) {
   if (end == s || vk <= 0 || vk > 0xFF) return LuaPushBool(L, false) ? 1 : 0;
   const SHORT state = GetAsyncKeyState(static_cast<int>(vk));
   return LuaPushBool(L, (state & 0x8000) != 0) ? 1 : 0;
+}
+
+// --- DBH.Plugins.Send's native half: modmsg(sender, channel, text) ----------
+// boot.lua has already checked that channel and text are strings and supplies
+// the calling mod's name. Delivery is synchronous: the strings stay on this
+// Lua stack for the whole call, and ModMessageSend copies them anyway. Returns
+// true, or false plus a reason the mod can log.
+int LuaModMessage(void* L) {
+  if (g_tolstring == nullptr) {
+    LuaPushBool(L, false);
+    return LuaPushString(L, "bridge not ready") ? 2 : 1;
+  }
+  std::size_t sender_len = 0, channel_len = 0, text_len = 0;
+  const char* sender = g_tolstring(L, 1, &sender_len);
+  const char* channel = g_tolstring(L, 2, &channel_len);
+  const char* text = g_tolstring(L, 3, &text_len);
+  if (channel == nullptr) channel_len = 0;
+  const ModMessageResult r = ModMessageSend(sender, sender_len, channel, channel_len, text,
+                                            text_len, HookCurrentFrame());
+  if (r == ModMessageResult::kDelivered) return LuaPushBool(L, true) ? 1 : 0;
+  LuaPushBool(L, false);
+  return LuaPushString(L, ModMessageResultText(r)) ? 2 : 1;
 }
 
 // --- DBH.Handle(hex) / DBH.OwnerFor(serviceHex, name) -----------------------
@@ -590,7 +613,7 @@ const LuaApiEntry kLuaApi[] = {
 #undef X
 
 constexpr int kLuaApiCount = static_cast<int>(sizeof(kLuaApi) / sizeof(kLuaApi[0]));
-static_assert(kLuaApiCount == 55, "lua_api.inc must stay in sync with boot.lua");
+static_assert(kLuaApiCount == 56, "lua_api.inc must stay in sync with boot.lua");
 
 int LuaDbhApi(void* L) {
   // A string argument selects by name. Check the TValue type first so a number

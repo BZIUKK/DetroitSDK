@@ -5,6 +5,19 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.8** — **Lua mod to native plugin messages.** Mods cannot load native
+  modules, so a mod that needs native work (speech output, for example) had no
+  way to reach a plugin. `DBH.Plugins.Send(channel, text)` publishes the new
+  `DBH_EVENT_MOD_MESSAGE` (6) with a `DBH_ModMessage` carrying the sending mod's
+  name, a 1..63-byte channel and up to 64 KiB of text (embedded NULs allowed).
+  Delivery is synchronous on the game thread under the crash guard, with owned
+  NUL-terminated copies; `Send` returns `false` plus a reason when nothing was
+  delivered (no subscriber, bad channel, text too long, plugin fault).
+  `DBH_PLUGIN_ABI_VERSION` stays `1`; `DBH_EVENT_TYPE_COUNT` becomes 7 and the
+  SDK surface version moves to 0.5.0. Validation and delivery live in
+  `src/DBHook/src/plugin/mod_message.cpp` so `tests/test_mod_message.cpp` covers them
+  without a VM, including bounds, termination and a faulting subscriber.
+
 - **0.14.7** — **native provider slice (ABI schema 1).** `DBH_Api` gains an
   append-only provider surface while `DBH_PLUGIN_ABI_VERSION` stays `1`: a
   provider schema version, capability bits, and functions for Flow, controller
