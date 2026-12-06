@@ -29,6 +29,7 @@ add_library(DBHook SHARED
   src/event/script_trace.cpp
   src/event/seq_patch.cpp
   src/event/ui_subst.cpp
+  src/event/ui_events.cpp
   src/audio/audio.cpp
   src/lua/lua_bridge.cpp
   src/lua/lua_stack.cpp

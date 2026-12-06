@@ -6,7 +6,7 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 [`../CHANGELOG.md`](../CHANGELOG.md); the document index is
 [`README.md`](README.md).
 
-- **Current build: DBH `0.14.9`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.10`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Targets:** `game/DetroitBecomeHuman.exe`, ICE `8.0.4.Fix`, x64, offline
   single-player — retail (Steam app 1222140) and Steam demo (app 1224230).
@@ -34,8 +34,9 @@ Phase 3 is complete and verified live on both supported builds: version-keyed
 detours on the frame loop and the script-event primitive, a typed event bus, a
 crash guard, and a native plugin ABI. `verify_anchors` resolves 101/101 anchors,
 97/97 signature-bearing anchors `sig-unique`, 0 failures on retail, where the
-four optional UI-substitution anchors (0.14.9) are not located yet; on the demo
-it resolves all 22 named field anchors (0 failures) and skips the 83
+four optional UI-substitution anchors (0.14.9) and the two UI movie event
+anchors (0.14.10) are not located yet; on the demo it resolves all 24 named
+field anchors (0 failures) and skips the 83
 retail-only recon anchors.
 
 The demo live smoke test (2026-12-04) selected the demo entry, loaded 9 hooks

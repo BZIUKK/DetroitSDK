@@ -154,11 +154,13 @@ int main(int argc, char** argv) {
       {"ui_file_add", &tv->ui_file_add},
       {"engine_alloc", &tv->engine_alloc},
       {"engine_free", &tv->engine_free},
+      {"ui_handler_call", &tv->ui_handler_call},
       {"runtime_context", &tv->runtime_context},
       {"luna_vm_manager", &tv->luna_vm_manager},
       {"gs_vm_service", &tv->gs_vm_service},
       {"gcp_script_event", &tv->gcp_script_event},
       {"engine_allocator", &tv->engine_allocator},
+      {"ui_movie_bridge_vtable", &tv->ui_movie_bridge_vtable},
   };
 
   std::printf("named field anchors:\n");

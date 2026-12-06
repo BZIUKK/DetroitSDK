@@ -25,6 +25,7 @@
 #include "provider.h"
 #include "script_trace.h"
 #include "seq_patch.h"
+#include "ui_events.h"
 #include "ui_subst.h"
 
 // The detours. Two shapes are used:
@@ -533,6 +534,29 @@ bool InstallHooks(const Runtime& rt) {
     LogInfo("hooks: ui_subst disabled (ui_subst=0).");
   }
 
+  // UI movie events (optional, plain function-entry detour on a __thiscall
+  // that is an ordinary two-argument x64 call). Observes only; plugins
+  // subscribe after hooks install.
+  if (UiEventsEnabled()) {
+    if (rt.ui_handler_call != 0 && rt.ui_movie_bridge_vtable != 0) {
+      UiEventsConfigure(rt.ui_movie_bridge_vtable);
+      if (!HookInstall("ui_events", kHookUiEvents, reinterpret_cast<void*>(rt.ui_handler_call),
+                       UiEventsDetour(), UiEventsTrampolineSlot())) {
+        LogWarn("hooks: optional ui_events detour failed: %s", LastHookError());
+        UiEventsSetInstalled(false);
+      } else {
+        UiEventsSetInstalled(true);
+        LogInfo("hooks: ui_events detour enabled (%zu subscriber(s)).",
+                UiEventsSubscriberCount());
+      }
+    } else {
+      LogInfo("hooks: ui_events anchors not located for this build; UI movie events "
+              "unavailable.");
+    }
+  } else {
+    LogInfo("hooks: ui_events disabled (ui_events=0).");
+  }
+
 #if defined(__GNUC__)
   // Optional too: the task and registrar events are extras, so a failure (or an
   // unresolved anchor) only logs.
@@ -631,7 +655,8 @@ void SetHookMask(unsigned mask) {
   // anchor, or the MSVC thunk hooks) has nothing to switch, so warn and move on.
   const unsigned bits[] = {kHookFrameDispatcher, kHookFrameTask, kHookSendEvent,
                            kHookRegistrar,      kHookCppCall,     kHookLuaLoad,
-                           kHookAudio,          kHookSeqPatch,    kHookUiSubst};
+                           kHookAudio,          kHookSeqPatch,    kHookUiSubst,
+                           kHookUiEvents};
   for (const unsigned bit : bits) {
     const bool want = (mask & bit) != 0;
     if (!HookSetEnabled(bit, want) && want) {
@@ -648,13 +673,13 @@ void SetHookMask(unsigned mask) {
   }
   LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
           "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u audio=%u "
-          "seqpatch=%u uisubst=%u)",
+          "seqpatch=%u uisubst=%u uievents=%u)",
           mask, applied, (applied & kHookGuard) ? 1u : 0u,
           (applied & kHookFrameDispatcher) ? 1u : 0u, (applied & kHookFrameTask) ? 1u : 0u,
           (applied & kHookSendEvent) ? 1u : 0u, (applied & kHookRegistrar) ? 1u : 0u,
           (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u,
           (applied & kHookAudio) ? 1u : 0u, (applied & kHookSeqPatch) ? 1u : 0u,
-          (applied & kHookUiSubst) ? 1u : 0u);
+          (applied & kHookUiSubst) ? 1u : 0u, (applied & kHookUiEvents) ? 1u : 0u);
 }
 
 unsigned HookMask() {

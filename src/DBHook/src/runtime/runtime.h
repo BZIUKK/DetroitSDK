@@ -61,6 +61,11 @@ struct Runtime {
   std::uintptr_t engine_alloc = 0;
   std::uintptr_t engine_free = 0;
   std::uintptr_t engine_allocator = 0;  // address of the global, not its value
+
+  // UI movie events (event/ui_events.h). Optional: the ui_events detour
+  // installs only when both resolve.
+  std::uintptr_t ui_handler_call = 0;
+  std::uintptr_t ui_movie_bridge_vtable = 0;  // address of the vtable
 };
 
 // Resolve every anchor for `tv` at `base`. Returns true when the two anchors
