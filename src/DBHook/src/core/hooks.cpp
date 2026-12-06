@@ -25,6 +25,7 @@
 #include "provider.h"
 #include "script_trace.h"
 #include "seq_patch.h"
+#include "ui_subst.h"
 
 // The detours. Two shapes are used:
 //
@@ -505,6 +506,33 @@ bool InstallHooks(const Runtime& rt) {
     LogInfo("hooks: seq_patch disabled (seq_patch=0).");
   }
 
+  // UI_MENU_RESOURCE file substitution (optional, plain function-entry detour,
+  // MSVC-safe). Installed whenever its anchors resolve and the kill switch
+  // allows it: plugins register filters after hooks install.
+  if (UiSubstEnabled()) {
+    if (rt.ui_file_add != 0 && rt.engine_alloc != 0 && rt.engine_free != 0 &&
+        rt.engine_allocator != 0) {
+      UiSubstEngine engine;
+      engine.alloc = reinterpret_cast<UiEngineAllocFn>(rt.engine_alloc);
+      engine.free = reinterpret_cast<UiEngineFreeFn>(rt.engine_free);
+      engine.allocator_global = reinterpret_cast<void* const*>(rt.engine_allocator);
+      UiSubstConfigure(engine);
+      if (!HookInstall("ui_subst", kHookUiSubst, reinterpret_cast<void*>(rt.ui_file_add),
+                       UiSubstDetour(), UiSubstTrampolineSlot())) {
+        LogWarn("hooks: optional ui_subst detour failed: %s", LastHookError());
+        UiSubstSetInstalled(false);
+      } else {
+        UiSubstSetInstalled(true);
+        LogInfo("hooks: ui_subst detour enabled (%zu filter(s)).", UiSubstFilterCount());
+      }
+    } else {
+      LogInfo("hooks: ui_subst anchors not located for this build; UI file substitution "
+              "unavailable.");
+    }
+  } else {
+    LogInfo("hooks: ui_subst disabled (ui_subst=0).");
+  }
+
 #if defined(__GNUC__)
   // Optional too: the task and registrar events are extras, so a failure (or an
   // unresolved anchor) only logs.
@@ -603,7 +631,7 @@ void SetHookMask(unsigned mask) {
   // anchor, or the MSVC thunk hooks) has nothing to switch, so warn and move on.
   const unsigned bits[] = {kHookFrameDispatcher, kHookFrameTask, kHookSendEvent,
                            kHookRegistrar,      kHookCppCall,     kHookLuaLoad,
-                           kHookAudio,          kHookSeqPatch};
+                           kHookAudio,          kHookSeqPatch,    kHookUiSubst};
   for (const unsigned bit : bits) {
     const bool want = (mask & bit) != 0;
     if (!HookSetEnabled(bit, want) && want) {
@@ -620,12 +648,13 @@ void SetHookMask(unsigned mask) {
   }
   LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
           "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u audio=%u "
-          "seqpatch=%u)",
+          "seqpatch=%u uisubst=%u)",
           mask, applied, (applied & kHookGuard) ? 1u : 0u,
           (applied & kHookFrameDispatcher) ? 1u : 0u, (applied & kHookFrameTask) ? 1u : 0u,
           (applied & kHookSendEvent) ? 1u : 0u, (applied & kHookRegistrar) ? 1u : 0u,
           (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u,
-          (applied & kHookAudio) ? 1u : 0u, (applied & kHookSeqPatch) ? 1u : 0u);
+          (applied & kHookAudio) ? 1u : 0u, (applied & kHookSeqPatch) ? 1u : 0u,
+          (applied & kHookUiSubst) ? 1u : 0u);
 }
 
 unsigned HookMask() {

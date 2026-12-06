@@ -115,6 +115,22 @@ struct TargetVersion {
   // docs/sequence-patch.md.
   Anchor stream_read;
 
+  // --- UI_MENU_RESOURCE file substitution (ui_subst) ----------------------
+  // The MENU_RES readers (one per version, registered with the type-18002
+  // resource) hand every file of the container - the Scaleform movie first,
+  // then its compressed images inflated - to ui_file_add(resource, name,
+  // size, data). It wraps the buffer in a named in-memory file that the UI
+  // service's own Scaleform FileOpener serves when CreateMovie asks for that
+  // name, and takes ownership: the file object frees `data` through
+  // engine_free. A replacement buffer therefore has to come from
+  // engine_alloc(*engine_allocator, size, nullptr), the call the readers use.
+  // All four are optional; ui_subst installs only when all resolve. Not yet
+  // located on retail. See docs/hooks.md S7.3.
+  Anchor ui_file_add;       // void ui_file_add(resource, const String* name, u32 size, u8* data)
+  Anchor engine_alloc;      // void* engine_alloc(allocator, u32 size, const void* tag)
+  Anchor engine_free;       // void engine_free(void* p) on the same allocator
+  Anchor engine_allocator;  // data global holding the allocator object
+
   // --- Phase 4 recon: named anchors for the live Lua surface --------------
   // The 83 named anchors (40 engine Lua C functions + 43
   // GAME_ENGINE_SERVICE CppCall targets) are *not* fields of this struct:

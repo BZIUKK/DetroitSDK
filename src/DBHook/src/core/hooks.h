@@ -51,8 +51,12 @@ enum HookBit : unsigned {
   // is not 0; the rules themselves are mod-owned (DBH.Sequence) and can be
   // registered after hooks install.
   kHookSeqPatch = 1u << 8,
+  // UI_MENU_RESOURCE file substitution (ui_file_add entry). Installed by
+  // default when its anchors resolve and `ui_subst` is not 0; with no plugin
+  // filter registered it is a trampoline call per file.
+  kHookUiSubst = 1u << 9,
   kHookAll = kHookFrameDispatcher | kHookFrameTask | kHookSendEvent | kHookRegistrar | kHookGuard |
-             kHookCppCall | kHookLuaLoad | kHookAudio | kHookSeqPatch,
+             kHookCppCall | kHookLuaLoad | kHookAudio | kHookSeqPatch | kHookUiSubst,
 };
 
 // Enable exactly the detours (and crash guard) named by `mask` and disable the

@@ -15,6 +15,7 @@
 #include "guard.h"
 #include "log.h"
 #include "provider.h"
+#include "ui_subst.h"
 
 namespace dbh {
 namespace {
@@ -151,6 +152,8 @@ const DBH_Api g_api = {
     &ProviderVarsRequest,
     &ProviderVarsResult,
     &ProviderVarsCancel,
+    &UiSubstAddFilter,
+    &UiSubstRemoveFilter,
 };
 
 std::wstring FileNameOf(const std::wstring& path) {

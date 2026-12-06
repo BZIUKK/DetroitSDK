@@ -6,7 +6,7 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 [`../CHANGELOG.md`](../CHANGELOG.md); the document index is
 [`README.md`](README.md).
 
-- **Current build: DBH `0.14.8`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.9`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Targets:** `game/DetroitBecomeHuman.exe`, ICE `8.0.4.Fix`, x64, offline
   single-player — retail (Steam app 1222140) and Steam demo (app 1224230).
@@ -33,9 +33,10 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 Phase 3 is complete and verified live on both supported builds: version-keyed
 detours on the frame loop and the script-event primitive, a typed event bus, a
 crash guard, and a native plugin ABI. `verify_anchors` resolves 101/101 anchors,
-97/97 signature-bearing anchors `sig-unique`, 0 failures on retail; on the demo
-it resolves all 18 named field anchors (0 failures) and skips the 83 retail-only
-recon anchors.
+97/97 signature-bearing anchors `sig-unique`, 0 failures on retail, where the
+four optional UI-substitution anchors (0.14.9) are not located yet; on the demo
+it resolves all 22 named field anchors (0 failures) and skips the 83
+retail-only recon anchors.
 
 The demo live smoke test (2026-12-04) selected the demo entry, loaded 9 hooks
 and two Lua mods (`freecam`, `no_music`), reached the `MENU DEMO` and `0101
@@ -77,9 +78,12 @@ is not saturated and DBH's own read layer is thin.
    format `COM_CONT` v6. The FPS control is the static binding
    `$GUI_MENU_OPTIONS_VIDEO_FPSLIMIT` + `30` + `60` + key `iFPS`; scripts can
    only read/write existing keys, and the sole script-settable choice list is
-   `strAllResolutions`. A `DBH_UI_SUBST` hook does not exist yet; `tools/comui`
-   has the read-only parser and a patcher for fileID 217. The runtime load path
-   for `UI_MENU_RESOURCE` is still unknown.
+   `strAllResolutions`. `tools/comui` has the read-only parser and a patcher for
+   fileID 217. The runtime load path is now mapped on the demo and a plugin-level
+   `DBH_UI_SUBST` hook exists (0.14.9, [`hooks.md`](hooks.md) S7.3): plugins
+   replace container files in memory as they load. Open: retail anchors, a live
+   demo run with a patched movie, and whether a Lua-level or file-based rule
+   front end is wanted.
 8. **Public distribution** — `LICENSE` (MIT), third-party notices and community
    files are in place, and no game-derived data is tracked. The tag-triggered
    release workflow was removed; no release artifacts are published.

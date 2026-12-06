@@ -54,6 +54,13 @@ struct Runtime {
   // skipped and IsAvailable() is false.
   std::uintptr_t lua_pushlstring = 0;
   std::uintptr_t audio_post = 0;
+
+  // UI_MENU_RESOURCE file substitution (event/ui_subst.h). Optional: the
+  // ui_subst detour installs only when all four resolve.
+  std::uintptr_t ui_file_add = 0;
+  std::uintptr_t engine_alloc = 0;
+  std::uintptr_t engine_free = 0;
+  std::uintptr_t engine_allocator = 0;  // address of the global, not its value
 };
 
 // Resolve every anchor for `tv` at `base`. Returns true when the two anchors

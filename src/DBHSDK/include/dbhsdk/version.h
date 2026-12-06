@@ -2,10 +2,10 @@
 
 // Version of the SDK surface (not the game). Bump when public headers change.
 #define DBHSDK_VERSION_MAJOR 0
-#define DBHSDK_VERSION_MINOR 5
+#define DBHSDK_VERSION_MINOR 6
 #define DBHSDK_VERSION_PATCH 0
 
-#define DBHSDK_VERSION_STRING "0.5.0"
+#define DBHSDK_VERSION_STRING "0.6.0"
 
 namespace dbhsdk {
 

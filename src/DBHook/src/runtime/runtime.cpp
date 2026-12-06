@@ -71,6 +71,12 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   rt.lua_pcall = Resolve(rt, tv.lua_pcall, "lua_pcall");
   rt.lua_pushlstring = Resolve(rt, tv.lua_pushlstring, "lua_pushlstring");
   rt.audio_post = Resolve(rt, tv.audio_post, "audio post");
+  // Optional: UI file substitution. Unresolved (e.g. retail today) only leaves
+  // DBH_CAP_UI_FILES unset.
+  rt.ui_file_add = Resolve(rt, tv.ui_file_add, "ui file add");
+  rt.engine_alloc = Resolve(rt, tv.engine_alloc, "engine alloc");
+  rt.engine_free = Resolve(rt, tv.engine_free, "engine free");
+  rt.engine_allocator = Resolve(rt, tv.engine_allocator, "engine allocator");
 
   // The hook layer needs the frame loop and the script-event primitive.
   return rt.frame_dispatcher != 0 && rt.send_event != 0;
