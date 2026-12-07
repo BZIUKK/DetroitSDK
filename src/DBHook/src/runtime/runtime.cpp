@@ -77,6 +77,9 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   rt.engine_alloc = Resolve(rt, tv.engine_alloc, "engine alloc");
   rt.engine_free = Resolve(rt, tv.engine_free, "engine free");
   rt.engine_allocator = Resolve(rt, tv.engine_allocator, "engine allocator");
+  // Optional: UI movie events. Unresolved only leaves DBH_CAP_UI_EVENTS unset.
+  rt.ui_handler_call = Resolve(rt, tv.ui_handler_call, "ui handler call");
+  rt.ui_movie_bridge_vtable = Resolve(rt, tv.ui_movie_bridge_vtable, "ui movie bridge vtable");
 
   // The hook layer needs the frame loop and the script-event primitive.
   return rt.frame_dispatcher != 0 && rt.send_event != 0;

@@ -131,6 +131,22 @@ struct TargetVersion {
   Anchor engine_free;       // void engine_free(void* p) on the same allocator
   Anchor engine_allocator;  // data global holding the allocator object
 
+  // --- UI movie events (ui_events) ------------------------------------------
+  // Every QD_UI_DATA movie calls ExternalInterface "QDF_RegisterForScript" on
+  // construction, and the engine answers by building one movie bridge per
+  // movie, whatever later owns it (a Lua UI controller or a native service).
+  // The bridge is a Scaleform FunctionHandler: it stores numbered callback
+  // records and sets QDF_SendEventImpl (record 0), QDF_PlayImpl (1), ... as
+  // AS3 Function members of the movie, so `QDF_SendEvent(name, data)` lands
+  // in the bridge's FunctionHandler::Call(const Params&) with the record as
+  // pUserData. ui_handler_call is that Call, shared with a second bridge
+  // class whose own records start at 0 with QDF_PlayImpl;
+  // ui_movie_bridge_vtable tells the two apart. Both are
+  // optional; ui_events installs only when both resolve. Demo-only for now.
+  // See docs/hooks.md S7.4.
+  Anchor ui_handler_call;         // void Call(FunctionHandler* self, const Params* params)
+  Anchor ui_movie_bridge_vtable;  // data: the movie bridge's vtable (Call at +8)
+
   // --- Phase 4 recon: named anchors for the live Lua surface --------------
   // The 83 named anchors (40 engine Lua C functions + 43
   // GAME_ENGINE_SERVICE CppCall targets) are *not* fields of this struct:

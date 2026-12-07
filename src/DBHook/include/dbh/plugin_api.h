@@ -94,7 +94,8 @@ enum {
   DBH_CAP_LANGUAGE = 1u << 2,
   DBH_CAP_AUDIO = 1u << 3,
   DBH_CAP_GAME_VARS = 1u << 4,
-  DBH_CAP_UI_FILES = 1u << 5 /* ui_file_filter_add can substitute UI files */
+  DBH_CAP_UI_FILES = 1u << 5, /* ui_file_filter_add can substitute UI files */
+  DBH_CAP_UI_EVENTS = 1u << 6 /* ui_event_subscribe receives movie events */
 };
 
 /* Provider return values (functions returning int). */
@@ -219,6 +220,29 @@ typedef struct DBH_UiFileReplacement {
 typedef int (*DBH_UiFileFilterFn)(const DBH_UiFile* file, DBH_UiFileReplacement* out,
                                   void* user);
 
+/* One event a Scaleform movie sent to the engine: ActionScript
+ * `QDF_SendEvent(name, data)` on a QD_UI_DATA movie, observed as the engine
+ * receives it, whatever owns the movie (a Lua UI controller or a native
+ * service). The engine handles the event exactly as it would without DBHook;
+ * a subscriber only observes it. `name` is the event name, UTF-8,
+ * NUL-terminated. The struct and `name` are valid only during the callback.
+ * Read members of the event's data object with ui_event_get_string and
+ * ui_event_get_number, passing this struct, during the callback only. */
+typedef struct DBH_UiEvent {
+  uint32_t struct_size; /* sizeof(DBH_UiEvent) as compiled into the host */
+  uint32_t reserved;
+  const char* name;
+  uint64_t sequence; /* 1, 2, ... per delivered event, process-wide */
+} DBH_UiEvent;
+
+#define DBH_UI_EVENT_MAX_PREFIX 63u
+
+/* Called on the thread that advances the movie (which may not be the game/Lua
+ * thread) while the movie's ActionScript is on the stack, under the crash
+ * guard: copy what you need and return quickly; do slow work (speech, I/O) on
+ * your own thread. */
+typedef void (*DBH_UiEventFn)(const DBH_UiEvent* ev, void* user);
+
 /* Host services handed to the plugin. Calling any of these from an event
  * callback is allowed (publish/subscribe are reentrant). */
 typedef struct DBH_Api {
@@ -289,6 +313,31 @@ typedef struct DBH_Api {
    * offered again until the engine reloads it. */
   int (*ui_file_filter_add)(DBH_UiFileFilterFn fn, void* user);
   int (*ui_file_filter_remove)(DBH_UiFileFilterFn fn, void* user);
+
+  /* --- UI movie events (append-only; check struct_size) ------------------
+   * Subscribe `fn` to the events whose name starts with `name_prefix`
+   * (1..DBH_UI_EVENT_MAX_PREFIX bytes, case-sensitive); the host copies the
+   * prefix. Returns 1 on success; fails for a null fn, an empty or too long
+   * prefix, a duplicate (prefix, fn, user) triple or a full table. Works
+   * before the capability is live; callbacks run only while
+   * DBH_CAP_UI_EVENTS is set. Events whose name no subscriber's prefix
+   * matches are not read beyond their name. */
+  int (*ui_event_subscribe)(const char* name_prefix, DBH_UiEventFn fn, void* user);
+  int (*ui_event_unsubscribe)(const char* name_prefix, DBH_UiEventFn fn, void* user);
+
+  /* Read member `member` of the data object of `ev`, which must be the event
+   * currently being delivered to the caller on this thread. A string member
+   * is copied, UTF-8, NUL-terminated and truncated to `capacity` bytes, with
+   * the full length in `*out_len` when it is not null. A number member is
+   * read as a double (int, uint, number and boolean members convert).
+   * Returns DBH_PROVIDER_OK, DBH_PROVIDER_UNAVAILABLE when the member is
+   * absent or of another type, or DBH_PROVIDER_INVALID for a bad argument or
+   * an `ev` that is not being delivered. The read uses Scaleform's own
+   * GetMember on the event's object, as the engine's handlers do; nothing is
+   * written to the movie. */
+  int (*ui_event_get_string)(const DBH_UiEvent* ev, const char* member, char* buf,
+                             uint32_t capacity, uint32_t* out_len);
+  int (*ui_event_get_number)(const DBH_UiEvent* ev, const char* member, double* out);
 } DBH_Api;
 
 /* In-process consumer entry point (not part of the plugin load path). Pass

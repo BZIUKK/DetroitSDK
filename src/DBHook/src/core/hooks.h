@@ -55,8 +55,13 @@ enum HookBit : unsigned {
   // default when its anchors resolve and `ui_subst` is not 0; with no plugin
   // filter registered it is a trampoline call per file.
   kHookUiSubst = 1u << 9,
+  // UI movie events (movie bridge FunctionHandler::Call entry). Installed by
+  // default when its anchors resolve and `ui_events` is not 0; with no plugin
+  // subscribed it is a trampoline call per movie callback.
+  kHookUiEvents = 1u << 10,
   kHookAll = kHookFrameDispatcher | kHookFrameTask | kHookSendEvent | kHookRegistrar | kHookGuard |
-             kHookCppCall | kHookLuaLoad | kHookAudio | kHookSeqPatch | kHookUiSubst,
+             kHookCppCall | kHookLuaLoad | kHookAudio | kHookSeqPatch | kHookUiSubst |
+             kHookUiEvents,
 };
 
 // Enable exactly the detours (and crash guard) named by `mask` and disable the

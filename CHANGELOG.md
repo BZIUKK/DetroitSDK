@@ -5,6 +5,24 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.10** — **UI movie events (`DBH_CAP_UI_EVENTS`, demo).** Movies tell
+  the engine about user actions with `QDF_SendEvent(name, data)`, but Lua only
+  sees those of movies a Lua UI controller owns. Natively owned movies
+  (subtitles, action prompts and others) are mapped on the demo: every
+  `QD_UI_DATA` movie gets an engine movie bridge whose
+  `FunctionHandler::Call` (`FUN_140bc8530`) receives `QDF_SendEventImpl` as
+  callback record 0. A new optional detour there offers matching events to
+  plugins (`DBH_Api.ui_event_subscribe/unsubscribe` by name prefix,
+  `DBH_UiEvent`) and lets them read the event's data members during the
+  callback (`ui_event_get_string`, `ui_event_get_number`) through Scaleform's
+  own `GetMember`. It observes only: the original call always runs unchanged.
+  `DBH_CAP_UI_EVENTS` reports availability; hook bit 1024; kill switch
+  `ui_events=0`. Two optional anchors are in the demo entry; retail is not
+  located yet. `DBH_PLUGIN_ABI_VERSION` stays `1` (append-only table); SDK
+  surface 0.7.0. `tests/test_ui_events.cpp` covers recognition (each rule on
+  its own), prefixes, member reads, release and faults. See
+  [`docs/hooks.md`](docs/hooks.md) S7.4.
+
 - **0.14.9** — **UI file substitution (`DBH_UI_SUBST`, demo).** The runtime
   load path for `UI_MENU_RESOURCE` is mapped: every `MENU_RES` reader hands
   each container file (the Scaleform movie, then inflated images) to

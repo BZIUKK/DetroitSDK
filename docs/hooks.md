@@ -74,6 +74,7 @@ in [`status.md`](status.md).
 | 6 | native audio post `FUN_1406aeca0` | `0x6AECA0` | function entry (GNU thunk) | `DBH.Audio` post ring + native-drop counter; no event-bus event |
 | 7 | SEQUENCE detours: read primitive `FUN_1405A8040` + `SEQ_CHK` handler `FUN_14071BA10` | `0x5A8040` / `0x71BA10` | function entry | mod-owned `DBH.Sequence` rules; both share hook bit 256 (`docs/sequence-patch.md`) |
 | 8 | `UI_MENU_RESOURCE` file add `FUN_140bbfff0` (demo RVA; not located on retail) | `0xBBFFF0` | function entry | plugin UI file filters (S7.3); hook bit 512 |
+| 9 | movie bridge `FunctionHandler::Call` `FUN_140bc8530` (demo RVA; not located on retail) | `0xBC8530` | function entry | plugin UI movie events (S7.4); hook bit 1024 |
 
 `CppCall` has no typed event, but it is **not counted-only**: the detour also
 drives the Lua bridge, game-state observer, script-path music filter, crash
@@ -102,7 +103,7 @@ Facts that shaped the design:
 Hook bits (used by `DBHook_SetHookMask` / `--hookmask`):
 `1` dispatcher, `2` task, `4` send, `8` registrar, `16` guard, `32` cpp-call,
 `64` script-load trace, `128` native audio post, `256` SEQUENCE detours, `512`
-UI file substitution (S7.3). Bit
+UI file substitution (S7.3), `1024` UI movie events (S7.4). Bit
 `256` is installed by default when the anchors resolve; with no rules it is just
 a trampoline call, and mods can register `DBH.Sequence` rules later. Bit `128` is
 installed by default when the anchor resolves but stays **inert** until a mod
@@ -154,6 +155,7 @@ both are set, so a one-off run can override the file without editing it.
 | `mod_poll_ms` | `DBH_MOD_POLL_MS` | `1500` | mod-reload scan interval in ms (`0` disables polling) |
 | `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off |
 | `ui_subst` | `DBH_UI_SUBST` | `1` | UI file substitution detour kill switch (`0` = not installed; S7.3) |
+| `ui_events` | `DBH_UI_EVENTS` | `1` | UI movie events detour kill switch (`0` = not installed; S7.4) |
 
 The file is `key = value`, one per line; `;` or `#` start a **whole-line**
 comment (inline `;` and `#` are data — the substitution rules use `;` as a
@@ -481,6 +483,93 @@ Contract:
 
 The filter table, ordering, validation and the allocate/copy/free hand-over are
 covered by `tests/test_ui_subst.cpp` with fake allocator functions.
+
+### 7.4 UI movie events (`DBH_CAP_UI_EVENTS`, 0.14.10)
+
+A plugin can observe the events Scaleform movies send to the engine with
+ActionScript `QDF_SendEvent(name, data)`, whatever owns the movie. Lua sees
+these events only for movies a Lua UI controller owns (they arrive at a
+`GC_GUI_2D`/`GC_GUI_3D` `OnScriptEvent` or a `UI_CONTROLLER` `OnEvent`).
+Movies owned by native services never reach Lua: on the demo,
+`GM_GameManagerOnInit` hands the subtitle movie (resource 18002/49) to
+`DIALOG_CONFIG_SERVICE:SetUiSubtitleResource` and the action prompt movie
+(18002/89) to `USER_ACTION_CONFIG_SERVICE:SetUiResource`. Together with UI
+file substitution (S7.3) this lets a plugin add an event to such a movie and
+receive it.
+
+**Call path (demo).** `QD_UI_DATA`, the base class of the game's movies, calls
+`ExternalInterface.call("QDF_RegisterForScript", this)` in its constructor.
+The engine answers by constructing a movie bridge (`FUN_140bc16e0`, vtable
+`0x141E8DF30`, one per movie). Its registration (`FUN_140bc8ce0`, vtable
+`+0x10`) creates numbered callback records with `FUN_140bc7990`. Each record
+is a Scaleform function whose handler is the bridge and whose user data is the
+record, set on the movie with `ObjectInterface::SetMember` (interface vtable
+`+0x28`): `QDF_SendEventImpl` is record 0, then `QDF_PlayImpl`,
+`QDF_PauseImpl`, `QDF_KillImpl`, `QDF_KeepAliveImpl`, ...,
+`QDF_SetVariableImpl` (10), `QDF_SetInputExtendedImpl`, and so on.
+`QDF_SendEvent` calls `QDF_SendEventImpl(name, data)`, which enters the
+bridge's `FunctionHandler::Call(const Params&)` (`FUN_140bc8530`, vtable
+`+8`). Call finds the record from `pUserData`'s first dword, checks the
+argument count and types against the record (`QDF_SendEventImpl`: a string
+and any value), then dispatches through the bridge's vtable `+0x20`, which
+routes the event to the movie's owner. A second bridge class (vtable
+`0x141E8DF08`, probably for `QD_VIDEO` objects) shares the same Call with its
+own records numbered from 0 (`QDF_PlayImpl`, `QDF_PauseImpl`, `QDF_StopImpl`,
+`QDF_SetFrameImpl`), so the vtable tells the two apart.
+
+**The detour.** `ui_events` hooks `FUN_140bc8530`. With no subscriber it only
+calls the trampoline. Otherwise, for a call whose handler has the movie bridge
+vtable, whose record index is 0, with two arguments and a string first, it
+matches the event name against the subscribed prefixes. A matching event is
+offered to each matching subscriber in registration order as a `DBH_UiEvent`
+(name, sequence). The original Call then runs with the same arguments, every
+time: the detour observes and never changes the call. An event no prefix
+matches is not read beyond its name. During the callback,
+`ui_event_get_string` and `ui_event_get_number` read members of the event's
+data object with the object's own `ObjectInterface::GetMember` (vtable
+`+0x20`), the read the engine's handlers use. A managed result (a string) is
+released through `ObjectRelease` (`+0x10`), as the engine's `GFx::Value`
+destructor does. A faulting subscriber is abandoned under the guard, later
+subscribers for that event are skipped, and it is logged. The first delivery of
+each event name is logged as `ui_events: first delivery of "<name>"`.
+
+```c
+static void on_subtitle(const DBH_UiEvent* ev, void* user) {
+  char text[1024];
+  if (g_api->ui_event_get_string(ev, "sText", text, sizeof text, NULL) ==
+      DBH_PROVIDER_OK) {
+    queue_for_my_thread(text);  /* copy; do slow work elsewhere */
+  }
+}
+/* in DBH_PluginInit, after checking api->struct_size >= DBH_API_CURRENT_SIZE:
+   api->ui_event_subscribe("MYMOD_", on_subtitle, NULL); */
+```
+
+Contract:
+
+- The callback runs on the thread that advances the movie, inside its
+  ActionScript call. On the demo that was a single thread other than the
+  game/Lua thread. Copy what you need and return quickly.
+- Reads are valid only for the event being delivered on the calling thread;
+  any other `DBH_UiEvent` pointer gets `DBH_PROVIDER_INVALID`.
+- Subscribe with a prefix your own events use. The engine's own events (for
+  example `UI_DATA_KILL`) pass through the same Call; a prefix that matches
+  them makes DBHook read their names for you, nothing more.
+- `DBH_CAP_UI_EVENTS` is set once both anchors (`ui_handler_call`,
+  `ui_movie_bridge_vtable`) resolved and the detour installed. They are in the
+  demo entry and not yet located on retail.
+- The Value and `Params` layouts (`GFx::Value` is 0x30 bytes with a value
+  tracking list node first) are this build's. `ui_events.h` asserts them.
+
+The subscriber table, the recognition rules, member reads, release of managed
+results and fault handling are covered by `tests/test_ui_events.cpp` with fake
+Scaleform values and a fake `ObjectInterface`.
+
+Live (Steam demo, 2026-12-06), with a plugin subscribed to its own prefix and
+three patched movies: events from the natively owned subtitle and tutorial
+movies, which no Lua handler receives, and from a Lua-owned card movie were
+delivered, their string members read and spoken, with no guard faults,
+warnings or errors.
 
 ## 8. Mod loader and the `DBH` Lua surface
 

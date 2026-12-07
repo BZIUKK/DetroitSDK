@@ -150,6 +150,11 @@ constexpr TargetVersion kTargets[] = {
         {0, nullptr, 0},  // engine_free
         {0, nullptr, 0},  // engine_allocator
 
+        // UI movie events: not yet located on retail. Unresolved, so ui_events
+        // stays unavailable here.
+        {0, nullptr, 0},  // ui_handler_call
+        {0, nullptr, 0},  // ui_movie_bridge_vtable
+
         // --- Phase 4 recon named anchors moved to tools/recon_named_anchors.cpp
         // (tool-only; not part of DBHook.dll). ---
     },
@@ -268,6 +273,19 @@ constexpr TargetVersion kTargets[] = {
         // engine_allocator DAT_142a13c70 (data global; RVA-only): *global is the
         // allocator object passed to engine_alloc.
         {0x2A13C70, nullptr, 0},
+
+        // --- UI movie events (optional; docs/hooks.md S7.4) ----------------
+        // ui_handler_call FUN_140bc8530(self, params): the movie bridge's
+        // FunctionHandler::Call. Looks the record up by params->pUserData's
+        // index, checks the argument count and types, then dispatches through
+        // self's vtable +0x20. Referenced only from the two bridge vtables;
+        // 24-byte unique prefix.
+        {0xBC8530,
+         "48 89 5C 24 10 56 48 83 EC 20 48 8B 42 30 41 B9 00 00 00 00 44 8B 51 50", 0},
+        // ui_movie_bridge_vtable 0x141E8DF30 (data; RVA-only): installed by the
+        // bridge constructor FUN_140bc16e0; +8 is Call, +0x10 the registration
+        // FUN_140bc8ce0 that names QDF_SendEventImpl as record 0.
+        {0x1E8DF30, nullptr, 0},
     },
 };
 
