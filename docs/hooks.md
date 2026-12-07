@@ -156,6 +156,7 @@ both are set, so a one-off run can override the file without editing it.
 | `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off |
 | `ui_subst` | `DBH_UI_SUBST` | `1` | UI file substitution detour kill switch (`0` = not installed; S7.3) |
 | `ui_events` | `DBH_UI_EVENTS` | `1` | UI movie events detour kill switch (`0` = not installed; S7.4) |
+| `nav_query` | `DBH_NAV_QUERY` | `1` | navmesh route query (`0` = `DBH.Nav` unavailable; S7.5) |
 
 The file is `key = value`, one per line; `;` or `#` start a **whole-line**
 comment (inline `;` and `#` are data — the substitution rules use `;` as a
@@ -570,6 +571,68 @@ three patched movies: events from the natively owned subtitle and tutorial
 movies, which no Lua handler receives, and from a Lua-owned card movie were
 delivered, their string members read and spoken, with no guard faults,
 warnings or errors.
+
+### 7.5 Navmesh route query (`DBH.Nav`, 0.14.10)
+
+Unlike every other capability this one runs engine code on a mod's request.
+It installs no detour. `DBH.Nav.FindPath(sx, sy, sz, ex, ey, ez [, profile])`
+returns `{ status, length, ms, points = { {x, y, z}, ... } }`, the engine's
+own navmesh route between two points, or `nil` plus a reason. It moves
+nobody and keeps nothing between calls. `DBH.Nav.Available()` reports
+whether it can run.
+
+It repeats what the engine's own synchronous route query (`FUN_140764530` on
+the demo) does:
+
+1. Read the `AI_CORE_SERVICE` singleton (`DAT_142a1a210`, the value
+   `FUN_1403c6f00` returns once created; nothing is created). Its navmesh
+   manager is at `+0x160`.
+2. Initialise two 0x990-byte path objects with `FUN_140c03850(path + 0x850)`,
+   which builds two projection results inside each. One object holds the
+   route. The other only hosts the start's projection, so no observer vtable
+   or callback has to be built by hand.
+3. Project the start: `FUN_140bfe000(manager + 0x1a0, &start, result, 0)`. It
+   tries every navmesh instance with a search radius of 0.5 m, doubling up to
+   8 m. It stores the instance at `result + 0x60` and registers the observer at
+   `result + 0x30` with it. The solver context is `[instance + 0x50]`.
+4. Write the start and end at path `+0x00` and `+0x10`, then solve:
+   `FUN_140bfa340(context, &status, path, profile, -2)`. Region −2 means any
+   region. The profile (0 to 4, default 2, the cost table the engine's walking
+   controller uses) prices 13 navmesh area classes. Statuses:
+   - 0: a route, or two points when the straight line is clear;
+   - 4: cut off at 127 polygons, with points;
+   - 8 / 9: the start / end is not on the navmesh;
+   - 10: the start and end are in different regions;
+   - 11: the search ran out of polygons.
+5. Copy up to 128 points from path `+0x20` (count `+0x820`). A point within
+   1 cm of the previous one is not repeated. The solve time in milliseconds is
+   at `+0x980`. Release the four observers in the two objects with
+   `FUN_1401adfe0`, as the engine's own teardown does.
+
+Calls run on the Lua thread (Lua natives always do) and are never re-entered.
+They run under `GuardRunRecoveringForeign`, so an engine fault becomes an
+error instead of a crash. After any fault the query latches off for the
+session, because a fault could leave a registration pointing into its
+buffers. The engine itself runs this solver on its job workers, so solves are
+designed to run concurrently with each other. Whether a navmesh rebuild or
+unload can overlap a solve has not been established; nothing in the solver
+locks against it.
+
+Anchors: `nav_ai_core_service` (data), `nav_project`, `nav_path_init`,
+`nav_path_solve`, `nav_observer_release`. All five are needed. They are in
+the demo entry; retail is not located yet. Kill switch `nav_query=0`.
+`tests/test_nav_query.cpp` drives it with fake entry points laid out like the
+demo's. It checks the arguments the engine would see, the copied points,
+every release, each early exit and the fault latch. See [`docs/hooks.md`](hooks.md) S7.5.
+
+Live (Steam demo, 2026-12-07): about 50 queries from a test mod with
+Connor's position, with no guard faults, warnings or errors.
+- Single-point and two-point straight routes came back as expected.
+- Two bending routes came back: 5 points and 6.54 m against a 6.5 m straight
+  line, and 5 points and 15.72 m against 14 m.
+- The five profiles gave identical routes everywhere tried.
+- One query (profile 2) returned status 11 between two points the player had
+  walked between. It was not reproduced.
 
 ## 8. Mod loader and the `DBH` Lua surface
 

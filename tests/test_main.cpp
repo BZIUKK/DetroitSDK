@@ -17,6 +17,7 @@ int main() {
   RunModMessageTests();
   RunUiSubstTests();
   RunUiEventsTests();
+  RunNavQueryTests();
 
   std::printf("%d check(s), %d failure(s)\n", dbh_test::g_checks, dbh_test::g_failures);
   return dbh_test::g_failures == 0 ? 0 : 1;

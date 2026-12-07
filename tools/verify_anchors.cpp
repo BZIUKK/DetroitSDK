@@ -155,12 +155,17 @@ int main(int argc, char** argv) {
       {"engine_alloc", &tv->engine_alloc},
       {"engine_free", &tv->engine_free},
       {"ui_handler_call", &tv->ui_handler_call},
+      {"nav_project", &tv->nav_project},
+      {"nav_path_init", &tv->nav_path_init},
+      {"nav_path_solve", &tv->nav_path_solve},
+      {"nav_observer_release", &tv->nav_observer_release},
       {"runtime_context", &tv->runtime_context},
       {"luna_vm_manager", &tv->luna_vm_manager},
       {"gs_vm_service", &tv->gs_vm_service},
       {"gcp_script_event", &tv->gcp_script_event},
       {"engine_allocator", &tv->engine_allocator},
       {"ui_movie_bridge_vtable", &tv->ui_movie_bridge_vtable},
+      {"nav_ai_core_service", &tv->nav_ai_core_service},
   };
 
   std::printf("named field anchors:\n");

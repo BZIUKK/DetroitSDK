@@ -613,7 +613,7 @@ const LuaApiEntry kLuaApi[] = {
 #undef X
 
 constexpr int kLuaApiCount = static_cast<int>(sizeof(kLuaApi) / sizeof(kLuaApi[0]));
-static_assert(kLuaApiCount == 56, "lua_api.inc must stay in sync with boot.lua");
+static_assert(kLuaApiCount == 59, "lua_api.inc must stay in sync with boot.lua");
 
 int LuaDbhApi(void* L) {
   // A string argument selects by name. Check the TValue type first so a number

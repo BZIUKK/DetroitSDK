@@ -34,10 +34,10 @@ Phase 3 is complete and verified live on both supported builds: version-keyed
 detours on the frame loop and the script-event primitive, a typed event bus, a
 crash guard, and a native plugin ABI. `verify_anchors` resolves 101/101 anchors,
 97/97 signature-bearing anchors `sig-unique`, 0 failures on retail, where the
-four optional UI-substitution anchors (0.14.9) and the two UI movie event
-anchors (0.14.10) are not located yet; on the demo it resolves all 24 named
-field anchors (0 failures) and skips the 83
-retail-only recon anchors.
+four optional UI-substitution anchors (0.14.9), the two UI movie event
+anchors (0.14.10), and the five navmesh route query anchors (0.14.10) are not
+located yet; on the demo it resolves all 29 named field anchors (0 failures)
+and skips the 83 retail-only recon anchors.
 
 The demo live smoke test (2026-12-04) selected the demo entry, loaded 9 hooks
 and two Lua mods (`freecam`, `no_music`), reached the `MENU DEMO` and `0101
@@ -80,11 +80,13 @@ is not saturated and DBH's own read layer is thin.
    `$GUI_MENU_OPTIONS_VIDEO_FPSLIMIT` + `30` + `60` + key `iFPS`; scripts can
    only read/write existing keys, and the sole script-settable choice list is
    `strAllResolutions`. `tools/comui` has the read-only parser and a patcher for
-   fileID 217. The runtime load path is now mapped on the demo and a plugin-level
-   `DBH_UI_SUBST` hook exists (0.14.9, [`hooks.md`](hooks.md) S7.3): plugins
-   replace container files in memory as they load. Open: retail anchors, a live
-   demo run with a patched movie, and whether a Lua-level or file-based rule
-   front end is wanted.
+   fileID 217. The runtime load path is now mapped on the demo and plugin-level
+   hooks exist: `DBH_UI_SUBST` (0.14.9, [`hooks.md`](hooks.md) S7.3) for file
+   substitution and `DBH_CAP_UI_EVENTS` (0.14.10, [`hooks.md`](hooks.md) S7.4)
+   for movie events. Plugins replace container files in memory and observe
+   events from natively-owned movies. Open: retail anchors, a live demo run with
+   a patched movie, and whether a Lua-level or file-based rule front end is
+   wanted.
 8. **Public distribution** — `LICENSE` (MIT), third-party notices and community
    files are in place, and no game-derived data is tracked. The tag-triggered
    release workflow was removed; no release artifacts are published.

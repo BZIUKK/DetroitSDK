@@ -6,7 +6,8 @@ documented in full; planned surfaces are marked **planned**. See
 for the audio implementation.
 
 Implemented: `DBH.Audio`, `DBH.Perf` (partial), `DBH.Input`, `DBH.Mem`,
-`DBH.File`, `DBH.Config`, `DBH.OnUnload`, `DBH.Sequence`, `DBH.Scripts`, and
+`DBH.File`, `DBH.Config`, `DBH.OnUnload`, `DBH.Sequence`, `DBH.Scripts`,
+`DBH.Nav` (demo), and
 `DBH.Game` (read-only core, `Vars`, `Flow` read half, `Camera`).
 
 ---
@@ -385,6 +386,33 @@ at least one plugin received it, otherwise `false` plus a reason: no plugin
 subscribed, an invalid channel, text over 64 KiB, or a plugin faulted while
 handling it (the guard abandons that delivery). Plugins should copy the strings
 and return; see `hooks.md` S7.2.
+
+## 3.12. `DBH.Nav` (0.14.10, demo)
+
+```lua
+DBH.Nav.Available()  -- true when enabled, resolved for this build, and not
+                     -- switched off after an engine fault
+DBH.Nav.FindPath(sx, sy, sz, ex, ey, ez [, profile])
+  -- -> { status = n, length = metres, ms = engine solve time,
+  --      points = { {x, y, z}, ... } }   or nil, reason
+```
+
+This is the engine's own navmesh route between two world positions. It moves
+nobody. `points` runs from the start snapped onto the navmesh, through the
+corners, to the snapped end, up to 128 points; `length` is horizontal.
+
+Statuses:
+- 0: route found (two points when the straight line is clear);
+- 4: cut off at 127 polygons, with points;
+- 8 / 9: the start / end is not on the navmesh;
+- 10: different regions;
+- 11: no route.
+
+`profile` (0 to 4, default 2, the walking controller's) selects the engine's
+area cost table. Errors (`nil` plus a reason): unavailable, AI service not
+created, no navmesh, start not near the navmesh, an engine fault (the query is
+then off for the session), busy. Positions come from the mod. See `hooks.md`
+S7.5.
 
 ---
 

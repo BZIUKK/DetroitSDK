@@ -35,6 +35,8 @@ add_library(DBHook SHARED
   src/lua/lua_stack.cpp
   src/lua/lua_mem.cpp
   src/lua/lua_files.cpp
+  src/lua/lua_nav.cpp
+  src/nav/nav_query.cpp
   src/lua/perf.cpp
   src/plugin/plugin_host.cpp
   src/plugin/mod_message.cpp
@@ -80,6 +82,7 @@ target_include_directories(DBHook PRIVATE
   src/event
   src/plugin
   src/runtime
+  src/nav
   src/asm
 )
 
