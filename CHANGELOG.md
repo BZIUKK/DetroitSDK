@@ -23,6 +23,20 @@ Version history, newest first. Current state and open work live in
   its own), prefixes, member reads, release and faults. See
   [`docs/hooks.md`](docs/hooks.md) S7.4.
 
+- **0.14.10** — **Navmesh route query (`DBH.Nav`, demo).** A mod can ask for
+  the engine's own navmesh route between two points without moving anyone:
+  `DBH.Nav.FindPath(sx, sy, sz, ex, ey, ez [, profile])` returns the status,
+  length, solve time and up to 128 points. It repeats the engine's synchronous
+  query (`FUN_140764530`): read the `AI_CORE_SERVICE` singleton, initialise path
+  objects (`FUN_140c03850`), project the start (`FUN_140bfe000`), solve
+  (`FUN_140bfa340`, region any, cost profile 0-4, default 2), copy the points,
+  release every navmesh observer (`FUN_1401adfe0`). It is an engine call, not
+  a detour: Lua thread only, never re-entered, under the foreign-fault guard,
+  and latched off for the session after any fault. Kill switch
+  `nav_query=0`; five optional anchors are in the demo entry, retail is not
+  located yet. `tests/test_nav_query.cpp` covers arguments, points, releases,
+  early exits and the fault latch. See [`docs/hooks.md`](docs/hooks.md) S7.5.
+
 - **0.14.9** — **UI file substitution (`DBH_UI_SUBST`, demo).** The runtime
   load path for `UI_MENU_RESOURCE` is mapped: every `MENU_RES` reader hands
   each container file (the Scaleform movie, then inflated images) to

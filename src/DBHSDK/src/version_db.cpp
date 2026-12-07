@@ -155,6 +155,13 @@ constexpr TargetVersion kTargets[] = {
         {0, nullptr, 0},  // ui_handler_call
         {0, nullptr, 0},  // ui_movie_bridge_vtable
 
+        // Navmesh route query: not yet located on retail.
+        {0, nullptr, 0},  // nav_ai_core_service
+        {0, nullptr, 0},  // nav_project
+        {0, nullptr, 0},  // nav_path_init
+        {0, nullptr, 0},  // nav_path_solve
+        {0, nullptr, 0},  // nav_observer_release
+
         // --- Phase 4 recon named anchors moved to tools/recon_named_anchors.cpp
         // (tool-only; not part of DBHook.dll). ---
     },
@@ -286,6 +293,29 @@ constexpr TargetVersion kTargets[] = {
         // bridge constructor FUN_140bc16e0; +8 is Call, +0x10 the registration
         // FUN_140bc8ce0 that names QDF_SendEventImpl as record 0.
         {0x1E8DF30, nullptr, 0},
+
+        // --- Navmesh route query (optional; docs/hooks.md S7.5) --------------
+        // nav_ai_core_service DAT_142a1a210 (data; RVA-only): the singleton
+        // FUN_1403c6f00 returns unchanged once created. Navmesh manager at +0x160,
+        // its instance list at manager +0x1a0.
+        {0x2A1A210, nullptr, 0},
+        // nav_project FUN_140bfe000(instances, pos, result, 0): nearest polygon
+        // over every instance, 0.5 m doubling to 8 m; registers result+0x30 with
+        // the instance stored at result+0x60.
+        {0xBFE000, "40 57 41 55 41 56 41 57 48 81 EC 98 00 00 00 48", 0},
+        // nav_path_init FUN_140c03850(path+0x850): two projection results at
+        // path+0x870 and path+0x8e0, observers at +0x8a0 and +0x910.
+        {0xC03850, "48 83 EC 18 48 C7 04 24 FE FF FF FF 0F 57 C0 0F", 0},
+        // nav_path_solve FUN_140bfa340(ctx, &status, path, profile, region):
+        // snaps start and end, then straight line or polygon search; points at
+        // path+0x20, count +0x820, status +0x950.
+        {0xBFA340,
+         "48 8B C4 48 89 58 08 48 89 50 10 55 56 57 41 54 41 55 41 56 41 57 48 8D 68 B1 48 81", 0},
+        // nav_observer_release FUN_1401adfe0(observer): unregisters from its
+        // subject and frees the observer's list.
+        {0x1ADFE0,
+         "40 53 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 8B D9 48 8D 05 ?? ?? ?? ?? 48 89 01 48 8B 49 08",
+         0},
     },
 };
 

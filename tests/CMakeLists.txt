@@ -20,6 +20,7 @@ add_executable(dbh_tests
   test_mod_message.cpp
   test_ui_subst.cpp
   test_ui_events.cpp
+  test_nav_query.cpp
   stubs.cpp
   ../src/DBHook/src/event/event_bus.cpp
   ../src/DBHook/src/event/seq_patch.cpp
@@ -35,6 +36,7 @@ add_executable(dbh_tests
   ../src/DBHook/src/plugin/mod_message.cpp
   ../src/DBHook/src/event/ui_subst.cpp
   ../src/DBHook/src/event/ui_events.cpp
+  ../src/DBHook/src/nav/nav_query.cpp
 )
 
 target_include_directories(dbh_tests PRIVATE
@@ -47,6 +49,7 @@ target_include_directories(dbh_tests PRIVATE
   ../src/DBHook/src/audio
   ../src/DBHook/src/runtime
   ../src/DBHook/src/plugin
+  ../src/DBHook/src/nav
   ../src/DBHSDK/include
 )
 

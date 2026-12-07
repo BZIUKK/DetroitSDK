@@ -80,6 +80,12 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   // Optional: UI movie events. Unresolved only leaves DBH_CAP_UI_EVENTS unset.
   rt.ui_handler_call = Resolve(rt, tv.ui_handler_call, "ui handler call");
   rt.ui_movie_bridge_vtable = Resolve(rt, tv.ui_movie_bridge_vtable, "ui movie bridge vtable");
+  // Optional: navmesh route query. Unresolved only leaves DBH.Nav unavailable.
+  rt.nav_ai_core_service = Resolve(rt, tv.nav_ai_core_service, "nav ai core service");
+  rt.nav_project = Resolve(rt, tv.nav_project, "nav project");
+  rt.nav_path_init = Resolve(rt, tv.nav_path_init, "nav path init");
+  rt.nav_path_solve = Resolve(rt, tv.nav_path_solve, "nav path solve");
+  rt.nav_observer_release = Resolve(rt, tv.nav_observer_release, "nav observer release");
 
   // The hook layer needs the frame loop and the script-event primitive.
   return rt.frame_dispatcher != 0 && rt.send_event != 0;

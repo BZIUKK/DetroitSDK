@@ -147,6 +147,18 @@ struct TargetVersion {
   Anchor ui_handler_call;         // void Call(FunctionHandler* self, const Params* params)
   Anchor ui_movie_bridge_vtable;  // data: the movie bridge's vtable (Call at +8)
 
+  // --- Navmesh route query (nav_query) --------------------------------------
+  // The engine's own path query, run on a mod's request: project the start
+  // onto the navmesh, solve a path between two points into a path object, copy
+  // the points out, release the navmesh registrations. Nothing is kept between
+  // calls. All five are optional; DBH.Nav.FindPath is available only when every
+  // one resolves. Demo-only for now. See docs/hooks.md S7.5.
+  Anchor nav_ai_core_service;  // data: cached AI_CORE_SERVICE singleton pointer
+  Anchor nav_project;          // bool project(void* instances, const vec4* pos, void* result, int)
+  Anchor nav_path_init;        // void* init(void* path_part)  (path + 0x850)
+  Anchor nav_path_solve;       // uint32_t* solve(void* ctx, uint32_t* status, void* path, int profile, int region)
+  Anchor nav_observer_release; // void release(void* observer)
+
   // --- Phase 4 recon: named anchors for the live Lua surface --------------
   // The 83 named anchors (40 engine Lua C functions + 43
   // GAME_ENGINE_SERVICE CppCall targets) are *not* fields of this struct:

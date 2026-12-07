@@ -36,6 +36,8 @@ local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,
   get('fileexists'), get('filedelete'), get('numlock'), get('timems'),
   get('seqsubst'), get('seqpatch'), get('seqclear'), get('seqrules'),
   get('seqapplied'), get('scriptreplace'), get('modmsg')
+local navpath, navpoint, navavailable =
+  get('navpath'), get('navpoint'), get('navavailable')
 DBH = DBH or {}
 local tickcache, tickcommit = api(0), api(-1)
 local tick_key, tick_fn = tickcache()
@@ -125,6 +127,36 @@ function DBH.Plugins.Send(channel, text)
   end
   if type(text) ~= 'string' then return false, 'text string required' end
   return modmsg(DBH._loading or '', channel, text)
+end
+-- DBH.Nav: the engine's own navmesh route between two points, computed on
+-- request without moving anyone (docs/hooks.md S7.4). FindPath returns a table
+-- { status, length, ms, points = { {x, y, z}, ... } } or nil plus a reason.
+-- status 0 is a route (two points when the line is clear); 4 is a route cut off
+-- at 127 polygons; 8 / 9: start / end not on the navmesh; 10: different
+-- regions; 11: no route. profile (0..4, default 2, the walking controller's)
+-- selects the engine's area cost table. Available() is false when disabled
+-- (nav_query=0), unresolved for this build, or switched off after a fault.
+DBH.Nav = DBH.Nav or {}
+DBH.Nav.Available = navavailable
+local nav_errors = {
+  [-1] = 'unavailable', [-2] = 'AI service not created', [-3] = 'no navmesh',
+  [-4] = 'start not near the navmesh', [-5] = 'engine fault; route query now off',
+  [-6] = 'busy',
+}
+function DBH.Nav.FindPath(sx, sy, sz, ex, ey, ez, profile)
+  for i, v in ipairs({ sx, sy, sz, ex, ey, ez }) do
+    if type(v) ~= 'number' then return nil, 'six numbers required' end
+  end
+  local status, count, length, ms = navpath(sx, sy, sz, ex, ey, ez, profile)
+  if status == nil then return nil, 'unavailable' end
+  if status < 0 then return nil, nav_errors[status] or ('error ' .. status) end
+  local points = {}
+  for i = 1, count or 0 do
+    local x, y, z = navpoint(i)
+    if x == nil then break end
+    points[i] = { x, y, z }
+  end
+  return { status = status, length = length, ms = ms, points = points }
 end
 -- DBH.Perf: read-only timing for the frame being dispatched. OnFrame runs
 -- before the engine's camera/actor update, so a mod can scale movement by
