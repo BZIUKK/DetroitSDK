@@ -548,7 +548,7 @@ static void on_subtitle(const DBH_UiEvent* ev, void* user) {
 Contract:
 
 - The callback runs on the thread that advances the movie, inside its
-  ActionScript call. That thread has not been established and may not be the
+  ActionScript call. On the demo that was a single thread other than the
   game/Lua thread. Copy what you need and return quickly.
 - Reads are valid only for the event being delivered on the calling thread;
   any other `DBH_UiEvent` pointer gets `DBH_PROVIDER_INVALID`.
@@ -564,6 +564,12 @@ Contract:
 The subscriber table, the recognition rules, member reads, release of managed
 results and fault handling are covered by `tests/test_ui_events.cpp` with fake
 Scaleform values and a fake `ObjectInterface`.
+
+Live (Steam demo, 2026-12-06), with a plugin subscribed to its own prefix and
+three patched movies: events from the natively owned subtitle and tutorial
+movies, which no Lua handler receives, and from a Lua-owned card movie were
+delivered, their string members read and spoken, with no guard faults,
+warnings or errors.
 
 ## 8. Mod loader and the `DBH` Lua surface
 
