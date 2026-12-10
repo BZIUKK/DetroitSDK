@@ -5,6 +5,22 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.11** — **Sequence clip events (`DBH_CAP_SEQUENCE_EVENTS`, demo).**
+  StartMovie and StopMovie report every clip of a cinematic sequence to the
+  sequence event feed (`FUN_140715de0` on the demo), the Twitch line formatter
+  that runs on every clip start and stop whether Twitch is on or not. A new
+  optional detour at its entry offers plugins each start and stop
+  (`DBH_Api.sequence_event_subscribe/unsubscribe`, `DBH_SequenceEvent`) with
+  the sequence and clip names, read from the clip resource with plain loads.
+  It never calls the engine: a resource that is not resident is delivered
+  without names. It observes only: the original call always runs unchanged.
+  `DBH_CAP_SEQUENCE_EVENTS` reports availability; hook bit 2048; kill switch
+  `seq_events=0`. One optional anchor is in the demo entry; retail is not
+  located yet. `DBH_PLUGIN_ABI_VERSION` stays `1` (append-only table); SDK
+  surface 0.8.0. `tests/test_seq_events.cpp` covers recognition, each link of
+  the name chain, truncation and faults. See [`docs/hooks.md`](docs/hooks.md)
+  S7.6.
+
 - **0.14.10** — **UI movie events (`DBH_CAP_UI_EVENTS`, demo).** Movies tell
   the engine about user actions with `QDF_SendEvent(name, data)`, but Lua only
   sees those of movies a Lua UI controller owns. Natively owned movies

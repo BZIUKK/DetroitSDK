@@ -12,6 +12,7 @@
 #include "log.h"
 #include "lua_bridge.h"
 #include "runtime.h"
+#include "seq_events.h"
 #include "ui_events.h"
 #include "ui_subst.h"
 
@@ -255,6 +256,7 @@ std::uint32_t ProviderCapabilities() {
   if (LuaBridgeReady()) caps |= DBH_CAP_GAME_VARS;
   if (UiSubstAvailable()) caps |= DBH_CAP_UI_FILES;
   if (UiEventsAvailable()) caps |= DBH_CAP_UI_EVENTS;
+  if (SeqEventsAvailable()) caps |= DBH_CAP_SEQUENCE_EVENTS;
   return caps;
 }
 

@@ -159,6 +159,7 @@ int main(int argc, char** argv) {
       {"nav_path_init", &tv->nav_path_init},
       {"nav_path_solve", &tv->nav_path_solve},
       {"nav_observer_release", &tv->nav_observer_release},
+      {"seq_event_feed", &tv->seq_event_feed},
       {"runtime_context", &tv->runtime_context},
       {"luna_vm_manager", &tv->luna_vm_manager},
       {"gs_vm_service", &tv->gs_vm_service},

@@ -35,8 +35,9 @@ detours on the frame loop and the script-event primitive, a typed event bus, a
 crash guard, and a native plugin ABI. `verify_anchors` resolves 101/101 anchors,
 97/97 signature-bearing anchors `sig-unique`, 0 failures on retail, where the
 four optional UI-substitution anchors (0.14.9), the two UI movie event
-anchors (0.14.10), and the five navmesh route query anchors (0.14.10) are not
-located yet; on the demo it resolves all 29 named field anchors (0 failures)
+anchors (0.14.10), the five navmesh route query anchors (0.14.10) and the
+sequence clip event anchor (0.14.11) are not located yet; on the demo it
+resolves all 30 named field anchors (0 failures)
 and skips the 83 retail-only recon anchors.
 
 The demo live smoke test (2026-12-04) selected the demo entry, loaded 9 hooks

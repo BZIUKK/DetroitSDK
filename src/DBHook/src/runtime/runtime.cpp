@@ -86,6 +86,8 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   rt.nav_path_init = Resolve(rt, tv.nav_path_init, "nav path init");
   rt.nav_path_solve = Resolve(rt, tv.nav_path_solve, "nav path solve");
   rt.nav_observer_release = Resolve(rt, tv.nav_observer_release, "nav observer release");
+  // Optional: sequence clip events. Unresolved only leaves DBH_CAP_SEQUENCE_EVENTS unset.
+  rt.seq_event_feed = Resolve(rt, tv.seq_event_feed, "seq event feed");
 
   // The hook layer needs the frame loop and the script-event primitive.
   return rt.frame_dispatcher != 0 && rt.send_event != 0;
