@@ -695,6 +695,14 @@ demo's: recognition of the two events, each link of the name chain on its own,
 the resident bit, truncation, the movie id, faults while reading and in a
 subscriber, and table capacity.
 
+Live (Steam demo, 2026-12-10), with a plugin subscribed: from the main menu
+into the first chapter (the lift intro, the landing, the hall, the mother, the
+fish tank), 247 clip starts were delivered, every one with its names and none
+unnamed, with no guard faults, warnings or errors. The sequence names are of
+the form `DETROIT_0101_HOSTAGE_sIntro` with clips such as
+`Performance_capture`. Ambient loops restart their clip about every half
+second, so a subscriber should expect many repeats of the same pair.
+
 ## 8. Mod loader and the `DBH` Lua surface
 
 Mods are loaded from `<game>\mods\*.lua` (one file = one mod, identified by the
