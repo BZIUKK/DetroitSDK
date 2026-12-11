@@ -20,6 +20,7 @@ add_executable(dbh_tests
   test_mod_message.cpp
   test_ui_subst.cpp
   test_ui_events.cpp
+  test_seq_events.cpp
   test_nav_query.cpp
   stubs.cpp
   ../src/DBHook/src/event/event_bus.cpp
@@ -36,6 +37,7 @@ add_executable(dbh_tests
   ../src/DBHook/src/plugin/mod_message.cpp
   ../src/DBHook/src/event/ui_subst.cpp
   ../src/DBHook/src/event/ui_events.cpp
+  ../src/DBHook/src/event/seq_events.cpp
   ../src/DBHook/src/nav/nav_query.cpp
 )
 

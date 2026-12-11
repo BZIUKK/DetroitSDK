@@ -159,6 +159,13 @@ struct TargetVersion {
   Anchor nav_path_solve;       // uint32_t* solve(void* ctx, uint32_t* status, void* path, int profile, int region)
   Anchor nav_observer_release; // void release(void* observer)
 
+  // --- Sequence clip events (seq_events) ------------------------------------
+  // StartMovie and StopMovie report every clip of a cinematic sequence to one
+  // function, the sequence event feed (feed, &movie->clip_handle, event name),
+  // which formats it for the Twitch integration and returns at once while that
+  // is off. Optional; demo-only for now. See docs/hooks.md S7.6.
+  Anchor seq_event_feed;  // void feed(void* twitch, uint32_t** handle, const char* event)
+
   // --- Phase 4 recon: named anchors for the live Lua surface --------------
   // The 83 named anchors (40 engine Lua C functions + 43
   // GAME_ENGINE_SERVICE CppCall targets) are *not* fields of this struct:

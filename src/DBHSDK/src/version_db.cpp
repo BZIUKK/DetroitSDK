@@ -162,6 +162,9 @@ constexpr TargetVersion kTargets[] = {
         {0, nullptr, 0},  // nav_path_solve
         {0, nullptr, 0},  // nav_observer_release
 
+        // Sequence clip events: not yet located on retail.
+        {0, nullptr, 0},  // seq_event_feed
+
         // --- Phase 4 recon named anchors moved to tools/recon_named_anchors.cpp
         // (tool-only; not part of DBHook.dll). ---
     },
@@ -315,6 +318,17 @@ constexpr TargetVersion kTargets[] = {
         // subject and frees the observer's list.
         {0x1ADFE0,
          "40 53 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 8B D9 48 8D 05 ?? ?? ?? ?? 48 89 01 48 8B 49 08",
+         0},
+
+        // --- Sequence clip events (optional; docs/hooks.md S7.6) -------------
+        // seq_event_feed FUN_140715de0(twitch, handle, event): called by
+        // StartMovie (call site 0x140824bd4, event "StartMovie") and StopMovie
+        // (0x14082601d, "StopMovie") with movie + 0xD0 as the handle, and by the
+        // action result reporter with other events. Returns at once unless
+        // twitch +0x1EC is set. 43-byte unique prefix, through that gate test.
+        {0x715DE0,
+         "4C 8B DC 57 48 81 EC 90 00 00 00 49 C7 43 98 FE FF FF FF 49 89 5B 10 49 89 6B 18 "
+         "49 89 73 20 49 8B E8 48 8B F1 8B 81 EC 01 00 00",
          0},
     },
 };

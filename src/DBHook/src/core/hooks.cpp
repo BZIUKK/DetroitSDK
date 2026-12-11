@@ -24,6 +24,7 @@
 #include "process_util.h"
 #include "provider.h"
 #include "script_trace.h"
+#include "seq_events.h"
 #include "seq_patch.h"
 #include "ui_events.h"
 #include "ui_subst.h"
@@ -557,6 +558,28 @@ bool InstallHooks(const Runtime& rt) {
     LogInfo("hooks: ui_events disabled (ui_events=0).");
   }
 
+  // Sequence clip events (optional, plain function-entry detour on an ordinary
+  // three-argument x64 call). Observes only; plugins subscribe after hooks
+  // install.
+  if (SeqEventsEnabled()) {
+    if (rt.seq_event_feed != 0) {
+      if (!HookInstall("seq_events", kHookSeqEvents, reinterpret_cast<void*>(rt.seq_event_feed),
+                       SeqEventsDetour(), SeqEventsTrampolineSlot())) {
+        LogWarn("hooks: optional seq_events detour failed: %s", LastHookError());
+        SeqEventsSetInstalled(false);
+      } else {
+        SeqEventsSetInstalled(true);
+        LogInfo("hooks: seq_events detour enabled (%zu subscriber(s)).",
+                SeqEventsSubscriberCount());
+      }
+    } else {
+      LogInfo("hooks: seq_events anchor not located for this build; sequence clip events "
+              "unavailable.");
+    }
+  } else {
+    LogInfo("hooks: seq_events disabled (seq_events=0).");
+  }
+
 #if defined(__GNUC__)
   // Optional too: the task and registrar events are extras, so a failure (or an
   // unresolved anchor) only logs.
@@ -656,7 +679,7 @@ void SetHookMask(unsigned mask) {
   const unsigned bits[] = {kHookFrameDispatcher, kHookFrameTask, kHookSendEvent,
                            kHookRegistrar,      kHookCppCall,     kHookLuaLoad,
                            kHookAudio,          kHookSeqPatch,    kHookUiSubst,
-                           kHookUiEvents};
+                           kHookUiEvents,       kHookSeqEvents};
   for (const unsigned bit : bits) {
     const bool want = (mask & bit) != 0;
     if (!HookSetEnabled(bit, want) && want) {
@@ -673,13 +696,14 @@ void SetHookMask(unsigned mask) {
   }
   LogInfo("hooks: mask 0x%x requested -> 0x%x applied "
           "(guard=%u dispatcher=%u task=%u send=%u registrar=%u cpp=%u scriptload=%u audio=%u "
-          "seqpatch=%u uisubst=%u uievents=%u)",
+          "seqpatch=%u uisubst=%u uievents=%u seqevents=%u)",
           mask, applied, (applied & kHookGuard) ? 1u : 0u,
           (applied & kHookFrameDispatcher) ? 1u : 0u, (applied & kHookFrameTask) ? 1u : 0u,
           (applied & kHookSendEvent) ? 1u : 0u, (applied & kHookRegistrar) ? 1u : 0u,
           (applied & kHookCppCall) ? 1u : 0u, (applied & kHookLuaLoad) ? 1u : 0u,
           (applied & kHookAudio) ? 1u : 0u, (applied & kHookSeqPatch) ? 1u : 0u,
-          (applied & kHookUiSubst) ? 1u : 0u, (applied & kHookUiEvents) ? 1u : 0u);
+          (applied & kHookUiSubst) ? 1u : 0u, (applied & kHookUiEvents) ? 1u : 0u,
+          (applied & kHookSeqEvents) ? 1u : 0u);
 }
 
 unsigned HookMask() {

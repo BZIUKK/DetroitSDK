@@ -95,7 +95,8 @@ enum {
   DBH_CAP_AUDIO = 1u << 3,
   DBH_CAP_GAME_VARS = 1u << 4,
   DBH_CAP_UI_FILES = 1u << 5, /* ui_file_filter_add can substitute UI files */
-  DBH_CAP_UI_EVENTS = 1u << 6 /* ui_event_subscribe receives movie events */
+  DBH_CAP_UI_EVENTS = 1u << 6, /* ui_event_subscribe receives movie events */
+  DBH_CAP_SEQUENCE_EVENTS = 1u << 7 /* sequence_event_subscribe receives clip events */
 };
 
 /* Provider return values (functions returning int). */
@@ -243,6 +244,38 @@ typedef struct DBH_UiEvent {
  * your own thread. */
 typedef void (*DBH_UiEventFn)(const DBH_UiEvent* ev, void* user);
 
+/* A clip ("movie") of a cinematic sequence started or stopped. Every
+ * cutscene, scripted scene and ambient loop is a named sequence whose named
+ * clips start and stop. Names are the engine's own strings, as stored in the
+ * sequence resources. Observed as the engine reports the clip; the engine plays it
+ * exactly as it would without DBHook. `names_known` is 0 when the clip's
+ * resource was not resident and its names could not be read without calling
+ * the engine; the event is still delivered, with empty names. */
+enum {
+  DBH_SEQUENCE_CLIP_START = 1,
+  DBH_SEQUENCE_CLIP_STOP = 2
+};
+
+#define DBH_SEQUENCE_NAME_MAX 160u
+#define DBH_SEQUENCE_CLIP_NAME_MAX 64u
+
+typedef struct DBH_SequenceEvent {
+  uint32_t struct_size; /* sizeof(DBH_SequenceEvent) as compiled into the host */
+  uint32_t kind;        /* DBH_SEQUENCE_CLIP_START or DBH_SEQUENCE_CLIP_STOP */
+  uint64_t movie;       /* the playing clip object; pairs a start with its stop.
+                           Objects are pooled: a later clip can reuse one. */
+  uint64_t sequence_number; /* 1, 2, ... per delivered event, process-wide */
+  uint32_t names_known; /* 1 when `sequence` and `clip` were read */
+  uint32_t reserved;
+  char sequence[DBH_SEQUENCE_NAME_MAX];   /* UTF-8, NUL-terminated, truncated */
+  char clip[DBH_SEQUENCE_CLIP_NAME_MAX];  /* UTF-8, NUL-terminated, truncated */
+} DBH_SequenceEvent;
+
+/* Called on the thread that runs the sequences (which may not be the game/Lua
+ * thread) while the engine starts or stops the clip, under the crash guard:
+ * copy what you need and return quickly; do slow work on your own thread. */
+typedef void (*DBH_SequenceEventFn)(const DBH_SequenceEvent* ev, void* user);
+
 /* Host services handed to the plugin. Calling any of these from an event
  * callback is allowed (publish/subscribe are reentrant). */
 typedef struct DBH_Api {
@@ -338,6 +371,14 @@ typedef struct DBH_Api {
   int (*ui_event_get_string)(const DBH_UiEvent* ev, const char* member, char* buf,
                              uint32_t capacity, uint32_t* out_len);
   int (*ui_event_get_number)(const DBH_UiEvent* ev, const char* member, double* out);
+
+  /* --- Sequence clip events (append-only; check struct_size) -------------
+   * Subscribe `fn` to every clip start and stop. Returns 1 on success; fails
+   * for a null fn, a duplicate (fn, user) pair or a full table. Works before
+   * the capability is live; callbacks run only while DBH_CAP_SEQUENCE_EVENTS
+   * is set. */
+  int (*sequence_event_subscribe)(DBH_SequenceEventFn fn, void* user);
+  int (*sequence_event_unsubscribe)(DBH_SequenceEventFn fn, void* user);
 } DBH_Api;
 
 /* In-process consumer entry point (not part of the plugin load path). Pass

@@ -15,6 +15,7 @@
 #include "guard.h"
 #include "log.h"
 #include "provider.h"
+#include "seq_events.h"
 #include "ui_events.h"
 #include "ui_subst.h"
 
@@ -159,6 +160,8 @@ const DBH_Api g_api = {
     &UiEventsUnsubscribe,
     &UiEventsGetString,
     &UiEventsGetNumber,
+    &SeqEventsSubscribe,
+    &SeqEventsUnsubscribe,
 };
 
 std::wstring FileNameOf(const std::wstring& path) {

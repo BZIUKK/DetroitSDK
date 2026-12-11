@@ -75,6 +75,7 @@ in [`status.md`](status.md).
 | 7 | SEQUENCE detours: read primitive `FUN_1405A8040` + `SEQ_CHK` handler `FUN_14071BA10` | `0x5A8040` / `0x71BA10` | function entry | mod-owned `DBH.Sequence` rules; both share hook bit 256 (`docs/sequence-patch.md`) |
 | 8 | `UI_MENU_RESOURCE` file add `FUN_140bbfff0` (demo RVA; not located on retail) | `0xBBFFF0` | function entry | plugin UI file filters (S7.3); hook bit 512 |
 | 9 | movie bridge `FunctionHandler::Call` `FUN_140bc8530` (demo RVA; not located on retail) | `0xBC8530` | function entry | plugin UI movie events (S7.4); hook bit 1024 |
+| 10 | sequence event feed `FUN_140715de0` (demo RVA; not located on retail) | `0x715DE0` | function entry | plugin sequence clip events (S7.6); hook bit 2048 |
 
 `CppCall` has no typed event, but it is **not counted-only**: the detour also
 drives the Lua bridge, game-state observer, script-path music filter, crash
@@ -103,7 +104,8 @@ Facts that shaped the design:
 Hook bits (used by `DBHook_SetHookMask` / `--hookmask`):
 `1` dispatcher, `2` task, `4` send, `8` registrar, `16` guard, `32` cpp-call,
 `64` script-load trace, `128` native audio post, `256` SEQUENCE detours, `512`
-UI file substitution (S7.3), `1024` UI movie events (S7.4). Bit
+UI file substitution (S7.3), `1024` UI movie events (S7.4), `2048` sequence
+clip events (S7.6). Bit
 `256` is installed by default when the anchors resolve; with no rules it is just
 a trampoline call, and mods can register `DBH.Sequence` rules later. Bit `128` is
 installed by default when the anchor resolves but stays **inert** until a mod
@@ -157,6 +159,7 @@ both are set, so a one-off run can override the file without editing it.
 | `ui_subst` | `DBH_UI_SUBST` | `1` | UI file substitution detour kill switch (`0` = not installed; S7.3) |
 | `ui_events` | `DBH_UI_EVENTS` | `1` | UI movie events detour kill switch (`0` = not installed; S7.4) |
 | `nav_query` | `DBH_NAV_QUERY` | `1` | navmesh route query (`0` = `DBH.Nav` unavailable; S7.5) |
+| `seq_events` | `DBH_SEQ_EVENTS` | `1` | sequence clip events detour kill switch (`0` = not installed; S7.6) |
 
 The file is `key = value`, one per line; `;` or `#` start a **whole-line**
 comment (inline `;` and `#` are data — the substitution rules use `;` as a
@@ -633,6 +636,72 @@ Connor's position, with no guard faults, warnings or errors.
 - The five profiles gave identical routes everywhere tried.
 - One query (profile 2) returned status 11 between two points the player had
   walked between. It was not reproduced.
+
+### 7.6 Sequence clip events (`DBH_CAP_SEQUENCE_EVENTS`, 0.14.11)
+
+A plugin can observe the engine starting and stopping the clips of cinematic
+sequences, with the sequence and clip names. Every cutscene, scripted scene
+and ambient loop is a named `SEQUENCE` whose named clips ("movies") start and
+stop. Plugins such as audio description need to know which cinematic is
+playing, including those with no dialogue.
+
+**Call path (demo).** StartMovie (the function that holds the call site
+`0x140824bd4`) and StopMovie (call site `0x14082601d`) both call the sequence
+event feed `FUN_140715de0(feed, handle, event)` with `handle = movie + 0xD0`
+and the event name `"StartMovie"` or `"StopMovie"`. The action result reporter
+calls the same feed with other event names. The feed formats a line for the
+Twitch integration and returns at once unless `feed + 0x1EC` is set, so it is
+called on every clip start and stop whether Twitch is on or not.
+`*handle` is a resource record. When bit 29 of the record's first dword is
+set, the clip object is at `record + 0x30`, the pointer StartMovie itself
+reads; otherwise the feed resolves the record through the engine's resource
+resolver. From the clip object the feed reads the clip name as
+`**(*(clip + 0x10) + 0x20)` and the sequence name as
+`**(*(*(clip + 0x1B8) + 0x10) + 0x20)`.
+
+**The detour.** `seq_events` hooks the feed's entry. With no subscriber it only
+calls the trampoline. Otherwise, for `"StartMovie"` and `"StopMovie"` only, it
+reads the two names with plain loads under the guard and offers a
+`DBH_SequenceEvent` to every subscriber in registration order: the kind
+(`DBH_SEQUENCE_CLIP_START` / `_STOP`), the movie object (to pair a start with
+its stop; objects are pooled), a process-wide sequence number, and the names
+copied into fixed arrays. It never calls the engine's resolver: a record
+without the resident bit is delivered with `names_known` 0 and empty names. A
+fault while reading also delivers the event unnamed. The original feed then
+runs with the same arguments, every time. A faulting subscriber is abandoned
+under the guard and later subscribers for that event are skipped. The first
+named delivery and the first unnamed one are logged.
+
+```c
+static void on_clip(const DBH_SequenceEvent* ev, void* user) {
+  if (ev->kind == DBH_SEQUENCE_CLIP_START && ev->names_known)
+    queue_for_my_thread(ev->sequence, ev->clip);  /* copy; work elsewhere */
+}
+/* in DBH_PluginInit, after checking api->struct_size >= DBH_API_CURRENT_SIZE:
+   api->sequence_event_subscribe(on_clip, NULL); */
+```
+
+Contract:
+
+- The callback runs on the thread that runs the sequences, while the engine
+  starts or stops the clip. Copy what you need and return quickly.
+- Names are the engine's own strings, truncated to 159 and 63 bytes.
+- `DBH_CAP_SEQUENCE_EVENTS` is set once the anchor (`seq_event_feed`) resolved
+  and the detour installed. It is in the demo entry and not yet located on
+  retail. Kill switch `seq_events=0`; hook bit 2048.
+
+`tests/test_seq_events.cpp` covers it with a fake resource laid out like the
+demo's: recognition of the two events, each link of the name chain on its own,
+the resident bit, truncation, the movie id, faults while reading and in a
+subscriber, and table capacity.
+
+Live (Steam demo, 2026-12-10), with a plugin subscribed: from the main menu
+into the first chapter (the lift intro, the landing, the hall, the mother, the
+fish tank), 247 clip starts were delivered, every one with its names and none
+unnamed, with no guard faults, warnings or errors. The sequence names are of
+the form `DETROIT_0101_HOSTAGE_sIntro` with clips such as
+`Performance_capture`. Ambient loops restart their clip about every half
+second, so a subscriber should expect many repeats of the same pair.
 
 ## 8. Mod loader and the `DBH` Lua surface
 

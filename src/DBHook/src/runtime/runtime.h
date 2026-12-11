@@ -74,6 +74,9 @@ struct Runtime {
   std::uintptr_t nav_path_init = 0;
   std::uintptr_t nav_path_solve = 0;
   std::uintptr_t nav_observer_release = 0;
+
+  // Sequence clip events (event/seq_events.h). Optional.
+  std::uintptr_t seq_event_feed = 0;
 };
 
 // Resolve every anchor for `tv` at `base`. Returns true when the two anchors
