@@ -20,7 +20,7 @@ own Luna scripts.
 
 ## Status
 
-- **Current build: DBH 0.14.6.** See [`docs/status.md`](docs/status.md) for the
+- **Current build: DBH 0.14.12.** See [`docs/status.md`](docs/status.md) for the
   phase table, open work and limitations; [`CHANGELOG.md`](CHANGELOG.md) has the
   release history.
 - Phases 0-3 (baseline, script model, injection, hook framework) are done and
