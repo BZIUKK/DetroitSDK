@@ -12,9 +12,10 @@
 # value; an inline `;` is data, not a comment.
 
 # --- Logging ----------------------------------------------------------------
-# error | warn | info | debug | trace  (or 0-4). `info` keeps startup, mod
-# loading, errors and shutdown. The category switches below are enough to see
-# their own output; `debug` adds internals that have no switch.
+# error | warn | info | debug | trace (or 0-4); `off` disables the log.
+# `info` keeps startup, mod loading, errors and shutdown. The category switches
+# below are enough to see their own output; `debug` adds internals that have no
+# switch.
 log_level=info
 
 # How long the log writer waits before flushing an idle buffer, in ms.
@@ -44,8 +45,9 @@ perf_log=0
 
 # Optional hook bitmask for bisecting overhead at runtime. Unset keeps the
 # normal installed set. Bits: 1=frame dispatcher, 2=task, 4=send-event,
-# 8=registrar, 16=guard, 32=CppCall, 64=lua_load, 128=audio, 256=seqpatch.
-# hook_mask=0xBF
+# 8=registrar, 16=guard, 32=CppCall, 64=lua_load, 128=audio, 256=seqpatch,
+# 512=ui_subst, 1024=ui_events, 2048=seq_events.
+# hook_mask=0xFFF
 
 # --- Scripts ----------------------------------------------------------------
 # Log every named script the engine loads through lua_load. Off by default;
@@ -65,9 +67,9 @@ script_subst=
 # Install the SEQUENCE (type 0x10C0) load-path detours. This is a kill switch:
 # 1 = detours installed even with zero rules (a mod can register rules later,
 # ~6 ns per stream read with no rules); 0 = no SEQUENCE detours at all.
-# There is no builtin rule since 0.13.0: the Police Works THANKS fix ships as a
-# mod (`DBH.Sequence.Patch`) and can be turned off like any other mod. Nothing
-# is written to disk; the archives stay untouched.
+# There is no builtin rule since 0.13.0: rules are mod-owned and released when
+# the owning mod unloads. Nothing is written to disk; the archives stay
+# untouched.
 seq_patch=1
 
 # Extra SEQUENCE pattern rules for mod authors, `from=to` hex byte pairs,
@@ -90,3 +92,22 @@ mod_poll_ms=1500
 # --- Audio ------------------------------------------------------------------
 # Install the native audio-post hook (inert until a mod blocks an event).
 audio_hook=1
+
+# --- UI, nav and events -----------------------------------------------------
+# Optional UI/navigation/event features. Each is enabled by default; set it to
+# 0 to disable it. The detours install only when their anchors resolve in the
+# running build. All four are currently demo-only: the retail build does not
+# locate their anchors.
+
+# UI_MENU_RESOURCE file substitution (plugin UI file filters).
+ui_subst=1
+
+# UI movie events (plugin Scaleform movie-event subscribers).
+ui_events=1
+
+# Navmesh route query for Lua (DBH.Nav). This is an engine call, not a detour;
+# 0 makes DBH.Nav unavailable for the session.
+nav_query=1
+
+# Sequence clip start/stop events (plugin sequence-event subscribers).
+seq_events=1
