@@ -412,6 +412,35 @@ bool InstallHooks(const Runtime& rt) {
   bool ok = true;
   LogInfo("hooks: installing detours ...");
 
+  // UI_MENU_RESOURCE file substitution (optional, plain function-entry detour,
+  // MSVC-safe). Installed whenever its anchors resolve and the kill switch
+  // allows it: plugins register filters after hooks install. Installed first:
+  // the engine loads its boot movies while the other hooks go in, and the
+  // detour holds a file offered before plugins load (UiSubstAwaitPlugins).
+  if (UiSubstEnabled()) {
+    if (rt.ui_file_add != 0 && rt.engine_alloc != 0 && rt.engine_free != 0 &&
+        rt.engine_allocator != 0) {
+      UiSubstEngine engine;
+      engine.alloc = reinterpret_cast<UiEngineAllocFn>(rt.engine_alloc);
+      engine.free = reinterpret_cast<UiEngineFreeFn>(rt.engine_free);
+      engine.allocator_global = reinterpret_cast<void* const*>(rt.engine_allocator);
+      UiSubstConfigure(engine);
+      if (!HookInstall("ui_subst", kHookUiSubst, reinterpret_cast<void*>(rt.ui_file_add),
+                       UiSubstDetour(), UiSubstTrampolineSlot())) {
+        LogWarn("hooks: optional ui_subst detour failed: %s", LastHookError());
+        UiSubstSetInstalled(false);
+      } else {
+        UiSubstSetInstalled(true);
+        LogInfo("hooks: ui_subst detour enabled (%zu filter(s)).", UiSubstFilterCount());
+      }
+    } else {
+      LogInfo("hooks: ui_subst anchors not located for this build; UI file substitution "
+              "unavailable.");
+    }
+  } else {
+    LogInfo("hooks: ui_subst disabled (ui_subst=0).");
+  }
+
   if (rt.frame_dispatcher != 0) {
     if (!HookInstall("frame_dispatcher", kHookFrameDispatcher,
                      reinterpret_cast<void*>(rt.frame_dispatcher),
@@ -506,33 +535,6 @@ bool InstallHooks(const Runtime& rt) {
     }
   } else {
     LogInfo("hooks: seq_patch disabled (seq_patch=0).");
-  }
-
-  // UI_MENU_RESOURCE file substitution (optional, plain function-entry detour,
-  // MSVC-safe). Installed whenever its anchors resolve and the kill switch
-  // allows it: plugins register filters after hooks install.
-  if (UiSubstEnabled()) {
-    if (rt.ui_file_add != 0 && rt.engine_alloc != 0 && rt.engine_free != 0 &&
-        rt.engine_allocator != 0) {
-      UiSubstEngine engine;
-      engine.alloc = reinterpret_cast<UiEngineAllocFn>(rt.engine_alloc);
-      engine.free = reinterpret_cast<UiEngineFreeFn>(rt.engine_free);
-      engine.allocator_global = reinterpret_cast<void* const*>(rt.engine_allocator);
-      UiSubstConfigure(engine);
-      if (!HookInstall("ui_subst", kHookUiSubst, reinterpret_cast<void*>(rt.ui_file_add),
-                       UiSubstDetour(), UiSubstTrampolineSlot())) {
-        LogWarn("hooks: optional ui_subst detour failed: %s", LastHookError());
-        UiSubstSetInstalled(false);
-      } else {
-        UiSubstSetInstalled(true);
-        LogInfo("hooks: ui_subst detour enabled (%zu filter(s)).", UiSubstFilterCount());
-      }
-    } else {
-      LogInfo("hooks: ui_subst anchors not located for this build; UI file substitution "
-              "unavailable.");
-    }
-  } else {
-    LogInfo("hooks: ui_subst disabled (ui_subst=0).");
   }
 
   // UI movie events (optional, plain function-entry detour on a __thiscall

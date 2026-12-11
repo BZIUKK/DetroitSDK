@@ -444,6 +444,13 @@ to `FUN_140bbfff0` is the length it sees. The options (`fileID` 217) and demo
 main menu (`fileID` 218) containers parse exactly to their last byte with this
 layout.
 
+**Startup.** `ui_subst` is the first detour installed. The engine loads its
+boot movies on a loader thread while DBHook starts, and plugins register their
+filters only after every hook is in, so until the host finishes loading
+plugins the detour holds an offered file (at most `kUiSubstStartupWaitMs`,
+5 s, logged once) and then offers it to whatever filters registered. Without
+this, a movie loaded in that gap was never offered to any plugin.
+
 **The detour.** `ui_subst` hooks `FUN_140bbfff0`. With no filter registered it
 only calls the trampoline. Otherwise it offers the file (`DBH_UiFile`: name,
 size, read-only data) to each filter in registration order. The first filter

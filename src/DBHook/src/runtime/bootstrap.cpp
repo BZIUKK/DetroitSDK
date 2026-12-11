@@ -20,6 +20,7 @@
 #include "process_util.h"
 #include "provider.h"
 #include "runtime.h"
+#include "ui_subst.h"
 
 namespace dbh {
 namespace {
@@ -56,6 +57,8 @@ void ShutdownLocked() {
   // Order matters: stop producing first (RemoveHooks), then stop delivering
   // (EventsBeginShutdown), then tear down the consumers. An in-flight detour
   // that already entered cannot reach a plugin whose shutdown callback has run.
+  // Release any loader thread held for plugins before the detours go.
+  UiSubstSetPluginsReady();
   RemoveHooks();
   EventsBeginShutdown();
   PluginHostShutdown();
@@ -201,6 +204,8 @@ void Bootstrap(HMODULE self) {
   if (!PluginHostInit(self)) {
     LogWarn("bootstrap: plugin host unavailable; continuing without plugins.");
   }
+  // Plugins have registered their UI file filters: release held boot movies.
+  UiSubstSetPluginsReady();
   if (stop_requested()) return;
 
   // Optional 1 Hz liveness signal. Off by default: it costs a thread plus a

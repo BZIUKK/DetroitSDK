@@ -1,6 +1,8 @@
 #include "ui_subst.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 
@@ -32,6 +34,11 @@ std::atomic<std::uint64_t> g_replaced{0};
 
 void* g_trampoline = nullptr;
 
+std::mutex g_ready_mutex;
+std::condition_variable g_ready_cv;
+std::atomic<bool> g_plugins_ready{false};
+std::atomic<bool> g_wait_logged{false};
+
 struct FilterCall {
   Filter filter;
   const DBH_UiFile* file;
@@ -56,6 +63,22 @@ using UiFileAddFn = void* (*)(void* resource, const void* name, std::uint32_t si
 // The callers ignore the return value; it is forwarded unchanged regardless.
 void* DetourUiFileAdd(void* resource, const void* name, std::uint32_t size,
                                  std::uint8_t* data) {
+  if (!g_plugins_ready.load(std::memory_order_acquire) && UiSubstAvailable() &&
+      data != nullptr && name != nullptr) {
+    const auto start = std::chrono::steady_clock::now();
+    const bool ready = UiSubstAwaitPlugins(kUiSubstStartupWaitMs);
+    if (!g_wait_logged.exchange(true)) {
+      const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - start)
+                               .count();
+      if (ready) {
+        LogInfo("ui_subst: held a startup file %lld ms until plugins loaded.", ms);
+      } else {
+        LogWarn("ui_subst: plugins still loading after %lld ms; startup files go on unfiltered.",
+                ms);
+      }
+    }
+  }
   if (g_filter_count_relaxed.load(std::memory_order_acquire) != 0 && UiSubstAvailable() &&
       data != nullptr && name != nullptr) {
     std::uintptr_t chars = 0;
@@ -66,6 +89,23 @@ void* DetourUiFileAdd(void* resource, const void* name, std::uint32_t size,
 }
 
 }  // namespace
+
+void UiSubstSetPluginsReady() {
+  {
+    std::lock_guard<std::mutex> lock(g_ready_mutex);
+    g_plugins_ready.store(true, std::memory_order_release);
+  }
+  g_ready_cv.notify_all();
+}
+
+bool UiSubstPluginsReady() { return g_plugins_ready.load(std::memory_order_acquire); }
+
+bool UiSubstAwaitPlugins(std::uint32_t timeout_ms) {
+  std::unique_lock<std::mutex> lock(g_ready_mutex);
+  return g_ready_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [] {
+    return g_plugins_ready.load(std::memory_order_acquire);
+  });
+}
 
 bool UiSubstEnabled() { return ConfigGetBool("ui_subst", "DBH_UI_SUBST", true); }
 
