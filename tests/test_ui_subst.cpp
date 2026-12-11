@@ -3,6 +3,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <chrono>
+#include <thread>
 
 #include "check.h"
 #include "dbh/plugin_api.h"
@@ -256,6 +258,23 @@ void RunUiSubstTests() {
     CHECK_EQ(UiSubstRemoveFilter(&Observe, &many[i]), 1);
   }
   CHECK_EQ(UiSubstFilterCount(), std::size_t{0});
+
+  // Startup gate: before plugins are marked ready a wait times out; another
+  // thread marking them ready releases a waiter; afterwards it returns at once.
+  CHECK(!UiSubstPluginsReady());
+  CHECK(!UiSubstAwaitPlugins(20));
+  {
+    std::thread releaser([] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      UiSubstSetPluginsReady();
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(UiSubstAwaitPlugins(kUiSubstStartupWaitMs));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(kUiSubstStartupWaitMs));
+    releaser.join();
+  }
+  CHECK(UiSubstPluginsReady());
+  CHECK(UiSubstAwaitPlugins(0));
 
   // Leave the module unavailable for any later test.
   UiSubstSetInstalled(false);

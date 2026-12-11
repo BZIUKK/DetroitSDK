@@ -5,6 +5,19 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **Unreleased** — **UI file substitution: no lost boot movies.** The engine
+  loads some movies once at startup (subtitles, tutorial, gauges, action
+  prompts) on its own loader thread while DBHook is still starting. Hooks
+  install before plugins load, so a movie offered in that gap passed through
+  with no filter registered, and the plugin never saw it for the rest of the
+  session; it was a race lost in some launches and won by milliseconds in
+  others. The `ui_subst` detour now installs first, and until the host has
+  loaded its plugins it holds an offered file (at most
+  `kUiSubstStartupWaitMs`, 5 s) before offering it to the filters. The host
+  releases it after plugin loading, and on shutdown before the detours are
+  removed. The first hold is logged once. `tests/test_ui_subst.cpp` covers
+  the gate. See [`docs/hooks.md`](docs/hooks.md) S7.3.
+
 - **0.14.10** — **UI movie events (`DBH_CAP_UI_EVENTS`, demo).** Movies tell
   the engine about user actions with `QDF_SendEvent(name, data)`, but Lua only
   sees those of movies a Lua UI controller owns. Natively owned movies

@@ -58,6 +58,17 @@ enum class UiSubstResult {
 // Offer one file to the filters. `name` may be null (offered as "").
 UiSubstResult UiSubstOffer(const char* name, std::uint8_t** data, std::uint32_t* size);
 
+// Startup gate. Hooks install before plugins load, and the engine loads its
+// boot movies (tutorial, gauges) on another thread meanwhile: a movie offered
+// in that gap would pass unchanged with no filter to see it. Until the host
+// marks plugin loading finished, the detour holds such a file for at most
+// kUiSubstStartupWaitMs, then offers it to whatever registered.
+constexpr std::uint32_t kUiSubstStartupWaitMs = 5000;
+void UiSubstSetPluginsReady();
+bool UiSubstPluginsReady();
+// Wait until plugins are ready or `timeout_ms` passes; true when ready.
+bool UiSubstAwaitPlugins(std::uint32_t timeout_ms);
+
 std::uint64_t UiSubstOfferCount();
 std::uint64_t UiSubstReplaceCount();
 
