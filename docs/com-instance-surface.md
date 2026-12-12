@@ -151,17 +151,17 @@ different native function per returned class.
 | Registrar | Class | Class ID | Handler |
 |---|---|---:|---:|
 | `FUN_14029C070` | `PARTICLE_COLLIDER` | `0x088E` | `0x14029D6D0` |
-| `FUN_14029F360` | *unattributed* | | `0x1402AA380` |
-| `FUN_14070D170` | *unattributed* | | `0x14070EC10` |
-| `FUN_14075FB10` | *unattributed* | | `0x140760400` |
+| `FUN_14029F360` | `PARTICLE_EMITTER` | `0x07E3` | `0x1402AA380` |
+| `FUN_14070D170` | `SCRIPT_WIND` | `0x11BC` | `0x14070EC10` |
+| `FUN_14075FB10` | `PREDICT_MOTION_TARGET_CONTAINER` | `0x101B` | `0x140760400` |
 | `FUN_1407BD790` | `GAME_MANAGER` | `0x1078` | `0x1407C2A90` |
-| `FUN_140878D00` | *unattributed* | | `0x140879580` |
-| `FUN_1408C8010` | *unattributed* | | `0x1408C93B0` |
-| `FUN_1409499F0` | *unattributed* | | `0x140949BA0` |
-| `FUN_1409EB550` | *unattributed* | | `0x1409EBEC0` |
-| `FUN_140AA14F0` | *unattributed* | | `0x140AA2160` |
+| `FUN_140878D00` | `ACTION3D_CONTEXT` | `0x1228` | `0x140879580` |
+| `FUN_1408C8010` | `SCRIPT_ZONE` | `0x0FC5` | `0x1408C93B0` |
+| `FUN_1409499F0` | `PLAYER_DEVICE_ABC` | `0x123F` | `0x140949BA0` |
+| `FUN_1409EB550` | `CAMERA_POI_CONTAINER` | `0x0FCD` | `0x1409EBEC0` |
+| `FUN_140AA14F0` | `OBSTACLE_CORRECTION` | `0x11D9` | `0x140AA2160` |
 | `FUN_140B3DD80` | `RETICLE` | `0x0FFE` | `0x140B3E5E0` |
-| `FUN_140CBFA30` | *unattributed* | | `0x140CC12F0` |
+| `FUN_140CBFA30` | `TRAFFIC_MANAGER` | `0x109F` | `0x140CC12F0` |
 
 The other high-volume names resolve the same way:
 
@@ -257,10 +257,28 @@ registry), `0x000B` = bool, `0x000D` = vector, `0x000E` = float, `0x0010` =
 string. This is independent confirmation that `0x0FE8` is a real class ID, not a
 probe artefact.
 
-Registrar-to-class attribution is incomplete: 9 of the 12 `SetActive` registrars
-and several others are still *unattributed*. There are three class initializers,
+Registrar-to-class attribution is now mechanical and complete for the sweep: take
+the registrar's xrefs, resolve each to its containing procedure (the factory),
+and read the `FUN_140588FB0` / `FUN_140557E60` / `FUN_140588E20` call inside it,
+which carries the class name and 16-bit ID. There are three class initializers,
 not one — `FUN_140588FB0` (486 xrefs), `FUN_140557E60` (59) and `FUN_140588E20`
-(539) — so the 476-entry `FUN_140588FB0` table does not name every class.
+(539) — so the 476-entry `FUN_140588FB0` table alone does not name every class.
+This resolved all twelve `SetActive` registrars and 47 of the 56 registrars
+reached by `Pause`, `Resume` and `Stop`. The nine that stay unnamed are
+base/attribute registrars invoked from shared setup functions rather than from a
+single class factory: `FUN_1404B8C80`, `FUN_1405D5DF0`, `FUN_1405DBD70`,
+`FUN_140AA3B50`, `FUN_140F95C00`, `FUN_14048ACA0`, `FUN_1404EA140`,
+`FUN_140725210`, `FUN_14094FF40`.
+
+The `Pause`/`Resume`/`Stop` group is the controller lifecycle trio, and the same
+name resolves to a different handler in each controller class, e.g.
+`SCRIPT_DELAY` `FUN_140704300` -> `0x1407048A0` (`Pause`), `SCRIPT_TIMER`
+`FUN_140704C40` -> `0x140705DA0`, `SEQUENCE_CONTROLLER_PLAY` `FUN_140710C10` ->
+`0x140712770`, `VIDEO_CONTROLLER` `FUN_14095BDD0` -> `0x14095B410`,
+`WALLCLIMB_GOTO_CONTROLLER` `FUN_1409269E0` -> `0x140927150`, `STORYBOARD`
+`FUN_140A0B080` -> `0x140A0C5A0`, `ENGINE_TEXTURE_VIDEO` `FUN_14025B2E0` ->
+`0x14025C1A0`, `COM_VIDEO_INSTANCE` `FUN_140BDA930` -> `0x140BDACA0`,
+`VARIABLE_CONNECTOR_CONTROLLER` `FUN_1404D9400` -> `0x1404DA0F0`.
 
 The `GAME_MANAGER` map above is the proof of the pattern, not the full
 1,416-method map.
@@ -438,10 +456,11 @@ The object-component accessor remains `GetCI`.
   `FUN_1405D5DF0`, `FUN_1405DBD70`, `FUN_140725210`, `FUN_14094FF40`,
   `FUN_140F95C00`. They load the name address without a `LEA RCX` immediately
   before the descriptor call.
-- Registrar-to-class attribution is partial. Nine of the twelve `SetActive`
-  registrars and several others have no class name yet, because there are three
-  class initializers (`FUN_140588FB0`, `FUN_140557E60`, `FUN_140588E20`) and only
-  the first has been swept.
+- Registrar-to-class attribution uses the registrar's xrefs -> containing
+  factory -> `FUN_140588FB0`/`FUN_140557E60`/`FUN_140588E20` name+ID call. All
+  twelve `SetActive` registrars and 47 of 56 `Pause`/`Resume`/`Stop` registrars
+  are named; the remaining nine are base/attribute registrars with no single
+  factory.
 - `WatchEntityWithParams` (1,020 sites) and `SetLocalOffset` (296 sites) register
   one descriptor per accepted argument type, so their native side is a typed
   overload set dispatched by the shared accessor rather than one handler RVA.
