@@ -187,6 +187,24 @@ The other high-volume names resolve the same way:
 handlers respectively, spread across the controller and movie registrars, and
 are tabulated in `out/ci_top_handlers.tsv` rather than inlined here.
 
+The three other high-volume short names resolve too, but they need byte search
+rather than string search: `search_strings` returns nothing for names shorter
+than five characters, so `Show`, `Hide` and `Stop` have to be found with a
+NUL-terminated byte pattern. Each has exactly one real string start:
+
+| Method | Sites | Registrars | Methods | Handler example |
+|---|---:|---:|---:|---|
+| `Show` | 3,556 | 8 | 5 | `SCRIPT_ENTITY_ABC` -> `0x1408A4DB0` |
+| `Hide` | 3,220 | 7 | 4 | `SCRIPT_ENTITY_ABC` -> `0x1408A4C10` |
+| `Stop` | 242 | 49 | 41 | `FUN_14025B2E0` -> `0x14025C360` |
+
+`Show`/`Hide` are the entity visibility pair and are registered side by side on
+`SCRIPT_ENTITY_ABC` (`0x1408A4DB0` / `0x1408A4C10`) and on
+`CAMERA_SYSTEM_BANK` (`0x140B1D540` / `0x140B1D6E0`). `Stop` is a controller
+primitive with 41 per-class handlers spread across the controller registrars.
+Seven `Stop` registrars still parse as `no-name`; they load the name address
+somewhere other than a `LEA RCX` immediately before the descriptor call.
+
 Two high-volume names, `WatchEntityWithParams` (1,020) and `SetLocalOffset`
 (296), appear in a controller registrar but only as a typed property descriptor
 in the parsing pass, not as a registered method; their Lua call sites may target
@@ -367,8 +385,15 @@ The object-component accessor remains `GetCI`.
 - 10 factory xrefs are indirect/dynamic and still unnamed.
 - The 2,593 `FUN_140558350` registration xrefs are grouped into 315 registrar
   functions (2,592 covered). `GAME_MANAGER` is parsed exhaustively; the scoped
-  pass parses the registrars reached by the twenty highest-volume CI method
-  names. The remaining registrars and Lua-visible arity are pending.
+  pass parses the registrars reached by the twenty-three highest-volume CI method
+  names, including the short names `Show`, `Hide` and `Stop`. The remaining
+  registrars and Lua-visible arity are pending.
+- `search_strings` returns no hits for names shorter than five characters; use
+  a NUL-terminated `search_bytes` pattern for names such as `Show`/`Hide`/`Stop`.
+- Seven `Stop` registrars parse as `no-name`: `FUN_14048ACA0`, `FUN_1404EA140`,
+  `FUN_1405D5DF0`, `FUN_1405DBD70`, `FUN_140725210`, `FUN_14094FF40`,
+  `FUN_140F95C00`. They load the name address without a `LEA RCX` immediately
+  before the descriptor call.
 - Registrar-to-class attribution is partial. Nine of the twelve `SetActive`
   registrars and several others have no class name yet, because there are three
   class initializers (`FUN_140588FB0`, `FUN_140557E60`, `FUN_140588E20`) and only
