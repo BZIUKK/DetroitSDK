@@ -77,6 +77,55 @@ scripts prove this, e.g. `GM_fMindPalace.lua` uses `4268` (`0x10AC`,
 `GetType()` and `_nType` agree on every observed class. `GetID()` is `-1` for
 controllers and negative for the direct interfaces, so it is not a class ID.
 
+## Method registration and handler RVAs
+
+The `obj[0x40]` array is allocated by `FUN_140588fb0`, but it is filled by
+per-class registration functions. The `GAME_MANAGER` registrar is
+`FUN_1407BD790` (`0x1407BD790-0x1407C1268`, 15,065 bytes). It creates 130
+method/property descriptors; 76 are methods with a handler:
+
+```text
+LEA RCX, [name]        ; method name
+CALL 0x140565F50       ; create descriptor
+LEA R9,  [handler]     ; native handler
+...
+CALL 0x140558350       ; register method
+```
+
+The remaining descriptors are properties registered through
+`FUN_1405665B0` plus a getter (`FUN_140566090`) or setter (`FUN_140565FE0`),
+so they have no per-method handler.
+
+Representative `GAME_MANAGER` handlers:
+
+| Method | Handler RVA |
+|---|---:|
+| `PauseGame` | `0x1407C1CB0` |
+| `ResumeGame` | `0x1407C2040` |
+| `Pause_Internal` | `0x1407C1EA0` |
+| `Resume_Internal` | `0x1407C2230` |
+| `SwitchPauseGame` | `0x1407C23D0` |
+| `SetActive` | `0x1407C2A90` |
+| `LockFrameRate` | `0x1407C3370` |
+| `UnlockFrameRate` | `0x1407C3490` |
+| `RunLuaFile` | `0x1407C3E50` |
+| `FrameRecorderStart` | `0x1407BD2A0` |
+| `FrameRecorderSnapshot` | `0x1407BD3D0` |
+| `FrameRecorderJSONSnapshot` | `0x1407BD500` |
+| `FrameRecorderStop` | `0x1407BD630` |
+| `AddBigFile` | `0x1407C9500` |
+| `RemoveBigFile` | `0x1407C9670` |
+
+`PauseGame`'s handler calls `FUN_1405665B0(0x1078)` (the `GAME_MANAGER` class
+ID) and checks the class object's vtable at `+0x50`, confirming the method
+belongs to `GAME_MANAGER`. It takes only the receiver context in the pseudocode;
+the Lua-visible arity still needs call-site confirmation.
+
+The registrar is not unique: `FUN_140558350` has 2,593 registration xrefs.
+Extracting every class requires grouping those xrefs by containing registrar
+function and associating each registrar with its class ID. The `GAME_MANAGER`
+map above is the proof of the pattern, not the full 1,416-method map.
+
 ## Direct `GetCI` interfaces
 
 These are the five interfaces reached by `CppCall(<GO_*>, "GetCI")` in the
@@ -238,8 +287,9 @@ The object-component accessor remains `GetCI`.
 
 - `0x0FE8` (`AdMagazineHide`) is absent from the 476 parsed factory entries.
 - 10 factory xrefs are indirect/dynamic and still unnamed.
-- Method handler RVAs and arity are not yet extracted from the `obj[0x40]`
-  method arrays.
+- The `GAME_MANAGER` handler map is extracted as a proof of the registration
+  pattern. The remaining classes and Lua-visible arity are still pending; the
+  registrar `FUN_140558350` has 2,593 call sites to group.
 - The live probe covers 66 of 486 registered classes. The remaining classes are
   scene-specific; the static registry is the path to naming them.
 - `FUN_140588fb0` names and IDs are not yet committed as a table file; they can
