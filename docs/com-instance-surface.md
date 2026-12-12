@@ -227,6 +227,36 @@ overload set rather than one RVA.
 owns most of the motion-graph, shader-controller and FX methods that scripts call
 on a character.
 
+### Full maps for the two entity classes
+
+Because those two registrars carry most of the entity surface, both were parsed
+end to end instead of just for the top names:
+
+| Class | Class ID | Registrar | Descriptors | Methods | Overload sets |
+|---|---:|---|---:|---:|---:|
+| `CHARACTER` | `0x0FA6` | `FUN_140749A00` | 107 | **74** | 15 |
+| `SCRIPT_ENTITY_ABC` | `0x0FDA` | `FUN_1408A0ED0` | 139 | **115** | 18 |
+
+Representative `CHARACTER` handlers: `Init` `0x140750030`, `SetCatalog`
+`0x140752B20`, `SetNullCatalog` `0x140752F30`, `GetCatalog` `0x1407532F0`,
+`AttachObjectToBodyNode` `0x1407503F0`, `DetachObjectFromBodyNode`
+`0x1407515F0`.
+
+Representative `SCRIPT_ENTITY_ABC` handlers: `GetNode` `0x1408A5FB0`,
+`SetEntity` `0x1408A6150`, `SetPosition` `0x1408A6330` (three overloads),
+`SetOrientation` `0x1408A6530`, `SetCurrentFrame` `0x1408A6800`, `IsPlaying`
+`0x1408A73C0`, `PauseAnim` `0x1408A7860`, `ResumeAnim` `0x1408A7A10`,
+`TeleportToAddress` `0x1408A7BC0`.
+
+The property `type` column is a value type, not a size. It reuses the same class
+IDs as the registry for object references and a small primitive range for the
+scalars, e.g. `GetCatalog` -> `0x0003` (`CATALOG`), `SetEntity` -> `0x07D6`
+(`ENTITY_ABC`), `DetachObjectFromBodyNode` -> `0x0FA5` (`SCRIPT_OBJECT`),
+`TeleportToAddress` -> `0x0FE8` (the class that is still missing from the parsed
+registry), `0x000B` = bool, `0x000D` = vector, `0x000E` = float, `0x0010` =
+string. This is independent confirmation that `0x0FE8` is a real class ID, not a
+probe artefact.
+
 Registrar-to-class attribution is incomplete: 9 of the 12 `SetActive` registrars
 and several others are still *unattributed*. There are three class initializers,
 not one — `FUN_140588FB0` (486 xrefs), `FUN_140557E60` (59) and `FUN_140588E20`
@@ -397,10 +427,11 @@ The object-component accessor remains `GetCI`.
 - `0x0FE8` (`AdMagazineHide`) is absent from the 476 parsed factory entries.
 - 10 factory xrefs are indirect/dynamic and still unnamed.
 - The 2,593 `FUN_140558350` registration xrefs are grouped into 315 registrar
-  functions (2,592 covered). `GAME_MANAGER` is parsed exhaustively; the scoped
-  pass parses the registrars reached by the twenty-three highest-volume CI method
-  names, including the short names `Show`, `Hide` and `Stop`. The remaining
-  registrars and Lua-visible arity are pending.
+  functions (2,592 covered). `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC`
+  are parsed exhaustively; the scoped pass also parses the registrars reached by
+  the twenty-three highest-volume CI method names, including the short names
+  `Show`, `Hide` and `Stop`. The remaining registrars and Lua-visible arity are
+  pending.
 - `search_strings` returns no hits for names shorter than five characters; use
   a NUL-terminated `search_bytes` pattern for names such as `Show`/`Hide`/`Stop`.
 - Seven `Stop` registrars parse as `no-name`: `FUN_14048ACA0`, `FUN_1404EA140`,
@@ -411,9 +442,9 @@ The object-component accessor remains `GetCI`.
   registrars and several others have no class name yet, because there are three
   class initializers (`FUN_140588FB0`, `FUN_140557E60`, `FUN_140588E20`) and only
   the first has been swept.
-- `WatchEntityWithParams` (1,020 sites) and `SetLocalOffset` (296 sites) parse as
-  typed properties in the reached registrar; their registered method handler is
-  in a registrar that is not yet attributed.
+- `WatchEntityWithParams` (1,020 sites) and `SetLocalOffset` (296 sites) register
+  one descriptor per accepted argument type, so their native side is a typed
+  overload set dispatched by the shared accessor rather than one handler RVA.
 - Arity is taken from the static call census (`nargs` in `out/ci_calls.tsv`), not
   from the native handler signatures. Handlers receive a dispatch context, so
   their C prototype does not state the Lua argument count.
