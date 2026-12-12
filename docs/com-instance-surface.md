@@ -92,9 +92,11 @@ LEA R9,  [handler]     ; native handler
 CALL 0x140558350       ; register method
 ```
 
-The remaining descriptors are properties registered through
+The remaining descriptors are variables/properties registered through
 `FUN_1405665B0` plus a getter (`FUN_140566090`) or setter (`FUN_140565FE0`),
-so they have no per-method handler.
+so they have no per-method handler. A name registered repeatedly with different
+type IDs is a typed overload set: the shared accessor dispatches on the argument
+type instead of a per-method function pointer.
 
 Representative `GAME_MANAGER` handlers:
 
@@ -209,9 +211,17 @@ somewhere other than a `LEA RCX` immediately before the descriptor call.
 is why its 200 script sites fan out over 111 registrars.
 
 Two high-volume names, `WatchEntityWithParams` (1,020) and `SetLocalOffset`
-(296), appear in a controller registrar but only as a typed property descriptor
-in the parsing pass, not as a registered method; their Lua call sites may target
-a class whose registrar is one of the unattributed ones.
+(296), register no single handler at all. Their registrar creates one descriptor
+and then registers the same name repeatedly as typed overloads through the
+shared setter `FUN_140565FE0`, with type IDs such as `0xFDA`, `0x0B` and `0x0D`:
+
+```text
+LEA RCX, [name] -> CALL 0x140565F50
+  -> MOV ECX, type -> CALL 0x1405665B0 -> CALL 0x140565FE0   (repeated)
+```
+
+The native side dispatches these by argument type, so their "handler" is an
+overload set rather than one RVA.
 
 `SCRIPT_ENTITY_ABC` (`FUN_1408A0ED0`) dominates the entity-facing surface: it
 owns most of the motion-graph, shader-controller and FX methods that scripts call
