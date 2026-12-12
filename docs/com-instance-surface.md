@@ -122,9 +122,18 @@ belongs to `GAME_MANAGER`. It takes only the receiver context in the pseudocode;
 the Lua-visible arity still needs call-site confirmation.
 
 The registrar is not unique: `FUN_140558350` has 2,593 registration xrefs.
-Extracting every class requires grouping those xrefs by containing registrar
-function and associating each registrar with its class ID. The `GAME_MANAGER`
-map above is the proof of the pattern, not the full 1,416-method map.
+A sequential sweep resolved 2,592 of them to **315 distinct registrar
+functions**; one xref remains unresolved. The sample is consistent with one
+registrar per class, and `FUN_1407BD790` is one of the 315. The grouping stage
+is complete; the remaining work is mechanical:
+
+1. Parse each registrar for the `LEA RCX,[name]` -> `CALL 0x140565F50` ->
+   `LEA R9,[handler]` -> `CALL 0x140558350` triples.
+2. Read the name strings and join the handlers to the runtime metatable names.
+3. Associate each registrar with its class ID/name.
+
+The `GAME_MANAGER` map above is the proof of the pattern, not the full
+1,416-method map.
 
 ## Direct `GetCI` interfaces
 
@@ -287,9 +296,9 @@ The object-component accessor remains `GetCI`.
 
 - `0x0FE8` (`AdMagazineHide`) is absent from the 476 parsed factory entries.
 - 10 factory xrefs are indirect/dynamic and still unnamed.
-- The `GAME_MANAGER` handler map is extracted as a proof of the registration
-  pattern. The remaining classes and Lua-visible arity are still pending; the
-  registrar `FUN_140558350` has 2,593 call sites to group.
+- The 2,593 `FUN_140558350` registration xrefs are grouped into 315 registrar
+  functions (2,592 covered), but only `GAME_MANAGER` is parsed to name/handler
+  rows. The remaining 314 registrars and Lua-visible arity are still pending.
 - The live probe covers 66 of 486 registered classes. The remaining classes are
   scene-specific; the static registry is the path to naming them.
 - `FUN_140588fb0` names and IDs are not yet committed as a table file; they can
