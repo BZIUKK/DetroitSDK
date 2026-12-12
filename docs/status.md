@@ -48,14 +48,18 @@ checkpoint reload was not re-tested.
 
 Phase 4's *infrastructure* ships (the `DBH` namespace, per-frame callbacks, the
 `mods/*.lua` loader, boot-crash quarantine, the script-load trace). Its *goal* —
-a mapped, validated call/API surface — is **not complete**: the `CppCall` census
-is not saturated and DBH's own read layer is thin.
+a mapped, validated call/API surface — is **in progress**: the direct `CppCall`
+census is saturated, the `GetCI` COM classes and the static CI method census are
+mapped in [`com-instance-surface.md`](com-instance-surface.md), and method
+handlers/arity are the remaining gap.
 
 ## Open work and recent closures
 
-1. **Map the `CppCall` surface** (Phase 4 goal). `GetCI`, the hottest call with
-   60,061 static sites, has no single statically-readable handler; the observed
-   surface is in [`lua-api-surface.md`](lua-api-surface.md) S4.
+1. **Map the `CppCall` surface** (Phase 4 goal). The direct census is saturated
+   at 344,793 static sites / 183 methods. `GetCI` is a generic `GC_COM_INSTANCE`
+   accessor, not a single handler; its COM classes, class IDs and the 25,604-site
+   CI method census are in [`com-instance-surface.md`](com-instance-surface.md).
+   Open: handler RVAs, method arity, and the 10 unnamed factory paths.
 2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
    remain planned. The shipped `DBH.Game` surface is in
    [`dbh-namespace.md`](dbh-namespace.md) S4.

@@ -30,6 +30,7 @@ provenance and is not current.
 |---|---|
 | [`dbh-namespace.md`](dbh-namespace.md) | the `DBH` Lua API reference |
 | [`lua-api-surface.md`](lua-api-surface.md) | observed Lua-visible `CppCall`/engine API surface |
+| [`com-instance-surface.md`](com-instance-surface.md) | `GetCI`/COM instance classes, IDs and CI method census |
 | [`script-model.md`](script-model.md) | recovered scripting/frame model and name-to-RVA tables |
 | [`bigfile-scripts.md`](bigfile-scripts.md) | `BigFile` format and shipped-script extraction |
 | [`DBHook.ini.example`](DBHook.ini.example) | runtime configuration keys |

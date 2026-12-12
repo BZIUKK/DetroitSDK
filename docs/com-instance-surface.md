@@ -1,0 +1,259 @@
+# COM instance surface
+
+Reference for the object-side API that `CppCall(..., "GetCI")` returns. This is
+the companion to [`lua-api-surface.md`](lua-api-surface.md) S4 and
+[`script-model.md`](script-model.md) S3.3.
+
+## Status
+
+Observed on the retail build `1222140`, SHA-256
+`ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`, with DBHook
+`0.14.12`. The class list is the union of live probe runs V2-V5 and static
+registry extraction. The CI method call census is static from the shipped
+BigFile scripts.
+
+The names and class IDs are stable. The per-run type numbers are probe-local and
+are kept only to show how the list was assembled.
+
+## What `GetCI` returns
+
+`GetCI` is registered on `GAME_ENGINE_SERVICE`. Its registration docstring is:
+
+> Get corresponding COM_INSTANCE (target object must contain a GC_COM_INSTANCE
+> compatible component)
+
+It is a generic component accessor, not a monomorphic method. The returned
+object is a Lua full userdata whose class determines the method table:
+
+| Offset | Meaning |
+|---:|---|
+| `+0x00` | Lua GC next pointer |
+| `+0x08` | Lua type tag / marked |
+| `+0x10` | metatable |
+| `+0x18` | environment |
+| `+0x20` | payload length, normally `8` |
+| `+0x28` | class-specific handle |
+
+The payload at `+0x28` is **not** a universal `COM_INSTANCE*`. Some classes store
+a native C++ object pointer there and read a vtable from it; many store a
+string, a Lua table, or another class-specific handle. Do not treat `+0x28` as
+a generic native pointer.
+
+Method dispatch is:
+
+```text
+ci:Method(...)
+  -> userdata metatable.__index
+  -> shared Lua function get_event(table, key)
+  -> rawget(metatable, key)
+  -> else native GetFunc(table, key)
+  -> C method
+```
+
+`get_event` is a shared Lua function with no upvalues. `GetFunc` is native. The
+per-class metatable is a Lua table of C functions, which is why metatable
+patching works.
+
+## Class registry
+
+`FUN_140588fb0` is the class/base-object initializer. It is called from 486
+factory sites. Each call supplies a class name and a 16-bit class ID:
+
+```text
+FUN_140588fb0(obj, "NAME", class_id, ?, object_size, factory, ?, base, flags)
+```
+
+It installs the object vtable, allocates the method array at `obj[0x40]`, and
+stores the base class at `obj[5]`. Of the 486 xrefs, **476** were parsed
+directly into `name -> class_id`; the remaining 10 are indirect/dynamic
+factories or data/error xrefs. The registry spans IDs `0x0003` (`CATALOG`)
+through `0x4E23` (`COM_VIDEO_CATALOG`).
+
+`_com_type` in `_create_controller_tables` is the same class ID. The embedded
+scripts prove this, e.g. `GM_fMindPalace.lua` uses `4268` (`0x10AC`,
+`SCRIPT_DELAY`), `4301` (`0x10CD`, `MESSAGE_CONTROLLER`) and `4673`
+(`0x1241`, `PLAYER_INPUT_CONTROLLER`).
+
+`GetType()` and `_nType` agree on every observed class. `GetID()` is `-1` for
+controllers and negative for the direct interfaces, so it is not a class ID.
+
+## Direct `GetCI` interfaces
+
+These are the five interfaces reached by `CppCall(<GO_*>, "GetCI")` in the
+probes. Their class IDs come from the live metatable and the static registry.
+
+| Probe type | Class ID | Class | Methods | Instance name |
+|---:|---:|---|---:|---|
+| 14 | `0x1078` | `GAME_MANAGER` | 168 | `GameManager` |
+| 15 | `0x0FE8` | *not in `FUN_140588fb0`* | 60 | `AdMagazineHide` |
+| 16 | `0x0FA6` | `CHARACTER` | 290 | `FakeCharacter` |
+| 17 | `0x0FA5` | `SCRIPT_OBJECT` | 193 | `GM RelativeHandle` |
+| 18 | `0x11DA` | `SCRIPT_LOCATOR` | 178 | `slGlobalWatchTarget` |
+
+`GAME_MANAGER` is confirmed by the embedded script at `0x141DA51E0`, which does
+`QDT.GAME_MANAGER.New("GameManager", 0)` and then assigns
+`QDR.GameManager = QDR.GameManager.GetGameManagerById(0)`. Strings:
+`GAME_MANAGER` `0x141E19518`, `GC_GAME_MANAGER` `0x141E198C8`,
+`GAME_MANAGER_CFG` `0x141E23080`.
+
+`0x0FE8` (`AdMagazineHide`) is the only direct interface missing from the 476
+parsed registry entries. It is likely one of the 10 indirect/dynamic factory
+paths; the class name is known only from the instance name.
+
+## Observed controller classes
+
+These are the controller classes observed across probe runs V2-V5. The class
+column is the `_prototypeName`/`_com_type` join, not the arbitrary Lua
+controller key.
+
+| Probe type | Class ID | Class | Methods |
+|---:|---:|---|---:|
+| 1 | `0x10CD` | `MESSAGE_CONTROLLER` | 49 |
+| 2 | `0x10AC` | `SCRIPT_DELAY` | 57 |
+| 3 | `0x1000` | `CHEAT_CODE_CONTROLLER` | 45 |
+| 4 | `0x122E` | `SCRIPT_SOUND_CONTROLLER_POST_EVENT` | 61 |
+| 5 | `0x1230` | `UI_EVENT_CONTROLLER` | 39 |
+| 6 | `0x1212` | `INPUT_CLIENT_LOG_CONTROLLER` | 50 |
+| 7 | `0x1180` | `INPUT_DEVICE_CONNECTION_CONTROLLER` | 54 |
+| 8 | `0x1226` | `NETWORK_USER_CONNECTION_CONTROLLER` | 52 |
+| 9 | `0x1227` | `NETWORK_CONTROLLER` | 49 |
+| 10 | `0x1188` | `WARMING_CONTROLLER` | 48 |
+| 11 | `0x10A2` | `VIDEO_CONTROLLER` | 54 |
+| 12 | `0x4A3B` | `GAME_OBJECT_REGISTER_CONTROLLER` | 42 |
+| 13 | `0x1241` | `PLAYER_INPUT_CONTROLLER` | 63 |
+| 19 | `0x4A3E` | `GAME_OBJECT_ACTIVATE_CONTROLLER` | 42 |
+| 20 | `0x1189` | `CONTROLLER_SYNC` | 57 |
+| 21 | `0x127E` | `WAIT_STREAMING_CONTROLLER` | 39 |
+| 22 | `0x115B` | `FADE_CONTROLLER` | 73 |
+| 23 | `0x1219` | `TUS_LOAD_VUSER_DATA_FROM_SERVER_CONTROLLER` | 59 |
+| 24 | `0x002B` | `VARIABLE_CONTROLLER` | 48 |
+| 25 | `0x1247` | `UI_CONTROLLER` | 53 |
+| 26 | `0x10C2` | `SEQUENCE_CONTROLLER_PLAY` | 85 |
+| 27 | `0x1186` | `GRAPHIC_OPTIONS_CONTROLLER` | 39 |
+| 28 | `0x4A3C` | `GAME_OBJECT_UNREGISTER_CONTROLLER` | 42 |
+| 29 | `0x11A2` | `FOOTSTEP_SURFACE_CONTROLLER` | 61 |
+| 30 | `0x1039` | `TUS_FRIEND_STATISTICS_CONTROLLER` | 58 |
+| 31 | `0x123D` | `THOUGHT_LIST_CONTROLLER` | 53 |
+| 32 | `0x1229` | `ACTION3D_CONTROLLER` | 51 |
+| 33 | `0x0030` | `VARIABLE_CONNECTOR_CONTROLLER` | 47 |
+| 34 | `0x1119` | `ANIM_SOUND_CONTROLLER` | 53 |
+| 35 | `0x11F3` | `WATCH_ENTITY_CONTROLLER` | 96 |
+| 36 | `0x003A` | `COM_INSTANCE_LIST_ITERATOR` | 42 |
+| 37 | `0x1038` | `SEQUENCE_CONTROLLER_INSTANTIATE` | 51 |
+| 38 | `0x10F5` | `UA_EVENT_CONTROLLER_MPAR` | 54 |
+| 39 | `0x1147` | `SCRIPT_ENTITY_CONTROLLER_DISTANCE` | 75 |
+| 40 | `0x1014` | `SCRIPT_ENTITY_ONSCREEN_CONTROLLER` | 64 |
+| 41 | `0x0FE4` | `SCREEN_SELECTION_CONTROLLER` | 92 |
+| 42 | `0x11E2` | `VIBRATE_CONTROLLER` | 68 |
+| 43 | `0x0FAE` | `BLEND_CONTROLLER` | 48 |
+| 44 | `0x10E3` | `SCRIPT_ENTITY_CONTROLLER_PLAY_CATT` | 198 |
+| 45 | `0x0FB7` | `DISTANCE_TRACKER_CONTROLLER` | 54 |
+| 46 | `0x1258` | `ROOT_AIM_CONTROLLER` | 58 |
+| 47 | `0x1094` | `TRAFFIC_VEHICLE_EVENT_CONTROLLER` | 49 |
+| 48 | `0x1235` | `TRAFFIC_SIGNALS_CONTROLLER` | 51 |
+| 49 | `0x0FC0` | `DYNAMIC_POSITION_CONTROLLER` | 48 |
+| 50 | `0x0FD9` | `DRONE_GOTO_PATH_CONTROLLER` | 51 |
+| 51 | `0x1238` | `TIMED_ENTITY_VALUE_CONTROLLER` | 68 |
+| 52 | `0x0FD4` | `CONTROLLER_ENTITY_GOTO_ADDRESS` | 83 |
+| 53 | `0x0FDB` | `CAMERA_CHARACTER_COLLIDER_CONTROLLER` | 48 |
+| 54 | `0x36B1` | `WAIT_IN_LINE_CONTROLLER` | 76 |
+| 55 | `0x36B5` | `GATHERING_CONTROLLER` | 64 |
+| 56 | `0x0FC6` | `SCRIPT_ENTITY_CONTROLLER_PLAY_ANIM` | 114 |
+| 57 | `0x1239` | `TRAFFIC_PARKING_CONTROLLER` | 66 |
+| 58 | `0x4A3F` | `GAME_OBJECT_DEACTIVATE_CONTROLLER` | 42 |
+| 59 | `0x11EA` | `STAIRS_ZONE_CONTROLLER` | 68 |
+| 60 | `0x1254` | `LOADING_CONTROLLER_CATALOG` | 51 |
+| 61 | `0x0FEE` | `ROOMBA_CONTROLLER` | 71 |
+| 62 | `0x1095` | `WHEELCHAIR_CONTROLLER` | 56 |
+| 63 | `0x1206` | `IK_CONSTRAINT_CONTROLLER` | 78 |
+| 64 | `0x122C` | `SCRIPT_SOUND_CONTROLLER_SOUND_BANK` | 39 |
+| 65 | `0x0FE7` | `CONTROLLER_FOLLOW_HAND_IN_HAND_PLAYER` | 85 |
+| 66 | `0x10CE` | `HAND_IN_HAND_CONTROLLER` | 108 |
+
+All types share a base surface of roughly 40 methods: `AddLocalVariable*`,
+`DumpVariables`, `FullDump`, `GetID`, `GetName`, `GetType`, `GetVariable*`,
+`HasVariable`, `IsLoaded`, `Kill*`, `Load`, `SetInstanceContext`,
+`SetRootController`, `Start`, `Stop`, `TestExport`, `__eq`, `__gc`,
+`__index`, and `_nType`. The type-specific methods are the interesting part.
+
+## Static CI method call census
+
+`tools/qdlua/script_api.py` now decodes calls on the result of
+`CppCall(..., "GetCI")`, including both the direct form
+`CppCall(obj, "GetCI"):Method(...)` and the local form
+`local ci = CppCall(...); ci:Method(...)`.
+
+Full scan of the shipped scripts:
+
+- **25,604** static CI method sites.
+- **150** distinct CI method names.
+- **0** dynamic method names.
+
+Top CI methods by static site count:
+
+| Method | Sites |
+|---|---:|
+| `SetActive` | 5,862 |
+| `Show` | 3,556 |
+| `Hide` | 3,220 |
+| `InvokeFXEventNow` | 1,666 |
+| `SetMotionGraphFloatParameter` | 1,320 |
+| `LockMotionGraphFloatParameter` | 1,062 |
+| `WatchEntityWithParams` | 1,020 |
+| `ApplyShaderController` | 1,016 |
+| `Attach` | 827 |
+| `FadeInMotionGraph` | 478 |
+| `GetName` | 356 |
+| `SetLocalOffset` | 296 |
+| `Stop` | 242 |
+| `Resume` | 242 |
+| `Pause` | 233 |
+
+The direct `CppCall` census is unchanged by this extension: **344,793** sites,
+**183** distinct methods, **0** dynamic. The top entries remain `GetCI`
+(60,061), `ActivateObject` (45,849), `RegisterObject` (27,169),
+`InstantiateObjectPack` (27,167) and `RegisterScriptEventOverride` (26,872).
+
+Run the CI census with:
+
+```text
+py -3 tools/qdlua/script_api.py cicalls --type retail --out out/ci_calls.tsv
+```
+
+## Clarification: `GenericGetCI`
+
+`GenericGetCI` is an engine-internal generic variable accessor, not a
+script-facing `CppCall` method and not a universal substitute for `GetCI`.
+
+- String `GenericGetCI` at `0x141DF0BA8`; code reference `0x14055B072`.
+- Paired with `GenericSetCI` at `0x141DF0BB8`; code reference `0x14055AFE0`.
+- Registered by `FUN_14055AB30`, the generic variable-accessor initializer, with
+  the rest of the `GenericGet*`/`GenericSet*` family.
+- It reads a CI-typed value from a variable container; it does not resolve an
+  object component.
+
+The object-component accessor remains `GetCI`.
+
+## Limitations and next work
+
+- `0x0FE8` (`AdMagazineHide`) is absent from the 476 parsed factory entries.
+- 10 factory xrefs are indirect/dynamic and still unnamed.
+- Method handler RVAs and arity are not yet extracted from the `obj[0x40]`
+  method arrays.
+- The live probe covers 66 of 486 registered classes. The remaining classes are
+  scene-specific; the static registry is the path to naming them.
+- `FUN_140588fb0` names and IDs are not yet committed as a table file; they can
+  be regenerated from the binary.
+
+## Sources
+
+- Live probe: `mods/archive/probe_ci.lua` (V5, archived).
+- Static call decoder: `tools/qdlua/script_api.py`.
+- Class registry: `FUN_140588fb0`, 486 xrefs, retail executable.
+- `GetCI` registration: `FUN_140470540`, docstring at the `GetCI` string
+  `0x141DD8884`.
+- CppCall hook and owner handling:
+  `src/DBHook/src/core/hooks.cpp`,
+  `src/DBHook/src/core/cppcall_owner.cpp`.
+- Script-side controller model: [`script-model.md`](script-model.md) S3.3.
+- Live API inventory: [`lua-api-surface.md`](lua-api-surface.md) S4.

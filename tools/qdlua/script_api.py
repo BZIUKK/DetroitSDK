@@ -94,12 +94,41 @@ def cpp_call_sites(proto):
     heuristic (register contents across jumps/loops are not modelled) but it is
     exact for the straight-line `CppCall(...)` idiom the scripts actually use.
     """
-    yield from _cpp_call_sites_in(proto)
+    for kind, method, nargs, argsig in _call_sites(proto):
+        if kind == "cppcall":
+            yield method, nargs, argsig
+
+
+def ci_call_sites(proto):
+    """Yield (method|None, nargs, argsig) for `CppCall(...,'GetCI'):Method(...)`.
+
+    The receiver is not counted in `nargs`; it is the implicit `self` supplied
+    by Lua's SELF opcode. A CI result is tracked through MOVE, so both
+    `CppCall(obj,'GetCI'):PauseGame()` and
+    `local ci = CppCall(obj,'GetCI'); ci:PauseGame()` are recognised.
+    """
+    for kind, method, nargs, argsig in _call_sites(proto):
+        if kind == "cimethod":
+            yield method, nargs, argsig
+
+
+def _call_sites(proto):
+    yield from _call_sites_in(proto)
     for child in proto.protos:
-        yield from cpp_call_sites(child)
+        yield from _call_sites(child)
 
 
-def _cpp_call_sites_in(proto):
+def _rk_str(proto, reg, x):
+    """Resolve a Lua 5.1 RK operand to a constant string, if it is one."""
+    if x & 0x100:
+        return _const_str(proto, x & 0xFF)
+    kind = reg.get(x, "")
+    if kind.startswith("k:"):
+        return kind[2:]
+    return None
+
+
+def _call_sites_in(proto):
     reg: dict[int, str] = {}
     for ins in proto.code:
         op, a, b, c, bx, _sbx = decode(ins)
@@ -114,12 +143,31 @@ def _cpp_call_sites_in(proto):
         elif op == OP_LOADNIL:
             for r in range(a, b + 1):
                 reg.pop(r, None)
-        elif op in (OP_GETUPVAL, OP_GETTABLE, OP_SELF, OP_NEWTABLE):
-            reg[a] = "tbl" if op == OP_GETTABLE else "obj"
+        elif op == OP_MOVE:
+            reg[a] = reg.get(b, "?")
+        elif op == OP_SELF:
+            base = reg.get(b, "?")
+            method = _rk_str(proto, reg, c)
+            if base == "CI" and method:
+                reg[a] = f"CIMETHOD:{method}"
+                reg[a + 1] = "CI"
+            else:
+                reg[a] = "obj"
+                reg[a + 1] = base
+        elif op == OP_GETTABLE:
+            base = reg.get(b, "?")
+            key = _rk_str(proto, reg, c)
+            if base == "CI" and key:
+                reg[a] = f"CIFUNC:{key}"
+            else:
+                reg[a] = "tbl"
+        elif op == OP_GETUPVAL or op == OP_NEWTABLE:
+            reg[a] = "obj"
         elif op in _BINOP or op in _UNOP or op == OP_CONCAT:
             reg[a] = "expr"
         elif op == OP_CALL:
-            if reg.get(a) == "CPPCALL":
+            callee = reg.get(a, "")
+            if callee == "CPPCALL":
                 nargs = b - 1
                 if nargs >= 0:
                     method = None
@@ -130,7 +178,22 @@ def _cpp_call_sites_in(proto):
                     for k in range(nargs):
                         rk = reg.get(a + 1 + k, "?")
                         argsig.append(_short(rk))
-                    yield method, nargs, ",".join(argsig)
+                    yield "cppcall", method, nargs, ",".join(argsig)
+                    # GetCI returns a CI userdata; keep it tagged so a following
+                    # SELF/GETTABLE can attribute the interface method call.
+                    if method == "GetCI":
+                        for r in range(a, a + max(c - 1, 1)):
+                            reg[r] = "CI"
+                        continue
+            elif callee.startswith("CIMETHOD:"):
+                method = callee.split(":", 1)[1] or None
+                nargs = b - 2
+                if nargs >= 0:
+                    argsig = []
+                    for k in range(nargs):
+                        rk = reg.get(a + 2 + k, "?")
+                        argsig.append(_short(rk))
+                    yield "cimethod", method, nargs, ",".join(argsig)
             # CALL replaces R(a)..R(a+C-2) with results.
             results = c - 1
             for r in range(a, a + max(results, 0)):
@@ -219,6 +282,37 @@ def cmd_cppcalls(bf: BigFile, args):
                 f.write("\t".join(str(x) for x in r) + "\n")
         print(f"wrote {len(rows)} CppCall site(s) -> {args.out}")
     print(f"-- {n_sites} static CppCall site(s); {n_dynamic} with a non-constant "
+          f"method; {len(method_counts)} distinct method names")
+    print("-- top methods (site count, arg counts):")
+    for method, n in method_counts.most_common(args.top):
+        counts = ",".join(f"{k}x{v}" for k, v in sorted(method_nargs[method].items()))
+        print(f"  {n:6d}  {method:44s} args=[{counts}]")
+
+
+def cmd_cicalls(bf: BigFile, args):
+    type_id = resolve_type(args.type)
+    method_counts = collections.Counter()
+    method_nargs = collections.defaultdict(collections.Counter)
+    rows = []
+    n_sites = 0
+    n_dynamic = 0
+    for e, chunk_no, off, end, proto, _data in iter_scripts(bf, type_id, args.max_entries, None):
+        tag, name = split_source(proto.source)
+        for method, nargs, argsig in ci_call_sites(proto):
+            n_sites += 1
+            if method is None:
+                n_dynamic += 1
+                method = "<dynamic>"
+            method_counts[method] += 1
+            method_nargs[method][nargs] += 1
+            rows.append((name, tag or "", e.index, chunk_no, method, nargs, argsig))
+    if args.out:
+        with open(args.out, "w", encoding="utf-8", newline="\n") as f:
+            f.write("script\ttag\tentry\tchunk\tmethod\tnargs\targsig\n")
+            for r in rows:
+                f.write("\t".join(str(x) for x in r) + "\n")
+        print(f"wrote {len(rows)} CI method site(s) -> {args.out}")
+    print(f"-- {n_sites} static CI method site(s); {n_dynamic} with a non-constant "
           f"method; {len(method_counts)} distinct method names")
     print("-- top methods (site count, arg counts):")
     for method, n in method_counts.most_common(args.top):
@@ -330,6 +424,13 @@ def main(argv=None) -> int:
     p.add_argument("--top", type=int, default=40)
     p.add_argument("--max-entries", type=int, default=0)
     p.set_defaults(func=cmd_cppcalls)
+
+    p = sub.add_parser("cicalls")
+    p.add_argument("--type", default="SCRIPT_COLLECTION")
+    p.add_argument("--out", default=None)
+    p.add_argument("--top", type=int, default=40)
+    p.add_argument("--max-entries", type=int, default=0)
+    p.set_defaults(func=cmd_cicalls)
 
     p = sub.add_parser("correlate")
     p.add_argument("--type", default="SCRIPT_COLLECTION")
