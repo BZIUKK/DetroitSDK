@@ -60,8 +60,8 @@ handlers/arity are the remaining gap.
    accessor, not a single handler; its COM classes, class IDs and the 25,604-site
    CI method census are in [`com-instance-surface.md`](com-instance-surface.md).
    Open: handler RVAs for the remaining classes, method arity, and the 10
-   unnamed factory paths. `GAME_MANAGER` and the four highest-volume CI methods
-   are mapped; the rest are grouped but not yet parsed.
+   unnamed factory paths. `GAME_MANAGER` and the twenty highest-volume CI method
+   names are mapped to per-class handlers; the rest are grouped but not parsed.
 2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
    remain planned. The shipped `DBH.Game` surface is in
    [`dbh-namespace.md`](dbh-namespace.md) S4.

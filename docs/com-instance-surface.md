@@ -134,27 +134,72 @@ is complete; the remaining work is mechanical:
 
 ### Scoped top CI-method handlers
 
-The first scoped pass maps the unambiguous, highest-volume static CI methods.
-`Sites` is the number of static `CppCall(...,"GetCI"):Method(...)` call sites in
+The first scoped pass maps the highest-volume static CI methods. `Sites` is the
+number of static `CppCall(...,"GetCI"):Method(...)` call sites in
 `out/ci_calls.tsv`; `Registrar` is the containing class registration function.
 
-| Method | Sites | Registrar | Handler |
-|---|---:|---|---:|
-| `SetActive` | 5,862 | `FUN_14029C070` | `0x14029D6D0` |
-| `InvokeFXEventNow` | 1,666 | `FUN_1401EBC60` | `0x1401F11C0` |
-| `FadeInMotionGraph` | 478 | `FUN_1408A0ED0` | `0x1408B78A0` |
-| `EnableTemporalMovieAnalysis` | 224 | `FUN_140749A00` | `0x140758F30` |
+A method name is **not** one handler. Each class registers its own handler for a
+shared name, so a name resolves to one handler per class that declares it. This
+is the concrete explanation for why `GetCI` looks monomorphic from the script
+side but is not from the native side: the same Lua name dispatches to a
+different native function per returned class.
 
-The remaining scoped methods resolve to property/accessor descriptors in their
-registrars rather than direct handlers: `SetMotionGraphFloatParameter`,
-`LockMotionGraphFloatParameter`, `WatchEntityWithParams`, `SetLocalOffset`,
-`SetTextureStreamingBias`, and `SetShaderControllerValue`. `ApplyShaderController`
-and `SetVariableBool` use a registration form the simple `LEA R9` parser does not
-cover. `SetActive` also exists on `GAME_MANAGER` at `0x1407C2A90`; the row above
-is the registrar reached from the generic static call site, not the game-manager
-method. Generic names such as `Show`, `Hide`, `Attach`, `GetName`, `Resume`,
-`Stop`, `Pause`, and `Start` occur too widely for an unambiguous first-xref
-resolution and are left out of this table.
+`SetActive` (5,862 sites) declares handlers in twelve classes:
+
+| Registrar | Class | Class ID | Handler |
+|---|---|---:|---:|
+| `FUN_14029C070` | `PARTICLE_COLLIDER` | `0x088E` | `0x14029D6D0` |
+| `FUN_14029F360` | *unattributed* | | `0x1402AA380` |
+| `FUN_14070D170` | *unattributed* | | `0x14070EC10` |
+| `FUN_14075FB10` | *unattributed* | | `0x140760400` |
+| `FUN_1407BD790` | `GAME_MANAGER` | `0x1078` | `0x1407C2A90` |
+| `FUN_140878D00` | *unattributed* | | `0x140879580` |
+| `FUN_1408C8010` | *unattributed* | | `0x1408C93B0` |
+| `FUN_1409499F0` | *unattributed* | | `0x140949BA0` |
+| `FUN_1409EB550` | *unattributed* | | `0x1409EBEC0` |
+| `FUN_140AA14F0` | *unattributed* | | `0x140AA2160` |
+| `FUN_140B3DD80` | `RETICLE` | `0x0FFE` | `0x140B3E5E0` |
+| `FUN_140CBFA30` | *unattributed* | | `0x140CC12F0` |
+
+The other high-volume names resolve the same way:
+
+| Method | Sites | Registrar | Class | Handler |
+|---|---:|---|---|---:|
+| `InvokeFXEventNow` | 1,666 | `FUN_1401EBC60` | `ENTITY_ABC` (`0x07D6`) | `0x1401F11C0` |
+| `InvokeFXEventNow` | 1,666 | `FUN_1408A0ED0` | `SCRIPT_ENTITY_ABC` (`0x0FDA`) | `0x1408B1A20` |
+| `InvokeFXEventNow` | 1,666 | `FUN_140A640F0` | *unattributed* | `0x140A681B0` |
+| `SetMotionGraphFloatParameter` | 1,320 | `FUN_1408A0ED0` | `SCRIPT_ENTITY_ABC` | `0x1408B6410` |
+| `LockMotionGraphFloatParameter` | 1,062 | `FUN_1408A0ED0` | `SCRIPT_ENTITY_ABC` | `0x1408B6640` |
+| `ApplyShaderController` | 1,016 | `FUN_1408A0ED0` | `SCRIPT_ENTITY_ABC` | `0x1408AFA50` |
+| `Attach` | 827 | `FUN_140B1A690` | `CAMERA_SYSTEM_BANK` (`0x109E`) | `0x140B1DE50` |
+| `FadeInMotionGraph` | 478 | `FUN_1408A0ED0` | `SCRIPT_ENTITY_ABC` | `0x1408B78A0` |
+| `GetName` | 356 | `FUN_14057E1E0` | `COMMUNICATOR` (`0x0001`) | `0x140583050` |
+| `EnableTemporalMovieAnalysis` | 224 | `FUN_140749A00` | `CHARACTER` (`0x0FA6`) | `0x140758F30` |
+| `SetTextureStreamingBias` | 222 | `FUN_1408A0ED0` | `SCRIPT_ENTITY_ABC` | `0x1408B9AC0` |
+| `SetVariableBool` | 204 | `FUN_14057E1E0` | `COMMUNICATOR` | `0x1405841A0` |
+| `SetShaderControllerValue` | 198 | `FUN_140749A00` | `CHARACTER` | `0x140751860` |
+| `ForceHighDef` | 178 | `FUN_1408A0ED0` | `SCRIPT_ENTITY_ABC` | `0x1408B97F0` |
+| `SetMotionGraphStateFromTags` | 133 | `FUN_1408A0ED0` | `SCRIPT_ENTITY_ABC` | `0x1408B6E40` |
+| `InvokeFxEvent` | 131 | `FUN_1408A0ED0` | `SCRIPT_ENTITY_ABC` | `0x1408B1CB0` |
+| `ActivateFootLock` | 118 | `FUN_140749A00` | `CHARACTER` | `0x14074EA60` |
+
+`Pause` (233 sites) and `Resume` (242 sites) each declare eleven and ten
+handlers respectively, spread across the controller and movie registrars, and
+are tabulated in `out/ci_top_handlers.tsv` rather than inlined here.
+
+Two high-volume names, `WatchEntityWithParams` (1,020) and `SetLocalOffset`
+(296), appear in a controller registrar but only as a typed property descriptor
+in the parsing pass, not as a registered method; their Lua call sites may target
+a class whose registrar is one of the unattributed ones.
+
+`SCRIPT_ENTITY_ABC` (`FUN_1408A0ED0`) dominates the entity-facing surface: it
+owns most of the motion-graph, shader-controller and FX methods that scripts call
+on a character.
+
+Registrar-to-class attribution is incomplete: 9 of the 12 `SetActive` registrars
+and several others are still *unattributed*. There are three class initializers,
+not one — `FUN_140588FB0` (486 xrefs), `FUN_140557E60` (59) and `FUN_140588E20`
+(539) — so the 476-entry `FUN_140588FB0` table does not name every class.
 
 The `GAME_MANAGER` map above is the proof of the pattern, not the full
 1,416-method map.
@@ -321,9 +366,16 @@ The object-component accessor remains `GetCI`.
 - `0x0FE8` (`AdMagazineHide`) is absent from the 476 parsed factory entries.
 - 10 factory xrefs are indirect/dynamic and still unnamed.
 - The 2,593 `FUN_140558350` registration xrefs are grouped into 315 registrar
-  functions (2,592 covered), but only `GAME_MANAGER` is parsed exhaustively to
-  name/handler rows. The scoped pass adds the four unambiguous high-volume CI
-  methods above; the remaining registrars and Lua-visible arity are pending.
+  functions (2,592 covered). `GAME_MANAGER` is parsed exhaustively; the scoped
+  pass parses the registrars reached by the twenty highest-volume CI method
+  names. The remaining registrars and Lua-visible arity are pending.
+- Registrar-to-class attribution is partial. Nine of the twelve `SetActive`
+  registrars and several others have no class name yet, because there are three
+  class initializers (`FUN_140588FB0`, `FUN_140557E60`, `FUN_140588E20`) and only
+  the first has been swept.
+- `WatchEntityWithParams` (1,020 sites) and `SetLocalOffset` (296 sites) parse as
+  typed properties in the reached registrar; their registered method handler is
+  in a registrar that is not yet attributed.
 - Arity is taken from the static call census (`nargs` in `out/ci_calls.tsv`), not
   from the native handler signatures. Handlers receive a dispatch context, so
   their C prototype does not state the Lua argument count.
@@ -336,9 +388,10 @@ The object-component accessor remains `GetCI`.
 
 - Live probe: `mods/archive/probe_ci.lua` (V5, archived).
 - Static call decoder: `tools/qdlua/script_api.py`.
-- Class registry: `FUN_140588fb0`, 486 xrefs, retail executable.
+- Class registry: `FUN_140588fb0`, 486 xrefs, retail executable; alternate
+  initializers `FUN_140557e60` (59 xrefs) and `FUN_140588e20` (539 xrefs).
 - Registrar grouping: 2,593 xrefs to `FUN_140558350` -> 315 registrars.
-- Scoped handler rows: `out/ci_top_handlers.tsv`.
+- Scoped handler rows: `out/ci_top_handlers.tsv` (regenerable artifact).
 - `GetCI` registration: `FUN_140470540`, docstring at the `GetCI` string
   `0x141DD8884`.
 - CppCall hook and owner handling:
