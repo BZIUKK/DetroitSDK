@@ -197,6 +197,7 @@ NUL-terminated byte pattern. Each has exactly one real string start:
 | `Show` | 3,556 | 8 | 5 | `SCRIPT_ENTITY_ABC` -> `0x1408A4DB0` |
 | `Hide` | 3,220 | 7 | 4 | `SCRIPT_ENTITY_ABC` -> `0x1408A4C10` |
 | `Stop` | 242 | 49 | 41 | `FUN_14025B2E0` -> `0x14025C360` |
+| `Start` | 200 | 111 | 104 | `FUN_14044A8D0` -> `0x14044AC30` |
 
 `Show`/`Hide` are the entity visibility pair and are registered side by side on
 `SCRIPT_ENTITY_ABC` (`0x1408A4DB0` / `0x1408A4C10`) and on
@@ -204,6 +205,8 @@ NUL-terminated byte pattern. Each has exactly one real string start:
 primitive with 41 per-class handlers spread across the controller registrars.
 Seven `Stop` registrars still parse as `no-name`; they load the name address
 somewhere other than a `LEA RCX` immediately before the descriptor call.
+`Start` is the widest single name: almost every controller registers it, which
+is why its 200 script sites fan out over 111 registrars.
 
 Two high-volume names, `WatchEntityWithParams` (1,020) and `SetLocalOffset`
 (296), appear in a controller registrar but only as a typed property descriptor
