@@ -252,10 +252,9 @@ The property `type` column is a value type, not a size. It reuses the same class
 IDs as the registry for object references and a small primitive range for the
 scalars, e.g. `GetCatalog` -> `0x0003` (`CATALOG`), `SetEntity` -> `0x07D6`
 (`ENTITY_ABC`), `DetachObjectFromBodyNode` -> `0x0FA5` (`SCRIPT_OBJECT`),
-`TeleportToAddress` -> `0x0FE8` (the class that is still missing from the parsed
-registry), `0x000B` = bool, `0x000D` = vector, `0x000E` = float, `0x0010` =
-string. This is independent confirmation that `0x0FE8` is a real class ID, not a
-probe artefact.
+`TeleportToAddress` -> `0x0FE8` (`ADDRESS`), `0x000B` = bool, `0x000D` =
+vector, `0x000E` = float, `0x0010` = string. This is independent confirmation
+that `0x0FE8` is a real class ID, not a probe artefact.
 
 Registrar-to-class attribution is now mechanical and complete for the sweep: take
 the registrar's xrefs, resolve each to its containing procedure (the factory),
@@ -288,13 +287,13 @@ The `GAME_MANAGER` map above is the proof of the pattern, not the full
 These are the five interfaces reached by `CppCall(<GO_*>, "GetCI")` in the
 probes. Their class IDs come from the live metatable and the static registry.
 
-| Probe type | Class ID | Class | Methods | Instance name |
-|---:|---:|---|---:|---|
-| 14 | `0x1078` | `GAME_MANAGER` | 168 | `GameManager` |
-| 15 | `0x0FE8` | *not in `FUN_140588fb0`* | 60 | `AdMagazineHide` |
-| 16 | `0x0FA6` | `CHARACTER` | 290 | `FakeCharacter` |
-| 17 | `0x0FA5` | `SCRIPT_OBJECT` | 193 | `GM RelativeHandle` |
-| 18 | `0x11DA` | `SCRIPT_LOCATOR` | 178 | `slGlobalWatchTarget` |
+| Probe type | Class ID | Class | Runtime methods | Own methods | Instance name |
+|---:|---:|---|---:|---:|---|
+| 14 | `0x1078` | `GAME_MANAGER` | 168 | 76 | `GameManager` |
+| 15 | `0x0FE8` | `ADDRESS` | 60 | 22 | `AdMagazineHide` |
+| 16 | `0x0FA6` | `CHARACTER` | 290 | 74 | `FakeCharacter` |
+| 17 | `0x0FA5` | `SCRIPT_OBJECT` | 193 | 13 | `GM RelativeHandle` |
+| 18 | `0x11DA` | `SCRIPT_LOCATOR` | 178 | 0 | `slGlobalWatchTarget` |
 
 `GAME_MANAGER` is confirmed by the embedded script at `0x141DA51E0`, which does
 `QDT.GAME_MANAGER.New("GameManager", 0)` and then assigns
@@ -302,9 +301,55 @@ probes. Their class IDs come from the live metatable and the static registry.
 `GAME_MANAGER` `0x141E19518`, `GC_GAME_MANAGER` `0x141E198C8`,
 `GAME_MANAGER_CFG` `0x141E23080`.
 
-`0x0FE8` (`AdMagazineHide`) is the only direct interface missing from the 476
-parsed registry entries. It is likely one of the 10 indirect/dynamic factory
-paths; the class name is known only from the instance name.
+`AdMagazineHide`, `FakeCharacter`, `GM RelativeHandle` and
+`slGlobalWatchTarget` are instance names, not class names. The class for
+`0x0FE8` is `ADDRESS`, which resolves the last open ID from the probe:
+
+- The factory `FUN_140A277C0` was found by byte-searching for the class ID
+  immediate (`41 B8 E8 0F 00 00`, `MOV R8D, 0x0FE8`).
+- It calls the **alternate** initializer,
+  `FUN_140588E20(obj, "ADDRESS", 0x0FE8, ..., 0x150, FUN_140A26720)`, so the
+  class never appears in the 486-xref `FUN_140588FB0` table.
+
+That is the general explanation for attribution gaps: there are three class
+initializers (`FUN_140588FB0` 486 xrefs, `FUN_140557E60` 59, `FUN_140588E20`
+539), and only the first was tabulated.
+
+### Own methods of the direct interfaces
+
+Method counts in this table are runtime totals; the per-class registrar only adds
+that class's own methods, and the rest arrive through the base chain passed as
+the `base_class_id` argument of the initializer.
+
+| Class | Factory | Registrar | Descriptors | Own methods |
+|---|---|---|---:|---:|
+| `GAME_MANAGER` (`0x1078`) | `FUN_1407BD670` | `FUN_1407BD790` | 130 | 76 |
+| `ADDRESS` (`0x0FE8`) | `FUN_140A277C0` | `FUN_140A26720` | 30 | 22 |
+| `CHARACTER` (`0x0FA6`) | `FUN_14074D350` | `FUN_140749A00` | 107 | 74 |
+| `SCRIPT_OBJECT` (`0x0FA5`) | `FUN_1408994A0` | `FUN_140898DA0` | 14 | 13 |
+| `SCRIPT_LOCATOR` (`0x11DA`) | `FUN_1408BD880` | `FUN_1408BD750` | 1 | 0 |
+
+`ADDRESS` (`FUN_140A26720`, 972 instructions) registers 22 methods: `SetPosition`
+`0x140A27FE0`, `GetPosition` `0x140A281E0`, `SetPositionX` `0x140A28400`,
+`GetPositionX` `0x140A285F0`, `SetPositionY` `0x140A287C0`, `SetPositionZ`
+`0x140A28B80`, `SetOrientation` `0x140A28F40`, `SetRoll` `0x140A29300`,
+`SetHead` `0x140A296C0` and the matching getters.
+
+`SCRIPT_OBJECT` (`FUN_140898DA0`, 410 instructions) declares its base as
+`0x0FDA` (`SCRIPT_ENTITY_ABC`), size `0x918`, and registers 13 methods:
+`SetCatalog` `0x140899980`, `GetCatalog` `0x140899BC0`,
+`SetCurrentQdTransform` `0x140899EB0`, `GetCurrentQdTransform` `0x14089A460`,
+`SetCloned` `0x14089A600`, `GetCloned` `0x14089A790`, `AttachCharacter`
+`0x14089AE70`, `AttachObject` `0x14089B0B0`, `DetachCharacter` `0x14089B2F0`,
+`DetachObject` `0x14089B560`, `SetBlockSilhouette` `0x14089B7E0`,
+`GetBlockSilhouette` `0x14089B970`, `SetCurrentEntityCatalog` `0x140899730`.
+
+`SCRIPT_LOCATOR` (`FUN_1408BD750`, 65 instructions) declares the same base
+`0x0FDA`, size `0x898`, and registers **one descriptor, a property**. All 178
+methods visible on `slGlobalWatchTarget` are inherited from
+`SCRIPT_OBJECT`/`SCRIPT_ENTITY_ABC`. This is the cleanest statement of the rule:
+a class's registrar adds only deltas, and the metatable count is the whole base
+chain.
 
 ## Observed controller classes
 
@@ -442,7 +487,9 @@ The object-component accessor remains `GetCI`.
 
 ## Limitations and next work
 
-- `0x0FE8` (`AdMagazineHide`) is absent from the 476 parsed factory entries.
+- `0x0FE8` is `ADDRESS`, registered through the alternate initializer
+  `FUN_140588E20` by factory `FUN_140A277C0`, so it is absent from the
+  476-entry `FUN_140588FB0` table. `AdMagazineHide` is an instance name.
 - 10 factory xrefs are indirect/dynamic and still unnamed.
 - The 2,593 `FUN_140558350` registration xrefs are grouped into 315 registrar
   functions (2,592 covered). `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC`

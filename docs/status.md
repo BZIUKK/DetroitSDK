@@ -59,9 +59,11 @@ handlers/arity are the remaining gap.
    at 344,793 static sites / 183 methods. `GetCI` is a generic `GC_COM_INSTANCE`
    accessor, not a single handler; its COM classes, class IDs and the 25,604-site
    CI method census are in [`com-instance-surface.md`](com-instance-surface.md).
-   Open: handler RVAs for the remaining classes, method arity, and the 10
-   unnamed factory paths. `GAME_MANAGER` and the twenty highest-volume CI method
-   names are mapped to per-class handlers; the rest are grouped but not parsed.
+   All five direct `GetCI` classes are named (including `0x0FE8` `ADDRESS`),
+   `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC` are parsed exhaustively,
+   and the twenty-three highest-volume CI method names are mapped to per-class
+   handlers. Open: the other 314 registrars, method arity, and the 10 unnamed
+   factory paths.
 2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
    remain planned. The shipped `DBH.Game` surface is in
    [`dbh-namespace.md`](dbh-namespace.md) S4.
