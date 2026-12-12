@@ -132,6 +132,30 @@ is complete; the remaining work is mechanical:
 2. Read the name strings and join the handlers to the runtime metatable names.
 3. Associate each registrar with its class ID/name.
 
+### Scoped top CI-method handlers
+
+The first scoped pass maps the unambiguous, highest-volume static CI methods.
+`Sites` is the number of static `CppCall(...,"GetCI"):Method(...)` call sites in
+`out/ci_calls.tsv`; `Registrar` is the containing class registration function.
+
+| Method | Sites | Registrar | Handler |
+|---|---:|---|---:|
+| `SetActive` | 5,862 | `FUN_14029C070` | `0x14029D6D0` |
+| `InvokeFXEventNow` | 1,666 | `FUN_1401EBC60` | `0x1401F11C0` |
+| `FadeInMotionGraph` | 478 | `FUN_1408A0ED0` | `0x1408B78A0` |
+| `EnableTemporalMovieAnalysis` | 224 | `FUN_140749A00` | `0x140758F30` |
+
+The remaining scoped methods resolve to property/accessor descriptors in their
+registrars rather than direct handlers: `SetMotionGraphFloatParameter`,
+`LockMotionGraphFloatParameter`, `WatchEntityWithParams`, `SetLocalOffset`,
+`SetTextureStreamingBias`, and `SetShaderControllerValue`. `ApplyShaderController`
+and `SetVariableBool` use a registration form the simple `LEA R9` parser does not
+cover. `SetActive` also exists on `GAME_MANAGER` at `0x1407C2A90`; the row above
+is the registrar reached from the generic static call site, not the game-manager
+method. Generic names such as `Show`, `Hide`, `Attach`, `GetName`, `Resume`,
+`Stop`, `Pause`, and `Start` occur too widely for an unambiguous first-xref
+resolution and are left out of this table.
+
 The `GAME_MANAGER` map above is the proof of the pattern, not the full
 1,416-method map.
 
@@ -297,8 +321,12 @@ The object-component accessor remains `GetCI`.
 - `0x0FE8` (`AdMagazineHide`) is absent from the 476 parsed factory entries.
 - 10 factory xrefs are indirect/dynamic and still unnamed.
 - The 2,593 `FUN_140558350` registration xrefs are grouped into 315 registrar
-  functions (2,592 covered), but only `GAME_MANAGER` is parsed to name/handler
-  rows. The remaining 314 registrars and Lua-visible arity are still pending.
+  functions (2,592 covered), but only `GAME_MANAGER` is parsed exhaustively to
+  name/handler rows. The scoped pass adds the four unambiguous high-volume CI
+  methods above; the remaining registrars and Lua-visible arity are pending.
+- Arity is taken from the static call census (`nargs` in `out/ci_calls.tsv`), not
+  from the native handler signatures. Handlers receive a dispatch context, so
+  their C prototype does not state the Lua argument count.
 - The live probe covers 66 of 486 registered classes. The remaining classes are
   scene-specific; the static registry is the path to naming them.
 - `FUN_140588fb0` names and IDs are not yet committed as a table file; they can
@@ -309,6 +337,8 @@ The object-component accessor remains `GetCI`.
 - Live probe: `mods/archive/probe_ci.lua` (V5, archived).
 - Static call decoder: `tools/qdlua/script_api.py`.
 - Class registry: `FUN_140588fb0`, 486 xrefs, retail executable.
+- Registrar grouping: 2,593 xrefs to `FUN_140558350` -> 315 registrars.
+- Scoped handler rows: `out/ci_top_handlers.tsv`.
 - `GetCI` registration: `FUN_140470540`, docstring at the `GetCI` string
   `0x141DD8884`.
 - CppCall hook and owner handling:
