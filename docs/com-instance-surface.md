@@ -130,7 +130,7 @@ Representative `GAME_MANAGER` handlers:
 `PauseGame`'s handler calls `FUN_1405665B0(0x1078)` (the `GAME_MANAGER` class
 ID) and checks the class object's vtable at `+0x50`, confirming the method
 belongs to `GAME_MANAGER`. It takes only the receiver context in the pseudocode;
-the Lua-visible arity still needs call-site confirmation.
+the Lua-visible arity is `0`, from the static call census below.
 
 The registrar is not unique: `FUN_140558350` has 2,593 registration xrefs.
 A sequential sweep resolved 2,592 of them to **315 distinct registrar
@@ -489,6 +489,164 @@ documented methods: `EnableTemporalMovieAnalysis` 1, `SetTextureStreamingBias`
 1, `InvokeFxEvent` 3, `SetMotionGraphStateFromTags` 1, `ActivateFootLock` 1,
 `AddIntersection` 3.
 
+### Complete CI method list
+
+All **150** names the shipped scripts call on a `GetCI` result, with static
+site count and Lua arity (arguments excluding the receiver).
+
+| Method | Sites | Arity |
+|---|---:|---:|
+| `SetActive` | 5,862 | 1 |
+| `Show` | 3,556 | 0 |
+| `Hide` | 3,220 | 0 |
+| `InvokeFXEventNow` | 1,666 | 1 |
+| `SetMotionGraphFloatParameter` | 1,320 | 2 |
+| `LockMotionGraphFloatParameter` | 1,062 | 2 |
+| `WatchEntityWithParams` | 1,020 | 8 |
+| `ApplyShaderController` | 1,016 | 2 |
+| `Attach` | 827 | 3 |
+| `FadeInMotionGraph` | 478 | 1 |
+| `GetName` | 356 | 0 |
+| `SetLocalOffset` | 296 | 6 |
+| `Resume` | 242 | 0 |
+| `Stop` | 242 | 0 |
+| `Pause` | 233 | 0 |
+| `EnableTemporalMovieAnalysis` | 224 | 1 |
+| `SetTextureStreamingBias` | 222 | 1 |
+| `SetVariableBool` | 204 | 2 |
+| `Start` | 200 | 0 |
+| `SetShaderControllerValue` | 198 | 2 |
+| `ForceHighDef` | 178 | 1 |
+| `AddIntersection` | 162 | 3 |
+| `SetMotionGraphStateFromTags` | 133 | 1 |
+| `InvokeFxEvent` | 131 | 3 |
+| `ActivateFootLock` | 118 | 1 |
+| `ActivateWatchWithParams` | 114 | 5 |
+| `HasTag` | 112 | 2 |
+| `AddLocalVariableBool` | 103 | 2 |
+| `SetWatchTargetWait` | 102 | 2 |
+| `StopScript` | 102 | 0 |
+| `SetWatchSourceWait` | 100 | 3 |
+| `AddRoadEx` | 91 | 6 |
+| `SetVariableFloat` | 90 | 2 |
+| `SetWatchTargetRaycast` | 83 | 1 |
+| `GetVariableBool` | 81 | 1 |
+| `SaveAttachments` | 73 | 3 |
+| `EnableMotionKit` | 69 | 1 |
+| `LoadAttachments` | 67 | 3 |
+| `ActivateWatch` | 61 | 1 |
+| `DetachAll` | 58 | 0 |
+| `AddLocalVariableFloat` | 47 | 2 |
+| `SetRoadVehicleTypeBan` | 47 | 2 |
+| `UnsetCatalog` | 47 | 0 |
+| `SetIntersectionProbability` | 46 | 3 |
+| `UnsetGenericMotionKit` | 45 | 0 |
+| `SetWatchChestInfluence` | 44 | 2 |
+| `RetriggerZones` | 40 | 0 |
+| `StopWatchAllTargets` | 37 | 0 |
+| `TeleportToAddressWithAnimPose` | 37 | 6 |
+| `SetFromAddressWithOffset` | 36 | 7 |
+| `EnableMeshStreaming` | 33 | 1 |
+| `GetAddress` | 31 | 0 |
+| `ForceFinish` | 26 | 0 |
+| `GetEntity` | 26 | 0 |
+| `GetCatalog` | 24 | 0 |
+| `RemoveLocalVariable` | 24 | 1 |
+| `SetNextSmartObjectFilter` | 23 | 2 |
+| `BindSignalsPedestrianToTraffic` | 21 | 2 |
+| `BindSignalsTraffic` | 21 | 2 |
+| `GetVariableInt` | 21 | 1 |
+| `AddOnScreenDebugOutput` | 20 | 1 |
+| `AddTags` | 20 | 2 |
+| `SetVariableInt` | 19 | 2 |
+| `SetGMKSpeed` | 18 | 1 |
+| `UnsyncMotionKit` | 17 | 0 |
+| `AddLocalVariableInt` | 16 | 2 |
+| `GetVariableFloat` | 15 | 1 |
+| `Clear` | 11 | 0 |
+| `UnmapHierarchy` | 11 | 0 |
+| `BindSignalsPedestrian` | 10 | 2 |
+| `Init` | 10 | 0 |
+| `SetDiversityR` | 10 | 1 |
+| `SetIntersectionCurveOffset` | 10 | 5 |
+| `SetMaxSpawnPerLane` | 10 | 1 |
+| `SetMaxVehicleCount` | 10 | 1 |
+| `SetMinimalAnimation` | 10 | 1 |
+| `SetVehicleSpawnTimer` | 10 | 1 |
+| `Set` | 9 | 7 |
+| `SetTrafficSignalType` | 9 | 2 |
+| `TeleportToAddressWithAnimOffset` | 9 | 4 |
+| `GetSystemLanguage` | 8 | 0 |
+| `LoadDynamicChain` | 8 | 1 |
+| `SetPdtCrossAllowedDuration` | 8 | 1 |
+| `SetPdtCrossClearDuration` | 8 | 1 |
+| `SetRoadSpawnPriority` | 8 | 2 |
+| `SetSubtitleLanguage` | 8 | 1 |
+| `AddLane` | 7 | 4 |
+| `SetRandSpawnOnInit` | 7 | 1 |
+| `AddLocalVariableString` | 6 | 2 |
+| `GetWorld` | 6 | 0 |
+| `SetVehicleFullspeedMax` | 6 | 1 |
+| `SetVehicleFullspeedMin` | 6 | 1 |
+| `SyncMotionKit` | 6 | 2 |
+| `EnableDynamicChain` | 4 | 2 |
+| `LockFrameRate` | 4 | 1 |
+| `SetAlias` | 4 | 3 |
+| `SetIhmLanguage` | 4 | 1 |
+| `UnlockFrameRate` | 4 | 0 |
+| `WatchAddressWithParams` | 4 | 8 |
+| `GetDisplay` | 3 | 0 |
+| `Move` | 3 | 4 |
+| `SetAudioLanguage` | 3 | 1 |
+| `SetParkingLaneAutoFillUp` | 3 | 3 |
+| `SetParkingLaneParkStyle` | 3 | 3 |
+| `SetParkingSpaceSize` | 3 | 3 |
+| `SetPlayableCharacterNavigationOnRoads` | 3 | 1 |
+| `SetPosition` | 3 | 3 |
+| `SetVehicleCountAroundPlayerAngle` | 3 | 1 |
+| `SetVehicleCountAroundPlayerDistance` | 3 | 1 |
+| `SetVehicleInterruptionDistanceThreshold` | 3 | 1 |
+| `SetVehicleInterruptionSpeedThreshold` | 3 | 1 |
+| `ActivateWatchEx` | 2 | 2 |
+| `AddParkingLane` | 2 | 5 |
+| `GetGlobalPosition` | 2 | 0 |
+| `HidePedestrians` | 2 | 0 |
+| `ResumeGame` | 2 | 0 |
+| `SetFromOffsetFromAddress` | 2 | 7 |
+| `SetHead` | 2 | 1 |
+| `SetOrientation` | 2 | 3 |
+| `SetParkingSpaceSideBlocked` | 2 | 4 |
+| `SetParkingSpaceTypeRestriction` | 2 | 3 |
+| `SetVehicleDefaultWarningCooldown` | 2 | 1 |
+| `AddBusParkingLane` | 1 | 5 |
+| `CleanInterscene` | 1 | 0 |
+| `DeleteDynamicChain` | 1 | 1 |
+| `GetHead` | 1 | 0 |
+| `GetPositionX` | 1 | 0 |
+| `GetPositionY` | 1 | 0 |
+| `GetPositionZ` | 1 | 0 |
+| `GetShapeDirection` | 1 | 2 |
+| `GetVariableString` | 1 | 1 |
+| `HasVariable` | 1 | 1 |
+| `Kill` | 1 | 0 |
+| `MoveY` | 1 | 2 |
+| `MoveZ` | 1 | 2 |
+| `PauseGame` | 1 | 0 |
+| `SetGMKContext` | 1 | 1 |
+| `SetHierarchyLodDistanceFactor` | 1 | 1 |
+| `SetLodBias` | 1 | 1 |
+| `SetLodDistanceFactor` | 1 | 1 |
+| `SetParkingLaneBlendToCenter` | 1 | 3 |
+| `SetPlayableCharacterClearPathOnCrosswalks` | 1 | 1 |
+| `SetSpeedVariableInertia` | 1 | 1 |
+| `SetTriggerLoadigns` | 1 | 1 |
+| `SetVehicleInterruptionEventGlobalCooldown` | 1 | 1 |
+| `SetVehicleStuckDistanceThreshold` | 1 | 1 |
+| `SetVehicleStuckEventGlobalCooldown` | 1 | 1 |
+| `SetVehicleStuckSpeedThreshold` | 1 | 1 |
+| `SetVehicleStuckWarningDelay` | 1 | 1 |
+| `SetZoneType` | 1 | 1 |
+
 The direct `CppCall` census is unchanged by this extension: **344,793** sites,
 **183** distinct methods, **0** dynamic. The top entries remain `GetCI`
 (60,061), `ActivateObject` (45,849), `RegisterObject` (27,169),
@@ -525,8 +683,8 @@ The object-component accessor remains `GetCI`.
   functions (2,592 covered). `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC`
   are parsed exhaustively; the scoped pass also parses the registrars reached by
   the twenty-three highest-volume CI method names, including the short names
-  `Show`, `Hide` and `Stop`. The remaining registrars and Lua-visible arity are
-  pending.
+  `Show`, `Hide` and `Stop`. The remaining registrars are pending; arity is
+  settled for every name by the static call census.
 - `search_strings` returns no hits for names shorter than five characters; use
   a NUL-terminated `search_bytes` pattern for names such as `Show`/`Hide`/`Stop`.
 - The `Stop` name string `0x141DB1A80` has 51 xrefs but only 49 registrars. The

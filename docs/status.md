@@ -50,8 +50,8 @@ Phase 4's *infrastructure* ships (the `DBH` namespace, per-frame callbacks, the
 `mods/*.lua` loader, boot-crash quarantine, the script-load trace). Its *goal* —
 a mapped, validated call/API surface — is **in progress**: the direct `CppCall`
 census is saturated, the `GetCI` COM classes and the static CI method census are
-mapped in [`com-instance-surface.md`](com-instance-surface.md), and method
-handlers/arity are the remaining gap.
+mapped in [`com-instance-surface.md`](com-instance-surface.md), and per-class
+method handlers are the remaining gap.
 
 ## Open work and recent closures
 
