@@ -64,10 +64,19 @@ FUN_140588fb0(obj, "NAME", class_id, ?, object_size, factory, ?, base, flags)
 ```
 
 It installs the object vtable, allocates the method array at `obj[0x40]`, and
-stores the base class at `obj[5]`. Of the 486 xrefs, **476** were parsed
-directly into `name -> class_id`; the remaining 10 are indirect/dynamic
-factories or data/error xrefs. The registry spans IDs `0x0003` (`CATALOG`)
-through `0x4E23` (`COM_VIDEO_CATALOG`).
+stores the base class at `obj[5]`. Of the 486 xrefs, **476** name the class
+inline and **5** pass the name through a `DAT_` pointer, so **481** resolve to a
+`name -> class_id` pair. The other five xrefs are not class definitions:
+
+| Xref site | Kind |
+|---|---|
+| `FUN_1405634A0` (`0x140563675`, `0x140563730`, `0x1405637B0`) | generic instance creator: looks a class up by name, creates it with `FUN_140562D30` if absent |
+| `0x141FE3460`, `0x142B81E68` | data references, not procedures |
+
+The five indirect names are `NODE` (`0x07D2`, `DAT_141DB1238`), `MESH`
+(`0x07D9`, `DAT_141DA8D0C`), `MENU` (`0x10B0`, `DAT_141E47108`), `ANIM`
+(`0x0FA2`, `DAT_141E5DDD8`) and `AREA` (`0x0FA0`, `DAT_141E5EC64`). The
+registry spans IDs `0x0003` (`CATALOG`) through `0x4E23` (`COM_VIDEO_CATALOG`).
 
 `_com_type` in `_create_controller_tables` is the same class ID. The embedded
 scripts prove this, e.g. `GM_fMindPalace.lua` uses `4268` (`0x10AC`,
@@ -497,8 +506,9 @@ The object-component accessor remains `GetCI`.
 
 - `0x0FE8` is `ADDRESS`, registered through the alternate initializer
   `FUN_140588E20` by factory `FUN_140A277C0`, so it is absent from the
-  476-entry `FUN_140588FB0` table. `AdMagazineHide` is an instance name.
-- 10 factory xrefs are indirect/dynamic and still unnamed.
+  481-entry `FUN_140588FB0` table. `AdMagazineHide` is an instance name.
+- The `FUN_140588FB0` registry is fully resolved: 481 named classes plus three
+  generic instance-creation calls in `FUN_1405634A0` and two data xrefs.
 - The 2,593 `FUN_140558350` registration xrefs are grouped into 315 registrar
   functions (2,592 covered). `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC`
   are parsed exhaustively; the scoped pass also parses the registrars reached by
