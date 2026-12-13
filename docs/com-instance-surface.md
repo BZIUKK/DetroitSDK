@@ -107,6 +107,9 @@ so they have no per-method handler. A name registered repeatedly with different
 type IDs is a typed overload set: the shared accessor dispatches on the argument
 type instead of a per-method function pointer.
 
+That is the *first* of three registration paths; see
+[Registration APIs](#registration-apis) below.
+
 Representative `GAME_MANAGER` handlers:
 
 | Method | Handler RVA |
@@ -142,6 +145,66 @@ is complete; the remaining work is mechanical:
    `LEA R9,[handler]` -> `CALL 0x140558350` triples.
 2. Read the name strings and join the handlers to the runtime metatable names.
 3. Associate each registrar with its class ID/name.
+
+### Registration APIs
+
+Three different calls register Lua-visible members. A name is a method only if
+one of the first two forms binds a handler to it; the third form declares a
+variable.
+
+**A. Class registrar** — the form used by `FUN_140558350`:
+
+```text
+LEA RCX, [name]        ; name in RCX
+CALL 0x140565F50       ; create descriptor
+LEA R9,  [handler]     ; native handler
+CALL 0x140558350       ; register method
+```
+
+**B. Framework registrar** — `FUN_14059E0D0`, used by the game-control
+classes:
+
+```text
+LEA RDX, [name]        ; name in RDX, not RCX
+LEA R8,  [paramdesc]   ; parameter/type descriptor, e.g. 0x141DE5960
+LEA R9,  [handler]     ; native handler
+MOV RCX, RDI           ; class/container
+CALL 0x14059E0D0       ; register method
+```
+
+**C. Variable declaration** — `FUN_1405CA7B0`, a variable slot, not a method:
+
+```text
+MOV R8D, typeid        ; value type
+LEA RDX, [name]
+LEA RCX, [container]
+CALL 0x1405CA7B0       ; declare variable
+```
+
+Handlers found only through form B: `SetVariableFloat` in `FUN_1404EA7D0`
+(`0x1404DA7D0`), `FUN_14050E8E0` (`0x1404F66C0`), `FUN_1407D0200`
+(`0x14078D820`) and `FUN_1407D2500` (`0x14078F290`); `SaveAttachments` and
+`LoadAttachments` in `FUN_14043E440` (`0x140434660` for `SaveAttachments`).
+
+Form B and C registrars are not class factories. Their callers are
+game-control metadata setup functions, each carrying one class string, so
+attribution goes `xrefs(registrar)` -> `resolve_containing_procedure` ->
+`batch_decompile` the caller and read that string:
+
+| Registrar | Setup function | Class string |
+|---|---|---|
+| `FUN_14043E440` | `FUN_140434450` | `GC_ANIMATION_SYSTEM` |
+| `FUN_1407D0200` | `FUN_14078D5C0` | `GC_GUI_2D` |
+| `FUN_1407D2500` | `FUN_14078EFD0` | `GC_GUI_3D` |
+| `FUN_1404D24A0` | `FUN_14047E4B0` | `GCP_VARIABLE_ABC` / `GCP_VARIABLE_FLOAT` |
+| `FUN_1404EA7D0` | `FUN_140476020` | `GC_VARIABLE_CONTAINER` |
+| `FUN_14050E8E0` | `FUN_140486ED0` | `GS_GLOBAL_VARIABLES` |
+| `FUN_1404D1810` | `FUN_14047E4B0` family | `GCP_VARIABLE_ABC` / `BOOL` |
+
+These setup functions contain only `FUN_14059E0D0` and `FUN_1405CA7B0` calls —
+no `FUN_140588FB0`, `FUN_140557E60` or `FUN_140588E20` — which is why the
+`GC_*`/`GS_*`/`GCP_*` framework classes cannot be attributed through the class
+registry.
 
 ### Scoped top CI-method handlers
 
@@ -235,6 +298,37 @@ overload set rather than one RVA.
 `SCRIPT_ENTITY_ABC` (`FUN_1408A0ED0`) dominates the entity-facing surface: it
 owns most of the motion-graph, shader-controller and FX methods that scripts call
 on a character.
+
+### Second-tier CI methods
+
+The next eighteen names (rank 26-43) were resolved the same way. Together with
+the table above they cover roughly **93%** of all CI call sites.
+
+| Method | Sites | Arity | Class / registrar | Handler |
+|---|---:|---:|---|---:|
+| `ActivateWatchWithParams` | 114 | 5 | `CHARACTER` | overload set |
+| `HasTag` | 112 | 2 | `PEDESTRIAN_MANAGER` (`0x121E`) | overload set |
+| `AddLocalVariableBool` | 103 | 2 | `COMMUNICATOR` (`0x0001`) | `0x140584D20` |
+| `SetWatchTargetWait` | 102 | 2 | `CHARACTER` | `0x1407562C0` |
+| `StopScript` | 102 | 0 | `SCRIPT_FUNCTION` (`0x113A`), `SCRIPT_TIMER` (`0x0FED`), `SCRIPT_ZONE` (`0x0FC5`) | `0x140700440`, `0x140706C50`, `0x1408CDBA0` |
+| `SetWatchSourceWait` | 100 | 3 | `CHARACTER` | `0x140755BE0` |
+| `AddRoadEx` | 91 | 6 | `TRAFFIC_MANAGER` (`0x109F`) | overload set |
+| `SetVariableFloat` | 90 | 2 | `COMMUNICATOR` | `0x140584640` |
+| `SetWatchTargetRaycast` | 83 | 1 | `CHARACTER` | `0x140756960` |
+| `GetVariableBool` | 81 | 1 | `COMMUNICATOR` | `0x140583870` |
+| `SaveAttachments` | 73 | 3 | `SCRIPT_ENTITY_ABC` (`0x0FDA`) | `0x1408B2F70` |
+| `EnableMotionKit` | 69 | 1 | `SCRIPT_ENTITY_ABC` | `0x1408AA430` |
+| `LoadAttachments` | 67 | 3 | `SCRIPT_ENTITY_ABC` | `0x1408B3200` |
+| `ActivateWatch` | 61 | 1 | `CHARACTER` | `0x14074F800` |
+| `DetachAll` | 58 | 0 | `SCRIPT_ENTITY_ABC` | `0x1408B2B30` |
+| `UnsetCatalog` | 47 | 0 | `CHARACTER` | `0x140753110` |
+| `SetRoadVehicleTypeBan` | 47 | 2 | `TRAFFIC_MANAGER` | `0x140CC6070` |
+| `AddLocalVariableFloat` | 47 | 2 | `COMMUNICATOR` | `0x1405851C0` |
+
+`SetVariableFloat`, `GetVariableBool` and `SaveAttachments` also appear in the
+game-control framework registrars described under
+[Registration APIs](#registration-apis), on their form-B handlers — the same Lua
+name is reachable through more than one class family.
 
 ### Full maps for the two entity classes
 
@@ -682,9 +776,15 @@ The object-component accessor remains `GetCI`.
 - The 2,593 `FUN_140558350` registration xrefs are grouped into 315 registrar
   functions (2,592 covered). `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC`
   are parsed exhaustively; the scoped pass also parses the registrars reached by
-  the twenty-three highest-volume CI method names, including the short names
-  `Show`, `Hide` and `Stop`. The remaining registrars are pending; arity is
-  settled for every name by the static call census.
+  the forty-three highest-volume CI method names — about 93% of all CI call
+  sites — including the short names `Show`, `Hide`, `Stop` and `Start`. The
+  remaining registrars are pending; arity is settled for every name by the static
+  call census.
+- Three registration APIs exist, not one: `FUN_140558350` (class registrars),
+  `FUN_14059E0D0` (game-control framework registrars, name in `RDX` plus a
+  parameter descriptor) and `FUN_1405CA7B0` (variable declaration, not a method).
+  The `GC_*`/`GS_*`/`GCP_*` classes are only reachable through the second and
+  third, which is why they do not appear in the 481-entry class registry.
 - `search_strings` returns no hits for names shorter than five characters; use
   a NUL-terminated `search_bytes` pattern for names such as `Show`/`Hide`/`Stop`.
 - The `Stop` name string `0x141DB1A80` has 51 xrefs but only 49 registrars. The

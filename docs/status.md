@@ -61,9 +61,12 @@ method handlers are the remaining gap.
    CI method census are in [`com-instance-surface.md`](com-instance-surface.md).
    All five direct `GetCI` classes are named (including `0x0FE8` `ADDRESS`),
    `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC` are parsed exhaustively,
-   and the twenty-three highest-volume CI method names are mapped to per-class
-   handlers. The `FUN_140588FB0` registry is fully resolved (481 named classes)
-   and CI method arity is fixed per name, taken from the static call census.
+   and the forty-three highest-volume CI method names (about 93% of CI call
+   sites) are mapped to per-class handlers. The `FUN_140588FB0` registry is fully
+   resolved (481 named classes), CI method arity is fixed per name from the static
+   call census, and the three registration APIs — `FUN_140558350`,
+   `FUN_14059E0D0` and `FUN_1405CA7B0` — are documented, which covers the
+   `GC_*`/`GS_*`/`GCP_*` framework classes.
    Open: the other 314 registrars.
 2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
    remain planned. The shipped `DBH.Game` surface is in
