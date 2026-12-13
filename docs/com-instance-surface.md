@@ -546,16 +546,28 @@ All types share a base surface of roughly 40 methods: `AddLocalVariable*`,
 
 ## Static CI method call census
 
-`tools/qdlua/script_api.py` now decodes calls on the result of
-`CppCall(..., "GetCI")`, including both the direct form
-`CppCall(obj, "GetCI"):Method(...)` and the local form
-`local ci = CppCall(...); ci:Method(...)`.
+`tools/qdlua/script_api.py` decodes calls on the result of
+`CppCall(..., "GetCI")` in all three shapes the bytecode can produce:
+
+```text
+CppCall(obj, "GetCI"):Method(...)      -- colon form, receiver is implicit self
+local ci = CppCall(obj, "GetCI")
+ci:Method(...)                         -- colon form through a local
+ci.Method(ci, ...)                     -- dot form, receiver is argument 1
+```
 
 Full scan of the shipped scripts:
 
 - **25,604** static CI method sites.
 - **150** distinct CI method names.
 - **0** dynamic method names.
+
+The dot form contributes **no sites**: the scripts always use the colon form
+(receiver excluded from `Arity`), so the three shapes agree on the same census.
+A CI row now also carries the `receiver` register tag of the expression passed to
+`CppCall`, which separates a table expression (`tbl`), a call result
+(`callresult`) and a named global (`g:Name`) — it is a script-side hint, not a
+class, because the returned class is only known at run time.
 
 Top CI methods by static site count (`Arity` is the Lua-visible argument count
 excluding the receiver):
@@ -755,7 +767,7 @@ The direct `CppCall` census is unchanged by this extension: **344,793** sites,
 Run the CI census with:
 
 ```text
-py -3 tools/qdlua/script_api.py cicalls --type retail --out out/ci_calls.tsv
+py -3 tools/qdlua/script_api.py cicalls --out out/ci_calls.tsv --top 30
 ```
 
 ## Clarification: `GenericGetCI`

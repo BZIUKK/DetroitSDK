@@ -187,9 +187,16 @@ py -3 tools/qdlua/script_api.py index --out out/index.tsv
 # decode every static CppCall(<svc>, "Method", ...) site from the bytecode
 py -3 tools/qdlua/script_api.py cppcalls --out out/calls.tsv --top 30
 
+# decode every call on a CppCall(..., "GetCI") result, with its receiver tag
+py -3 tools/qdlua/script_api.py cicalls --out out/ci_calls.tsv --top 30
+
 # join the script surface against the documented (live-census) surface
 py -3 tools/qdlua/script_api.py correlate --calls out/calls.tsv \
     --known docs/lua-api-surface.md --section "## 4."
+
+# the same join for the GetCI method census instead of direct CppCall sites
+py -3 tools/qdlua/script_api.py correlate --calls out/ci_calls.tsv --ci \
+    --known docs/com-instance-surface.md
 ```
 
 ## 6. Findings and next steps
@@ -291,6 +298,32 @@ API, the engine Lua calls the *runtime* API.
 - It gives the census a **ground-truth oracle**: any live method not in the 183,
   or any live arity not among the script shapes, is either engine-Lua-driven or a
   census artefact.
+
+### 7.5 The `GetCI` method surface
+
+`GetCI` is not a method with one handler: it returns a COM instance whose class
+decides the method table. `cicalls` therefore follows the *result* of
+`CppCall(..., "GetCI")` and decodes the calls made on it, in colon form
+(`CppCall(o,"GetCI"):M(...)`), through a local (`local ci = ...; ci:M(...)`) and
+in dot form (`ci.M(ci, ...)`). Result over `SCRIPT_COLLECTION`:
+
+| Metric | Value |
+|---|---|
+| static CI method sites | **25,604** |
+| distinct CI method names | **150** |
+| colon/local sites | 25,604 |
+| dot-form sites | 0 |
+| sites with a non-constant method | 0 |
+
+Arity is a property of the *name*: all 25,604 sites give every one of the 150
+names a single argument count, so `SetActive` takes one argument whichever class
+answers. Each row also records the receiver register tag (a named global, a table
+expression or a call result) as a script-side hint; the class itself is a runtime
+property of the returned object. The per-class native side is in
+[`com-instance-surface.md`](com-instance-surface.md).
+
+`correlate --ci --calls out/ci_calls.tsv --known docs/com-instance-surface.md`
+joins that census against the documented CI surface.
 
 ## 8. Can the scripts be overridden?
 

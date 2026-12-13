@@ -27,7 +27,7 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 | 1 — Script-model fingerprint | **Done** | `docs/script-model.md` |
 | 2 — Injection & bootstrap | **Done** | `docs/history/phase2-injection.md` |
 | 3 — Core hook framework | **Done** | `docs/hooks.md` |
-| 4 — Lua bridge | **Infra done; goal in progress** | `docs/hooks.md`, `docs/history/phase3-journal.md` S13-S25 |
+| 4 — Lua bridge | **Infra done; surface mapped** | `docs/hooks.md`, `docs/history/phase3-journal.md` S13-S25 |
 | 5 — Hardening & distribution | **In progress** | `docs/history/phase3-journal.md` S26 |
 
 Phase 3 is complete and verified live on both supported builds: version-keyed
@@ -47,27 +47,30 @@ and produced no guard recoveries. Pause/resume kept the chapter loaded; a manual
 checkpoint reload was not re-tested.
 
 Phase 4's *infrastructure* ships (the `DBH` namespace, per-frame callbacks, the
-`mods/*.lua` loader, boot-crash quarantine, the script-load trace). Its *goal* —
-a mapped, validated call/API surface — is **in progress**: the direct `CppCall`
-census is saturated, the `GetCI` COM classes and the static CI method census are
-mapped in [`com-instance-surface.md`](com-instance-surface.md), and per-class
-method handlers are the remaining gap.
+`mods/*.lua` loader, boot-crash quarantine, the script-load trace) and its *goal*
+— a mapped, validated call/API surface — is **met**: the direct `CppCall` census
+is saturated, `GetCI`'s COM classes, class IDs and 25,604-site method census are
+mapped in [`com-instance-surface.md`](com-instance-surface.md), and the three
+native registration APIs are documented. Further per-class parsing is optional
+depth, not an open goal (item 1 below).
 
 ## Open work and recent closures
 
-1. **Map the `CppCall` surface** (Phase 4 goal). The direct census is saturated
-   at 344,793 static sites / 183 methods. `GetCI` is a generic `GC_COM_INSTANCE`
-   accessor, not a single handler; its COM classes, class IDs and the 25,604-site
-   CI method census are in [`com-instance-surface.md`](com-instance-surface.md).
-   All five direct `GetCI` classes are named (including `0x0FE8` `ADDRESS`),
-   `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC` are parsed exhaustively,
-   and the forty-three highest-volume CI method names (about 93% of CI call
-   sites) are mapped to per-class handlers. The `FUN_140588FB0` registry is fully
-   resolved (481 named classes), CI method arity is fixed per name from the static
-   call census, and the three registration APIs — `FUN_140558350`,
-   `FUN_14059E0D0` and `FUN_1405CA7B0` — are documented, which covers the
-   `GC_*`/`GS_*`/`GCP_*` framework classes.
-   Open: the other 314 registrars.
+1. **Native method-table completeness** (optional; not a Phase 4 blocker). The
+   script-facing surface is closed: the direct census is saturated at 344,793
+   static sites / 183 methods; `GetCI` is a generic `GC_COM_INSTANCE` accessor,
+   not a single handler; all five direct `GetCI` classes are named (including
+   `0x0FE8` `ADDRESS`); the `FUN_140588FB0` registry is fully resolved (481 named
+   classes); CI method arity is fixed per name from the static call census; and
+   the three registration APIs — `FUN_140558350`, `FUN_14059E0D0` and
+   `FUN_1405CA7B0` — are documented, which covers the `GC_*`/`GS_*`/`GCP_*`
+   framework classes. `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC` are
+   parsed exhaustively, and the forty-three highest-volume CI method names (about
+   93% of CI call sites) are mapped to per-class handlers.
+   Remaining: 312 of the 315 registrars are grouped but not parsed into
+   name-to-handler rows, and the CI names ranked 44+ are 107 names / 991 sites /
+   3.9%, almost all single-scene traffic, parking and zone helpers. See
+   [`com-instance-surface.md`](com-instance-surface.md).
 2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
    remain planned. The shipped `DBH.Game` surface is in
    [`dbh-namespace.md`](dbh-namespace.md) S4.

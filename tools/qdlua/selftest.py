@@ -16,9 +16,13 @@ Checks:
      banks must resolve.
   3. SEQUENCE - if `out/police/seq_10168.bin` is present, the choice table must
      be found at 0x538e with 4 records and the THANKS condition at 0x54c5.
+  4. Script API - `script_api.py` must see every static `CppCall` site and every
+     call on a `GetCI` result in colon, local and dot form, with the receiver
+     expression and the Lua-visible arity.
 """
 from __future__ import annotations
 
+import collections
 import os
 import sys
 import tempfile
@@ -195,6 +199,20 @@ SYMBOL_CASES = [
 THANKS_SEQ = os.path.join(_REPO, "out", "police", "seq_10168.bin")
 THANKS_COND = "9b02d3a93db84d84"
 THANKS_COND_OFFSET = 0x54C5
+
+# One chunk exercising every CppCall shape the decoder claims to see: the direct
+# census, the colon form, the local-variable form, and the dot form (where the
+# receiver is an explicit argument, not Lua's implicit self).
+SCRIPT_API_SOURCE = (
+    "local function f()\n"
+    '  CppCall(SL_Target, "GetCI"):Show()\n'
+    '  local ci = CppCall(SL_Target, "GetCI")\n'
+    "  ci:SetActive(true)\n"
+    "  ci.Hide(ci)\n"
+    '  CppCall(SL_Target, "ActivateObject", "guid")\n'
+    "end\n"
+    "return f\n"
+)
 
 
 def run(cmd, **kw):
@@ -395,6 +413,44 @@ def check_sequence(verbose):
     return failures
 
 
+def check_script_api(luac, work, verbose):
+    """`script_api.py` must decode every CppCall/GetCI form, not just one.
+
+    The decoder is a register-tracking heuristic, so the failure mode is
+    silence: a form it does not model simply produces no rows and the census
+    still prints a confident zero. This compiles one chunk with all three CI
+    shapes and asserts the exact method/arity/receiver set.
+    """
+    lua = os.path.join(work, "script_api.lua")
+    chunk = os.path.join(work, "script_api.luac")
+    with open(lua, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(SCRIPT_API_SOURCE)
+    built = run([luac, "-o", chunk, lua])
+    if built.returncode != 0:
+        return [("script_api", "luac failed: " + built.stderr.strip())]
+    import script_api
+
+    proto = load_chunk(chunk)
+    direct = collections.Counter(m for m, _n, _s in script_api.cpp_call_sites(proto))
+    if direct["GetCI"] != 2 or direct["ActivateObject"] != 1:
+        return [("script_api", "CppCall sites: %r" % dict(direct))]
+
+    ci = {}
+    receivers = set()
+    for method, nargs, _sig, recv in script_api.ci_call_sites(proto):
+        ci[method] = nargs
+        receivers.add(recv)
+    expected = {"Show": 0, "SetActive": 1, "Hide": 0}
+    if ci != expected:
+        return [("script_api", "CI sites: %r, expected %r" % (ci, expected))]
+    if receivers != {"g:SL_Target"}:
+        return [("script_api", "receivers: %r, expected {'g:SL_Target'}" % (receivers,))]
+    if verbose:
+        print("    %-16s %d CppCall, %d CI site(s), 1 receiver" %
+              ("script_api", sum(direct.values()), len(ci)))
+    return []
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     verbose = "--verbose" in argv or "-v" in argv
@@ -410,6 +466,7 @@ def main(argv=None):
     try:
         failures += check_decompiler(luac, work, verbose)
         failures += check_annotations(luac, work, verbose)
+        failures += check_script_api(luac, work, verbose)
         failures += check_symbols(verbose)
         failures += check_sequence(verbose)
     finally:
@@ -419,6 +476,7 @@ def main(argv=None):
     for group, why in failures:
         print("FAIL %-12s %s" % (group, why))
     total = len(FIXTURES)
+    total += 1                                   # script_api
     if "symbols" not in SKIPPED:
         total += len(SYMBOL_CASES)
     if "annot" not in SKIPPED:

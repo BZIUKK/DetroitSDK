@@ -617,8 +617,13 @@ repository:
 4. The `seq_10168` choice table must be found at `0x538e` with four records,
    `THANKS` in slot 2, and the condition id at `0x54c5` - the exact offset
    the SEQUENCE patch rewrites.
+5. A script-API fixture: one chunk holding a direct `CppCall`, a `GetCI` colon
+   call, a `GetCI` local and a `GetCI` dot call. `script_api.py` must report the
+   exact method set, the Lua-visible arity (receiver excluded) and the receiver
+   tag for all three CI shapes - the decoder's failure mode is silence, so a
+   missing form would otherwise still print a confident zero.
 
-Exit code 0 when every check passes (currently `OK - 16 checks, 0 failure(s)`),
+Exit code 0 when every check passes (currently `OK - 24 checks, 0 failure(s)`),
 1 otherwise. The suite is the quickest way to confirm a decompiler change did
 not regress a shipped-chunk workflow; run it before rebuilding a replacement
 chunk.
