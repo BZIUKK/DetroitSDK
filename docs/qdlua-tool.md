@@ -634,6 +634,28 @@ Trailing `RETURN` after `TAILCALL`/`RETURN` is dropped and empty two-branch
 guards collapse to one line. The defect analysis is in
 [`history/qdlua-defect-journal.md`](history/qdlua-defect-journal.md) S13.13.
 
+### 13.14 Native method tables come from Ghidra, not the decompiler (2026-12-13)
+
+The script-side surface ends at `CppCall(obj, "GetCI"):Method(...)`; what the
+call reaches is a native method table registered per class. Hand-parsing those
+315 registration functions is what the tooling now removes:
+
+- `tools/ghidra/ExportMethodTables.java` is a Ghidra headless post-script
+  (Java, because Ghidra 12 ships no Jython) that walks every registration site
+  and writes `ghidra_entries.tsv`, `ghidra_functions.tsv`, `ghidra_callers.tsv`
+  and `ghidra_classes.tsv` into `out/`. A post-pass over an already-analysed
+  database takes about 90 seconds.
+- `tools/ghidra/merge_registrars.py` joins that export with the `cicalls` census
+  and emits `out/registrar_methods.tsv` plus the reference document
+  [`com-instance-methods.md`](com-instance-methods.md). It sits with the exporter
+  rather than in `qdlua/`, because it reads no Lua: `qdlua` only supplies the
+  census that gives each name its site count and arity.
+
+The result is 3,078 method rows with 3,077 native handlers over 315 classes, and
+129 of the 150 CI method names the scripts call, which is 99.7% of CI call sites.
+Setup, the `analyzeHeadless.bat` argument-quoting workaround and the known gaps
+are in [`../tools/ghidra/README.md`](../tools/ghidra/README.md).
+
 ## 14. M5 - the replace-a-chunk spike (done: a shipped chunk runs our build)
 
 M5 asked whether bytecode can be substituted **at the engine's script-load path**.

@@ -64,13 +64,18 @@ depth, not an open goal (item 1 below).
    classes); CI method arity is fixed per name from the static call census; and
    the three registration APIs — `FUN_140558350`, `FUN_14059E0D0` and
    `FUN_1405CA7B0` — are documented, which covers the `GC_*`/`GS_*`/`GCP_*`
-   framework classes. `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC` are
-   parsed exhaustively, and the forty-three highest-volume CI method names (about
-   93% of CI call sites) are mapped to per-class handlers.
-   Remaining: 312 of the 315 registrars are grouped but not parsed into
-   name-to-handler rows, and the CI names ranked 44+ are 107 names / 991 sites /
-   3.9%, almost all single-scene traffic, parking and zone helpers. See
-   [`com-instance-surface.md`](com-instance-surface.md).
+   framework classes.
+   The native side is mapped too, and mechanically: `tools/ghidra/ExportMethodTables.java`
+   dumps every registration site from a Ghidra database and
+   `tools/ghidra/merge_registrars.py` joins it into the exhaustive table shipped as
+   [`com-instance-methods.md`](com-instance-methods.md) — 2,268 registration
+   functions, 3,078 method rows with 3,077 native handlers, 315 classes, and 129
+   of the 150 CI method names the scripts call, which is **99.7% of CI call
+   sites**. The remaining twenty-one names are traffic-manager setters whose
+   strings are absent from the executable, so they are not native method names.
+   Open depth: 61 registration functions (433 method rows, mostly game-control
+   framework registrars reached from setup functions) still have no class
+   attribution.
 2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
    remain planned. The shipped `DBH.Game` surface is in
    [`dbh-namespace.md`](dbh-namespace.md) S4.

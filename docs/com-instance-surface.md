@@ -15,6 +15,15 @@ BigFile scripts.
 The names and class IDs are stable. The per-run type numbers are probe-local and
 are kept only to show how the list was assembled.
 
+The exhaustive name-to-handler map is no longer hand-built: it is generated from
+a Ghidra database by `tools/ghidra/ExportMethodTables.java` and
+`tools/ghidra/merge_registrars.py`, and ships as
+[`com-instance-methods.md`](com-instance-methods.md). That export covers 3,078
+method rows over 315 classes and resolves 129 of the 150 CI method names the
+scripts call, which is 99.7% of all CI call sites. This document keeps the
+narrative, the mechanism and the curated tables; the reference file holds the
+full list.
+
 ## What `GetCI` returns
 
 `GetCI` is registered on `GAME_ENGINE_SERVICE`. Its registration docstring is:
@@ -792,12 +801,13 @@ The object-component accessor remains `GetCI`.
 - The `FUN_140588FB0` registry is fully resolved: 481 named classes plus three
   generic instance-creation calls in `FUN_1405634A0` and two data xrefs.
 - The 2,593 `FUN_140558350` registration xrefs are grouped into 315 registrar
-  functions (2,592 covered). `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC`
-  are parsed exhaustively; the scoped pass also parses the registrars reached by
-  the forty-three highest-volume CI method names — about 93% of all CI call
-  sites — including the short names `Show`, `Hide`, `Stop` and `Start`. The
-  remaining registrars are pending; arity is settled for every name by the static
-  call census.
+  functions (2,592 covered), and every one of them is now parsed: the Ghidra
+  export reads 3,078 method rows with 3,077 native handlers over 315 classes,
+  resolving 129 of the 150 CI method names — 99.7% of CI call sites. Arity is
+  settled for every name by the static call census. The twenty-one names that do
+  not resolve are traffic-manager setters whose strings are absent from the
+  executable, so they are not native method names at all. The full map is
+  [`com-instance-methods.md`](com-instance-methods.md).
 - Three registration APIs exist, not one: `FUN_140558350` (class registrars),
   `FUN_14059E0D0` (game-control framework registrars, name in `RDX` plus a
   parameter descriptor) and `FUN_1405CA7B0` (variable declaration, not a method).
@@ -833,6 +843,8 @@ The object-component accessor remains `GetCI`.
 - Class registry: `FUN_140588fb0`, 486 xrefs, retail executable; alternate
   initializers `FUN_140557e60` (59 xrefs) and `FUN_140588e20` (539 xrefs).
 - Registrar grouping: 2,593 xrefs to `FUN_140558350` -> 315 registrars.
+- Full method-table export: `tools/ghidra/ExportMethodTables.java` (headless
+  Ghidra) and `tools/ghidra/merge_registrars.py`.
 - Scoped handler rows: `out/ci_top_handlers.tsv` (regenerable artifact).
 - `GetCI` registration: `FUN_140470540`, docstring at the `GetCI` string
   `0x141DD8884`.
