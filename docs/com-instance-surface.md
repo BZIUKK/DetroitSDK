@@ -457,25 +457,37 @@ Full scan of the shipped scripts:
 - **150** distinct CI method names.
 - **0** dynamic method names.
 
-Top CI methods by static site count:
+Top CI methods by static site count (`Arity` is the Lua-visible argument count
+excluding the receiver):
 
-| Method | Sites |
-|---|---:|
-| `SetActive` | 5,862 |
-| `Show` | 3,556 |
-| `Hide` | 3,220 |
-| `InvokeFXEventNow` | 1,666 |
-| `SetMotionGraphFloatParameter` | 1,320 |
-| `LockMotionGraphFloatParameter` | 1,062 |
-| `WatchEntityWithParams` | 1,020 |
-| `ApplyShaderController` | 1,016 |
-| `Attach` | 827 |
-| `FadeInMotionGraph` | 478 |
-| `GetName` | 356 |
-| `SetLocalOffset` | 296 |
-| `Stop` | 242 |
-| `Resume` | 242 |
-| `Pause` | 233 |
+| Method | Sites | Arity |
+|---|---:|---:|
+| `SetActive` | 5,862 | 1 |
+| `Show` | 3,556 | 0 |
+| `Hide` | 3,220 | 0 |
+| `InvokeFXEventNow` | 1,666 | 1 |
+| `SetMotionGraphFloatParameter` | 1,320 | 2 |
+| `LockMotionGraphFloatParameter` | 1,062 | 2 |
+| `WatchEntityWithParams` | 1,020 | 8 |
+| `ApplyShaderController` | 1,016 | 2 |
+| `Attach` | 827 | 3 |
+| `FadeInMotionGraph` | 478 | 1 |
+| `GetName` | 356 | 0 |
+| `SetLocalOffset` | 296 | 6 |
+| `Stop` | 242 | 0 |
+| `Resume` | 242 | 0 |
+| `Pause` | 233 | 0 |
+
+Arity is a property of the **name**, not of the class: all 25,604 sites across
+all 150 method names use a single argument count per name (zero names have mixed
+arity). The same `SetActive` is `1` argument whether it resolves to a
+`GAME_MANAGER`, `RETICLE` or `TRAFFIC_MANAGER` handler. Native handler
+signatures cannot supply this — handlers receive a dispatch context — so the
+static call census is the arity source of record. Remaining arities for the
+documented methods: `EnableTemporalMovieAnalysis` 1, `SetTextureStreamingBias`
+1, `SetVariableBool` 2, `Start` 0, `SetShaderControllerValue` 2, `ForceHighDef`
+1, `InvokeFxEvent` 3, `SetMotionGraphStateFromTags` 1, `ActivateFootLock` 1,
+`AddIntersection` 3.
 
 The direct `CppCall` census is unchanged by this extension: **344,793** sites,
 **183** distinct methods, **0** dynamic. The top entries remain `GetCI`

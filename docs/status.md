@@ -62,8 +62,9 @@ handlers/arity are the remaining gap.
    All five direct `GetCI` classes are named (including `0x0FE8` `ADDRESS`),
    `GAME_MANAGER`, `CHARACTER` and `SCRIPT_ENTITY_ABC` are parsed exhaustively,
    and the twenty-three highest-volume CI method names are mapped to per-class
-   handlers. Open: the other 314 registrars, method arity, and the 10 unnamed
-   factory paths.
+   handlers. The `FUN_140588FB0` registry is fully resolved (481 named classes)
+   and CI method arity is fixed per name, taken from the static call census.
+   Open: the other 314 registrars.
 2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
    remain planned. The shipped `DBH.Game` surface is in
    [`dbh-namespace.md`](dbh-namespace.md) S4.
