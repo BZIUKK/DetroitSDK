@@ -304,6 +304,12 @@ on a character.
 The next eighteen names (rank 26-43) were resolved the same way. Together with
 the table above they cover roughly **93%** of all CI call sites.
 
+The tail is a long one: **75** of the 150 names cover **99%** of the 25,604
+static sites, and the remaining 107 names account for 991 sites (3.9%), about
+nine sites each. Those are single-scene helpers — traffic, parking and zone
+setters — so the mapped set above is the practical surface rather than a sample
+of it.
+
 | Method | Sites | Arity | Class / registrar | Handler |
 |---|---:|---:|---|---:|
 | `ActivateWatchWithParams` | 114 | 5 | `CHARACTER` | overload set |
