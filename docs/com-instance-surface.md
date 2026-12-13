@@ -205,8 +205,8 @@ NUL-terminated byte pattern. Each has exactly one real string start:
 `SCRIPT_ENTITY_ABC` (`0x1408A4DB0` / `0x1408A4C10`) and on
 `CAMERA_SYSTEM_BANK` (`0x140B1D540` / `0x140B1D6E0`). `Stop` is a controller
 primitive with 41 per-class handlers spread across the controller registrars.
-Seven `Stop` registrars still parse as `no-name`; they load the name address
-somewhere other than a `LEA RCX` immediately before the descriptor call.
+The `Stop` name string has 51 xrefs but only 49 registrars; the extras are
+non-registrar tables (see below).
 `Start` is the widest single name: almost every controller registers it, which
 is why its 200 script sites fan out over 111 registrars.
 
@@ -262,12 +262,20 @@ and read the `FUN_140588FB0` / `FUN_140557E60` / `FUN_140588E20` call inside it,
 which carries the class name and 16-bit ID. There are three class initializers,
 not one — `FUN_140588FB0` (486 xrefs), `FUN_140557E60` (59) and `FUN_140588E20`
 (539) — so the 476-entry `FUN_140588FB0` table alone does not name every class.
-This resolved all twelve `SetActive` registrars and 47 of the 56 registrars
-reached by `Pause`, `Resume` and `Stop`. The nine that stay unnamed are
-base/attribute registrars invoked from shared setup functions rather than from a
-single class factory: `FUN_1404B8C80`, `FUN_1405D5DF0`, `FUN_1405DBD70`,
+This resolved all twelve `SetActive` registrars and all 47 registrars reached by
+`Pause`, `Resume` and `Stop`.
+
+Nine further functions initially looked like unnamed registrars because they
+reference the name strings: `FUN_1404B8C80`, `FUN_1405D5DF0`, `FUN_1405DBD70`,
 `FUN_140AA3B50`, `FUN_140F95C00`, `FUN_14048ACA0`, `FUN_1404EA140`,
-`FUN_140725210`, `FUN_14094FF40`.
+`FUN_140725210`, `FUN_14094FF40`. They are not registrars: none contains a single
+`CALL 0x140565F50` (descriptor creation) or `CALL 0x140558350` (registration),
+and none has a `0x140558350` call site inside its body. They reference the names
+in other tables — a per-index string switch (`LEA RAX,[name]` / `RET` runs, e.g.
+`FUN_1405DBD70`) and the class-metadata table (`"GameControl"`, `"Base class for
+controller components."`, `"Comment"`, `"Category"` in `FUN_14048ACA0`). Naming a
+string is therefore not evidence of registering it; the `FUN_140565F50` /
+`FUN_140558350` pair is the test.
 
 The `Pause`/`Resume`/`Stop` group is the controller lifecycle trio, and the same
 name resolves to a different handler in each controller class, e.g.
@@ -499,15 +507,16 @@ The object-component accessor remains `GetCI`.
   pending.
 - `search_strings` returns no hits for names shorter than five characters; use
   a NUL-terminated `search_bytes` pattern for names such as `Show`/`Hide`/`Stop`.
-- Seven `Stop` registrars parse as `no-name`: `FUN_14048ACA0`, `FUN_1404EA140`,
-  `FUN_1405D5DF0`, `FUN_1405DBD70`, `FUN_140725210`, `FUN_14094FF40`,
-  `FUN_140F95C00`. They load the name address without a `LEA RCX` immediately
-  before the descriptor call.
+- The `Stop` name string `0x141DB1A80` has 51 xrefs but only 49 registrars. The
+  extra two are non-registrar tables: per-index `LEA RAX,[name]` / `RET` string
+  switches (e.g. `FUN_1405DBD70`) and class metadata (`FUN_14048ACA0` carries
+  `"GameControl"`, `"Comment"`, `"Category"`). None of the nine functions
+  previously listed as "unnamed" contain `CALL 0x140565F50` or
+  `CALL 0x140558350`. Naming a string is not evidence of registering it.
 - Registrar-to-class attribution uses the registrar's xrefs -> containing
   factory -> `FUN_140588FB0`/`FUN_140557E60`/`FUN_140588E20` name+ID call. All
-  twelve `SetActive` registrars and 47 of 56 `Pause`/`Resume`/`Stop` registrars
-  are named; the remaining nine are base/attribute registrars with no single
-  factory.
+  twelve `SetActive` registrars and all 47 `Pause`/`Resume`/`Stop` registrars
+  are named.
 - `WatchEntityWithParams` (1,020 sites) and `SetLocalOffset` (296 sites) register
   one descriptor per accepted argument type, so their native side is a typed
   overload set dispatched by the shared accessor rather than one handler RVA.
