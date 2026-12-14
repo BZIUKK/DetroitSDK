@@ -51,6 +51,13 @@ Offline helper tools:
   variable declarations) to `ghidra_*.tsv`. `ghidra/merge_registrars.py` joins
   that export with the static call census into per-class method tables. See
   `tools/ghidra/README.md`.
+- `scan_method_tables.py` — reads the same method registrations straight from
+  the executable, without Ghidra, for the retail and demo builds, including the
+  ones the compiler inlined. Writes `out/method_tables_<build>.tsv` (class ID,
+  class, registrar, method, handler); `--check docs/com-instance-methods.md`
+  compares it with the generated document, `--find NAME` looks a method up and
+  `--selftest` runs without the game:
+  `py -3 tools/scan_method_tables.py <DetroitBecomeHuman.exe>`.
 
 Planned:
 
