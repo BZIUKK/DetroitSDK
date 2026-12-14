@@ -364,6 +364,36 @@ const TargetVersion* FindTargetVersion(const char* sha256_hex) {
   return nullptr;
 }
 
+const TargetVersion* FindTargetVersionByAnchors(std::uintptr_t module_base,
+                                                std::size_t module_size) {
+  if (module_base == 0 || module_size == 0) return nullptr;
+  const TargetVersion* found = nullptr;
+  for (const auto& t : kTargets) {
+    const Anchor* const anchors[] = {
+        &t.frame_dispatcher, &t.frame_task_advance, &t.gcp_script_event_registrar,
+        &t.gcp_script_event_accessor, &t.cpp_call_handler, &t.send_event,
+        &t.lua_tolstring, &t.lua_pushcclosure, &t.lua_load, &t.lua_pcall,
+        &t.lua_pushlstring, &t.audio_post, &t.seq_chunk_handler, &t.stream_read,
+        &t.ui_file_add, &t.engine_alloc, &t.engine_free, &t.ui_handler_call,
+        &t.nav_project, &t.nav_path_init, &t.nav_path_solve, &t.nav_observer_release,
+        &t.seq_event_feed};
+    std::size_t matched = 0;
+    bool all = true;
+    for (const Anchor* a : anchors) {
+      if (!a->has_rva() || a->aob == nullptr) continue;  // not located for this build
+      if (!VerifyAnchor(module_base, module_size, *a, module_base + a->rva)) {
+        all = false;
+        break;
+      }
+      ++matched;
+    }
+    if (!all || matched == 0) continue;
+    if (found != nullptr) return nullptr;
+    found = &t;
+  }
+  return found;
+}
+
 const TargetVersion* KnownTargetVersion() {
   return FindTargetVersion(kTargetExeSha256);
 }

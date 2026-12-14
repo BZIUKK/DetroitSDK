@@ -444,7 +444,12 @@ to `FUN_140bbfff0` is the length it sees. The options (`fileID` 217) and demo
 main menu (`fileID` 218) containers parse exactly to their last byte with this
 layout.
 
-**Startup.** `ui_subst` is the first detour installed. The engine loads its
+**Startup.** `ui_subst` is the first detour installed, before the executable is
+hashed: hashing reads the whole file and can take seconds, and the engine does
+not wait. For this one detour the build is recognised in memory
+(`FindTargetVersionByAnchors`: every signature of exactly one version entry
+matches at its RVA). The SHA-256 remains the version key, and the detour is
+switched off again if it does not confirm the same entry. The engine loads its
 boot movies on a loader thread while DBHook starts, and plugins register their
 filters only after every hook is in, so until the host finishes loading
 plugins the detour holds an offered file (at most `kUiSubstStartupWaitMs`,

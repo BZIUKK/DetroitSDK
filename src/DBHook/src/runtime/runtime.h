@@ -81,7 +81,14 @@ struct Runtime {
 
 // Resolve every anchor for `tv` at `base`. Returns true when the two anchors
 // required for the hook framework (frame dispatcher and SendEvent) resolved.
-bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtime& rt);
+// `hooked_ui_file_add` is that anchor when its detour is already in: the jump
+// over its first bytes means the signature no longer matches there.
+bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtime& rt,
+                    std::uintptr_t hooked_ui_file_add = 0);
+
+// Only the four UI-substitution anchors, without logging: what Bootstrap needs
+// to install that detour before the executable is hashed.
+void ResolveUiSubstAnchors(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtime& rt);
 
 // `runtime_context` is the address of a global that holds a pointer; the
 // scheduler is the pointer at `*runtime_context + runtime_scheduler_field_offset`.

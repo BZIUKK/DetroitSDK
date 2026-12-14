@@ -4,6 +4,7 @@
 #include <mutex>
 #include <string>
 
+#include "dbhsdk/aob.h"
 #include "dbhsdk/sha256.h"
 #include "dbhsdk/version.h"
 #include "dbhsdk/version_db.h"
@@ -83,6 +84,12 @@ void Bootstrap(HMODULE self) {
     ~BootScope() { g_bootstrapping = false; }
   } boot_scope;
 
+  // The ui_subst detour holds boot movies until plugins have loaded. Whatever
+  // way this function returns, nothing may stay held.
+  struct GateScope {
+    ~GateScope() { UiSubstSetPluginsReady(); }
+  } gate_scope;
+
   // A shutdown requested during startup is finished here, once the phase that
   // was in flight has returned.
   auto stop_requested = [&]() {
@@ -111,14 +118,39 @@ void Bootstrap(HMODULE self) {
     return;
   }
 
+  // Hashing reads the whole executable, which can take seconds from a cold disk
+  // cache, and the engine loads its boot movies meanwhile. So recognise the build
+  // in memory first, by every signature of one entry matching at its RVA, and
+  // install only the ui_subst detour on that. The hash stays the authority: the
+  // detour goes again if it does not confirm the same entry.
+  const std::uintptr_t base = MainModuleBase();
+  const dbhsdk::TargetVersion* early =
+      dbhsdk::FindTargetVersionByAnchors(base, dbhsdk::ModuleImageSize(base));
+  std::uintptr_t early_hook = 0;  // ui_file_add once its detour is in
+  if (early != nullptr && UiSubstEnabled()) {
+    Runtime early_rt;
+    ResolveUiSubstAnchors(base, *early, early_rt);
+    if (early_rt.ui_file_add != 0 && HooksInit() && InstallUiSubstHook(early_rt)) {
+      early_hook = early_rt.ui_file_add;
+    }
+  }
+  if (stop_requested()) return;
+
   const std::string sha = dbhsdk::Sha256FileHex(exe_path.c_str());
+  const dbhsdk::TargetVersion* tv =
+      sha.empty() ? nullptr : dbhsdk::FindTargetVersion(sha.c_str());
+  if (early_hook != 0 && tv != early) {
+    LogWarn("bootstrap: the hash does not confirm the build recognised in memory; "
+            "ui_subst switched off.");
+    DropUiSubstHook();
+    early_hook = 0;
+  }
   if (sha.empty()) {
     LogWarn("bootstrap: SHA-256 of host executable failed; no target identification possible.");
     LogInfo("DBHook: idle.");
     return;
   }
   LogInfo("bootstrap: host sha256=%s", sha.c_str());
-  const dbhsdk::TargetVersion* tv = dbhsdk::FindTargetVersion(sha.c_str());
   if (tv == nullptr) {
     LogWarn("bootstrap: unknown target (expected %s).", dbhsdk::kTargetExeSha256);
     LogWarn("bootstrap: no version-database entry for this build; "
@@ -127,13 +159,12 @@ void Bootstrap(HMODULE self) {
     return;
   }
 
-  const std::uintptr_t base = MainModuleBase();
   LogInfo("bootstrap: using version entry '%s'", tv->label);
   g_target_label.store(tv->label, std::memory_order_release);
 
   Runtime rt;
   LogInfo("bootstrap: resolved anchors:");
-  const bool core_ok = ResolveRuntime(base, *tv, rt);
+  const bool core_ok = ResolveRuntime(base, *tv, rt, early_hook);
   SetRuntime(rt);
   ProviderInit();
   if (stop_requested()) return;

@@ -181,6 +181,13 @@ const NamedAnchor* ReconNamedAnchors(std::size_t& count);
 // Returns the entry whose sha256_hex matches (case-insensitive), or nullptr.
 const TargetVersion* FindTargetVersion(const char* sha256_hex);
 
+// Returns the entry the mapped image at `module_base` matches: the only one
+// whose every signature-bearing anchor validates at its RVA. nullptr when none
+// or several do. Touches a few pages instead of hashing the file, so it can run
+// before FindTargetVersion; the SHA-256 remains the version key.
+const TargetVersion* FindTargetVersionByAnchors(std::uintptr_t module_base,
+                                                std::size_t module_size);
+
 // Convenience: the entry for dbhsdk::kTargetExeSha256.
 const TargetVersion* KnownTargetVersion();
 
