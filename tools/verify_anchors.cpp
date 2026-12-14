@@ -47,7 +47,7 @@ std::wstring WidenPath(const char* path) {
 
 void Check(const char* name, const dbhsdk::Anchor& a, std::uintptr_t base, std::size_t size) {
   // An optional anchor with neither RVA nor signature has not been located for
-  // this build (e.g. the UI-substitution anchors on retail). There is nothing
+  // this build (e.g. the navmesh anchors on retail). There is nothing
   // to verify; its feature simply stays unavailable there.
   if (!a.has_rva() && a.aob == nullptr) {
     std::printf("%-34s not located for this build (optional)\n", name);

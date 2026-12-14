@@ -96,8 +96,8 @@ audio_hook=1
 # --- UI, nav and events -----------------------------------------------------
 # Optional UI/navigation/event features. Each is enabled by default; set it to
 # 0 to disable it. The detours install only when their anchors resolve in the
-# running build. All four are currently demo-only: the retail build does not
-# locate their anchors.
+# running build. UI file substitution, UI events and sequence events work on
+# both builds; the navmesh route query is demo-only.
 
 # UI_MENU_RESOURCE file substitution (plugin UI file filters).
 ui_subst=1
