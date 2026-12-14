@@ -170,6 +170,23 @@ LEA R9,  [handler]     ; native handler
 CALL 0x140558350       ; register method
 ```
 
+Form A has two variants, read from the demo build with
+`tools/scan_method_tables.py`:
+
+- A near-twin of the register function serves 39 further sites, among them
+  KERNEL, MATH and LOCALIZATION_CONTAINER. It is at `0x140558390` in the demo,
+  next to the main one at `0x140558450`, so `0x140558290` is expected in retail
+  (inferred from the demo, not checked on a retail executable).
+- The compiler inlined the register call at some 300 sites. There is then no
+  `LEA R9` for the method: the handler is stored at `+0x10` of a record on the
+  stack whose `+0x00` is the descriptor. The next `LEA R9` belongs to an
+  unrelated callback, so the first `LEA R9` after the descriptor is not a safe
+  rule.
+
+Most inlined registrations point at `0x140131250` (`XOR EAX,EAX` / `RET`), a
+stub shared by 582 demo registrations: base-class `On...` callbacks and methods
+that do nothing in that build.
+
 **B. Framework registrar** — `FUN_14059E0D0`, used by the game-control
 classes:
 
@@ -813,6 +830,21 @@ The object-component accessor remains `GetCI`.
   parameter descriptor) and `FUN_1405CA7B0` (variable declaration, not a method).
   The `GC_*`/`GS_*`/`GCP_*` classes are only reachable through the second and
   third, which is why they do not appear in the 481-entry class registry.
+- The map does not follow inlined registrations, nor all of those made through
+  the near-twin register function (form A above). Read from the demo, 73 class/name pairs are missing from classes it lists, 144 are listed as
+  properties although a handler is registered, and 19 classes with methods have
+  no method table. Five methods carry the address of the callback that follows
+  them instead of their own handler: `CheckIfValidAndDumpReport`,
+  `SetEnableCollision`, `NextExplicitByID`, `ImportGraphFromXml` (all the
+  return-zero stub in the demo) and `AddEffector`. Regenerating it needs the
+  exporter to read the inlined form; until then use
+  `tools/scan_method_tables.py` on the executable.
+- Seven classes it gives without a class ID have one in the demo:
+  `VECTOR` `0x19`, `SCRIPT_EVENT_CONTROLLER` `0x1E`, `VARIABLE_CONTROLLER`
+  `0x2B`, `VARIABLE_HARDCODED_CONNECTOR` `0x2C`, `VARIABLE_CONNECTOR_CONTROLLER`
+  `0x30`, `VARIABLE_CONNECTOR_BANK_INSTANCE` `0x33` and
+  `COM_INSTANCE_LIST_ITERATOR` `0x3A`. Every other shared class has the same ID
+  in both builds.
 - `search_strings` returns no hits for names shorter than five characters; use
   a NUL-terminated `search_bytes` pattern for names such as `Show`/`Hide`/`Stop`.
 - The `Stop` name string `0x141DB1A80` has 51 xrefs but only 49 registrars. The
@@ -845,6 +877,8 @@ The object-component accessor remains `GetCI`.
 - Registrar grouping: 2,593 xrefs to `FUN_140558350` -> 315 registrars.
 - Full method-table export: `tools/ghidra/ExportMethodTables.java` (headless
   Ghidra) and `tools/ghidra/merge_registrars.py`.
+- Method tables read from the executable, demo or retail:
+  `tools/scan_method_tables.py`.
 - Scoped handler rows: `out/ci_top_handlers.tsv` (regenerable artifact).
 - `GetCI` registration: `FUN_140470540`, docstring at the `GetCI` string
   `0x141DD8884`.
