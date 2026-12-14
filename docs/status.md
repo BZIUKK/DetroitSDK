@@ -46,6 +46,13 @@ Hostage` scenes, logged 213 distinct `CppCall` signatures / 77 named methods,
 and produced no guard recoveries. Pause/resume kept the chapter loaded; a manual
 checkpoint reload was not re-tested.
 
+The retail live smoke test (2026-12-14) selected the retail entry at the
+documented SHA-256, resolved the seven UI/sequence anchors added in 0.14.14,
+installed 12 hooks, logged 34 in-memory UI file substitutions, delivered eight
+distinct UI movie event names and 45 sequence clip events to a subscribed
+plugin, and produced no guard faults or delivery errors. The only warnings were
+the five expected unresolved navmesh route query anchors.
+
 Phase 4's *infrastructure* ships (the `DBH` namespace, per-frame callbacks, the
 `mods/*.lua` loader, boot-crash quarantine, the script-load trace) and its *goal*
 — a mapped, validated call/API surface — is **met**: the direct `CppCall` census

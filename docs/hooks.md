@@ -499,6 +499,9 @@ Contract:
 The filter table, ordering, validation and the allocate/copy/free hand-over are
 covered by `tests/test_ui_subst.cpp` with fake allocator functions.
 
+Live (retail, 2026-12-14): 0.14.14 logged 34 in-memory UI file substitutions
+with no guard faults or delivery errors.
+
 ### 7.4 UI movie events (`DBH_CAP_UI_EVENTS`, 0.14.10)
 
 A plugin can observe the events Scaleform movies send to the engine with
@@ -585,6 +588,10 @@ three patched movies: events from the natively owned subtitle and tutorial
 movies, which no Lua handler receives, and from a Lua-owned card movie were
 delivered, their string members read and spoken, with no guard faults,
 warnings or errors.
+
+Live (retail, 2026-12-14): 0.14.14 delivered eight distinct UI event names to a
+subscribed plugin, including task, action, clue, breakout and choice events,
+with no guard faults or delivery errors.
 
 ### 7.5 Navmesh route query (`DBH.Nav`, 0.14.10)
 
@@ -713,6 +720,10 @@ unnamed, with no guard faults, warnings or errors. The sequence names are of
 the form `DETROIT_0101_HOSTAGE_sIntro` with clips such as
 `Performance_capture`. Ambient loops restart their clip about every half
 second, so a subscriber should expect many repeats of the same pair.
+
+Live (retail, 2026-12-14): 0.14.14 delivered 45 scene-clip events, including
+`StartMovie`, to a subscribed plugin, with names populated and no guard faults
+or delivery errors.
 
 ## 8. Mod loader and the `DBH` Lua surface
 
