@@ -38,7 +38,19 @@ std::uint32_t ReadSchedulerDword(const Runtime& rt, std::uintptr_t scheduler,
 
 }  // namespace
 
-bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtime& rt) {
+void ResolveUiSubstAnchors(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtime& rt) {
+  rt = Runtime{};
+  rt.base = base;
+  rt.tv = &tv;
+  rt.image_size = dbhsdk::ModuleImageSize(base);
+  rt.ui_file_add = dbhsdk::ResolveAnchor(base, rt.image_size, tv.ui_file_add, nullptr);
+  rt.engine_alloc = dbhsdk::ResolveAnchor(base, rt.image_size, tv.engine_alloc, nullptr);
+  rt.engine_free = dbhsdk::ResolveAnchor(base, rt.image_size, tv.engine_free, nullptr);
+  rt.engine_allocator = dbhsdk::ResolveAnchor(base, rt.image_size, tv.engine_allocator, nullptr);
+}
+
+bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtime& rt,
+                    std::uintptr_t hooked_ui_file_add) {
   rt = Runtime{};
   rt.base = base;
   rt.tv = &tv;
@@ -73,7 +85,13 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   rt.audio_post = Resolve(rt, tv.audio_post, "audio post");
   // Optional: UI file substitution. Unresolved (e.g. retail today) only leaves
   // DBH_CAP_UI_FILES unset.
-  rt.ui_file_add = Resolve(rt, tv.ui_file_add, "ui file add");
+  if (hooked_ui_file_add != 0) {
+    rt.ui_file_add = hooked_ui_file_add;
+    LogInfo("  %-26s : 0x%llx (already hooked)", "ui file add",
+            static_cast<unsigned long long>(hooked_ui_file_add));
+  } else {
+    rt.ui_file_add = Resolve(rt, tv.ui_file_add, "ui file add");
+  }
   rt.engine_alloc = Resolve(rt, tv.engine_alloc, "engine alloc");
   rt.engine_free = Resolve(rt, tv.engine_free, "engine free");
   rt.engine_allocator = Resolve(rt, tv.engine_allocator, "engine allocator");

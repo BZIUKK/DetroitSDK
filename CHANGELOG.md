@@ -5,6 +5,19 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.13** — **UI file substitution: no lost boot movies on a slow start.**
+  0.14.12 holds a movie offered between the `ui_subst` detour and plugin
+  loading, but the detour itself only went in after the executable had been
+  hashed. Hashing reads the whole file; when that took seconds, the engine had
+  already loaded its boot movies and no plugin saw them. Bootstrap now
+  recognises the build in memory first (`FindTargetVersionByAnchors`: every
+  signature of exactly one version entry matches at its RVA) and installs only
+  the `ui_subst` detour on that. The SHA-256 stays the version key: every other
+  anchor and hook still waits for it, and the early detour is switched off if it
+  does not confirm the same entry. Held files are released on every way out of
+  bootstrap. `tests/test_version_db.cpp` covers the matcher. See
+  [`docs/hooks.md`](docs/hooks.md) S7.3.
+
 - **0.14.12** — **UI file substitution: no lost boot movies.** The engine
   loads some movies once at startup (subtitles, tutorial, gauges, action
   prompts) on its own loader thread while DBHook is still starting. Hooks

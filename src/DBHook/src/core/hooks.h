@@ -27,6 +27,13 @@
 namespace dbh {
 
 bool InstallHooks(const Runtime& rt);
+
+// The ui_subst detour alone, so Bootstrap can install it before the executable
+// is hashed. Needs HooksInit and the four UI-substitution anchors in `rt`; true
+// when the detour is live. InstallHooks does not install it a second time.
+bool InstallUiSubstHook(const Runtime& rt);
+// Switch that detour off again: the hash did not confirm the early match.
+void DropUiSubstHook();
 void RemoveHooks();
 
 // Detour/guard selection bits (see SetHookMask).

@@ -408,37 +408,58 @@ extern "C" void dbh_script_system_ready(void) {
   Publish(MakeEvent(kEventScriptSystemReady, FrameOf(rt, ResolveScheduler(rt)), 0, nullptr));
 }
 
+// UI_MENU_RESOURCE file substitution (optional, plain function-entry detour,
+// MSVC-safe). Installed whenever its anchors resolve and the kill switch allows
+// it: plugins register filters after hooks install, and the detour holds a file
+// offered before plugins load (UiSubstAwaitPlugins). Bootstrap calls this before
+// it hashes the executable, because the engine may load its boot movies in the
+// meantime; InstallHooks calls it again for a build the early check did not
+// recognise. Only the first call with resolved anchors does anything.
+bool InstallUiSubstHook(const Runtime& rt) {
+  static bool attempted = false;  // bootstrap thread only
+  if (attempted) return UiSubstAvailable();
+  if (!UiSubstEnabled() || rt.ui_file_add == 0 || rt.engine_alloc == 0 ||
+      rt.engine_free == 0 || rt.engine_allocator == 0) {
+    return false;
+  }
+  attempted = true;
+  UiSubstEngine engine;
+  engine.alloc = reinterpret_cast<UiEngineAllocFn>(rt.engine_alloc);
+  engine.free = reinterpret_cast<UiEngineFreeFn>(rt.engine_free);
+  engine.allocator_global = reinterpret_cast<void* const*>(rt.engine_allocator);
+  UiSubstConfigure(engine);
+  // Marked installed first: the detour only holds a file while it is available,
+  // and a file can arrive the moment the hook goes live.
+  UiSubstSetInstalled(true);
+  if (!HookInstall("ui_subst", kHookUiSubst, reinterpret_cast<void*>(rt.ui_file_add),
+                   UiSubstDetour(), UiSubstTrampolineSlot())) {
+    UiSubstSetInstalled(false);
+    LogWarn("hooks: optional ui_subst detour failed: %s", LastHookError());
+    return false;
+  }
+  LogInfo("hooks: ui_subst detour enabled (%zu filter(s)).", UiSubstFilterCount());
+  return true;
+}
+
+void DropUiSubstHook() {
+  UiSubstSetInstalled(false);
+  HookSetEnabled(kHookUiSubst, false);
+}
+
 bool InstallHooks(const Runtime& rt) {
   bool ok = true;
   LogInfo("hooks: installing detours ...");
 
-  // UI_MENU_RESOURCE file substitution (optional, plain function-entry detour,
-  // MSVC-safe). Installed whenever its anchors resolve and the kill switch
-  // allows it: plugins register filters after hooks install. Installed first:
-  // the engine loads its boot movies while the other hooks go in, and the
-  // detour holds a file offered before plugins load (UiSubstAwaitPlugins).
-  if (UiSubstEnabled()) {
-    if (rt.ui_file_add != 0 && rt.engine_alloc != 0 && rt.engine_free != 0 &&
-        rt.engine_allocator != 0) {
-      UiSubstEngine engine;
-      engine.alloc = reinterpret_cast<UiEngineAllocFn>(rt.engine_alloc);
-      engine.free = reinterpret_cast<UiEngineFreeFn>(rt.engine_free);
-      engine.allocator_global = reinterpret_cast<void* const*>(rt.engine_allocator);
-      UiSubstConfigure(engine);
-      if (!HookInstall("ui_subst", kHookUiSubst, reinterpret_cast<void*>(rt.ui_file_add),
-                       UiSubstDetour(), UiSubstTrampolineSlot())) {
-        LogWarn("hooks: optional ui_subst detour failed: %s", LastHookError());
-        UiSubstSetInstalled(false);
-      } else {
-        UiSubstSetInstalled(true);
-        LogInfo("hooks: ui_subst detour enabled (%zu filter(s)).", UiSubstFilterCount());
-      }
-    } else {
-      LogInfo("hooks: ui_subst anchors not located for this build; UI file substitution "
-              "unavailable.");
-    }
-  } else {
+  // First, unless Bootstrap already installed it: the engine loads its boot
+  // movies while the other hooks go in.
+  if (!UiSubstEnabled()) {
     LogInfo("hooks: ui_subst disabled (ui_subst=0).");
+  } else if (rt.ui_file_add == 0 || rt.engine_alloc == 0 || rt.engine_free == 0 ||
+             rt.engine_allocator == 0) {
+    LogInfo("hooks: ui_subst anchors not located for this build; UI file substitution "
+            "unavailable.");
+  } else {
+    InstallUiSubstHook(rt);
   }
 
   if (rt.frame_dispatcher != 0) {
