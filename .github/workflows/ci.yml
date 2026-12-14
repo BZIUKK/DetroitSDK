@@ -50,6 +50,9 @@ jobs:
           python tools/qdlua/qdlua.py build qdlua-smoke.lua --out qdlua-smoke.luac
           python tools/qdlua/qdlua.py decompile qdlua-smoke.luac > /dev/null
 
+      - name: Method-table scanner self-test
+        run: python tools/scan_method_tables.py --selftest
+
       - name: Lua syntax (luac -p)
         run: bash tools/check_lua_syntax.sh
 

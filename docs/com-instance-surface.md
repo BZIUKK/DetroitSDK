@@ -175,8 +175,9 @@ Form A has two variants, read from the demo build with
 
 - A near-twin of the register function serves 39 further sites, among them
   KERNEL, MATH and LOCALIZATION_CONTAINER. It is at `0x140558390` in the demo,
-  next to the main one at `0x140558450`, so `0x140558290` is expected in retail
-  (inferred from the demo, not checked on a retail executable).
+  next to the main one at `0x140558450`. Retail has the same pair at
+  `0x140558290` and `0x140558350`; the near-twin has been confirmed against the
+  retail executable.
 - The compiler inlined the register call at some 300 sites. There is then no
   `LEA R9` for the method: the handler is stored at `+0x10` of a record on the
   stack whose `+0x00` is the descriptor. The next `LEA R9` belongs to an
@@ -831,7 +832,8 @@ The object-component accessor remains `GetCI`.
   The `GC_*`/`GS_*`/`GCP_*` classes are only reachable through the second and
   third, which is why they do not appear in the 481-entry class registry.
 - The map does not follow inlined registrations, nor all of those made through
-  the near-twin register function (form A above). Read from the demo, 73 class/name pairs are missing from classes it lists, 144 are listed as
+  the near-twin register function (form A above). Read from the demo, 73
+  class/name pairs are missing from classes it lists, 144 are listed as
   properties although a handler is registered, and 19 classes with methods have
   no method table. Five methods carry the address of the callback that follows
   them instead of their own handler: `CheckIfValidAndDumpReport`,
