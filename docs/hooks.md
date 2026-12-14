@@ -73,9 +73,9 @@ in [`status.md`](status.md).
 | 5 | `lua_load` chunk loader | `0x6B4750` | function entry | script-load trace — logs each named shipped script (`docs/qdlua-tool.md` S11) |
 | 6 | native audio post `FUN_1406aeca0` | `0x6AECA0` | function entry (GNU thunk) | `DBH.Audio` post ring + native-drop counter; no event-bus event |
 | 7 | SEQUENCE detours: read primitive `FUN_1405A8040` + `SEQ_CHK` handler `FUN_14071BA10` | `0x5A8040` / `0x71BA10` | function entry | mod-owned `DBH.Sequence` rules; both share hook bit 256 (`docs/sequence-patch.md`) |
-| 8 | `UI_MENU_RESOURCE` file add `FUN_140bbfff0` (demo RVA; not located on retail) | `0xBBFFF0` | function entry | plugin UI file filters (S7.3); hook bit 512 |
-| 9 | movie bridge `FunctionHandler::Call` `FUN_140bc8530` (demo RVA; not located on retail) | `0xBC8530` | function entry | plugin UI movie events (S7.4); hook bit 1024 |
-| 10 | sequence event feed `FUN_140715de0` (demo RVA; not located on retail) | `0x715DE0` | function entry | plugin sequence clip events (S7.6); hook bit 2048 |
+| 8 | `UI_MENU_RESOURCE` file add `FUN_140bbfff0` (demo RVA; retail `0xBBFED0`) | `0xBBFFF0` | function entry | plugin UI file filters (S7.3); hook bit 512 |
+| 9 | movie bridge `FunctionHandler::Call` `FUN_140bc8530` (demo RVA; retail `0xBC8410`) | `0xBC8530` | function entry | plugin UI movie events (S7.4); hook bit 1024 |
+| 10 | sequence event feed `FUN_140715de0` (demo RVA; retail `0x715CE0`) | `0x715DE0` | function entry | plugin sequence clip events (S7.6); hook bit 2048 |
 
 `CppCall` has no typed event, but it is **not counted-only**: the detour also
 drives the Lua bridge, game-state observer, script-path music filter, crash
@@ -486,9 +486,7 @@ Contract:
   different bytes in another build or language; return 0 for anything else.
 - `DBH_CAP_UI_FILES` is set once the anchors resolved and the detour installed.
   The four anchors (`ui_file_add`, `engine_alloc`, `engine_free`,
-  `engine_allocator`) are in the demo entry and not yet located on retail, so
-  the capability is absent there. `verify_anchors` reports them as "not located
-  for this build" rather than as failures.
+  `engine_allocator`) are in both entries (retail since 0.14.14).
 - Whether Scaleform accepts a given patched movie depends on the patch. DBHook
   only delivers the bytes.
 
@@ -567,8 +565,8 @@ Contract:
   example `UI_DATA_KILL`) pass through the same Call; a prefix that matches
   them makes DBHook read their names for you, nothing more.
 - `DBH_CAP_UI_EVENTS` is set once both anchors (`ui_handler_call`,
-  `ui_movie_bridge_vtable`) resolved and the detour installed. They are in the
-  demo entry and not yet located on retail.
+  `ui_movie_bridge_vtable`) resolved and the detour installed. They are in both
+  entries (retail since 0.14.14).
 - The Value and `Params` layouts (`GFx::Value` is 0x30 bytes with a value
   tracking list node first) are this build's. `ui_events.h` asserts them.
 
@@ -694,8 +692,8 @@ Contract:
   starts or stops the clip. Copy what you need and return quickly.
 - Names are the engine's own strings, truncated to 159 and 63 bytes.
 - `DBH_CAP_SEQUENCE_EVENTS` is set once the anchor (`seq_event_feed`) resolved
-  and the detour installed. It is in the demo entry and not yet located on
-  retail. Kill switch `seq_events=0`; hook bit 2048.
+  and the detour installed. It is in both entries (retail since 0.14.14).
+  Kill switch `seq_events=0`; hook bit 2048.
 
 `tests/test_seq_events.cpp` covers it with a fake resource laid out like the
 demo's: recognition of the two events, each link of the name chain on its own,

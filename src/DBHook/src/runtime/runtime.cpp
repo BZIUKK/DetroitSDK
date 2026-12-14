@@ -71,7 +71,7 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   rt.lua_pcall = Resolve(rt, tv.lua_pcall, "lua_pcall");
   rt.lua_pushlstring = Resolve(rt, tv.lua_pushlstring, "lua_pushlstring");
   rt.audio_post = Resolve(rt, tv.audio_post, "audio post");
-  // Optional: UI file substitution. Unresolved (e.g. retail today) only leaves
+  // Optional: UI file substitution. Unresolved only leaves
   // DBH_CAP_UI_FILES unset.
   rt.ui_file_add = Resolve(rt, tv.ui_file_add, "ui file add");
   rt.engine_alloc = Resolve(rt, tv.engine_alloc, "engine alloc");

@@ -5,6 +5,17 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.14** — **UI file substitution, UI movie events and sequence clip
+  events on retail.** The seven anchors these features need were in the demo
+  entry only, so `DBH_UI_SUBST`, `DBH_CAP_UI_EVENTS` and
+  `DBH_CAP_SEQUENCE_EVENTS` were unavailable on retail. Oriol Gómez Sentís
+  located them in the retail executable: the demo's signatures are unique there
+  for `ui_file_add`, `engine_alloc`, `ui_handler_call` and `seq_event_feed`;
+  `engine_free` differs only in the displacement of its allocator load; and the
+  two data anchors are `engine_allocator` and `ui_movie_bridge_vtable`. The
+  navmesh route query is still demo-only. See [`docs/hooks.md`](docs/hooks.md)
+  S7.3, S7.4 and S7.6.
+
 - **0.14.12** — **UI file substitution: no lost boot movies.** The engine
   loads some movies once at startup (subtitles, tutorial, gauges, action
   prompts) on its own loader thread while DBHook is still starting. Hooks

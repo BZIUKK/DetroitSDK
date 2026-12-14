@@ -143,17 +143,29 @@ constexpr TargetVersion kTargets[] = {
          "45 85 C0 0F 84 D9 00 00 00 48 89 5C 24 18 48 89 6C 24 20 41 56 48 83 EC 20",
          0},
 
-        // UI file substitution: not yet located on retail (needs the retail
-        // executable). Unresolved, so ui_subst stays unavailable here.
-        {0, nullptr, 0},  // ui_file_add
-        {0, nullptr, 0},  // engine_alloc
-        {0, nullptr, 0},  // engine_free
-        {0, nullptr, 0},  // engine_allocator
+        // UI file substitution, UI movie events and sequence clip events:
+        // located on retail by Oriol Gómez Sentís. Same function bodies as the
+        // demo entry below, which documents them; only engine_free's
+        // RIP-relative tail differs.
+        // ui_file_add
+        {0xBBFED0,
+         "40 56 57 41 56 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 58 48 89 6C "
+         "24 60 49 8B E9",
+         0},
+        // engine_alloc
+        {0x5A45C0, "40 53 48 83 EC 40 85 D2 66 C7 44 24 30 01 00 B8 01 00 00 00", 0},
+        // engine_free. The tail is the displacement of its engine_allocator load.
+        {0x5A67C0,
+         "40 53 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 8B D9 48 8B 0D 97 E4 46 02",
+         0},
+        // engine_allocator (data global; RVA-only)
+        {0x2A14C70, nullptr, 0},
 
-        // UI movie events: not yet located on retail. Unresolved, so ui_events
-        // stays unavailable here.
-        {0, nullptr, 0},  // ui_handler_call
-        {0, nullptr, 0},  // ui_movie_bridge_vtable
+        // ui_handler_call
+        {0xBC8410,
+         "48 89 5C 24 10 56 48 83 EC 20 48 8B 42 30 41 B9 00 00 00 00 44 8B 51 50", 0},
+        // ui_movie_bridge_vtable (data; RVA-only)
+        {0x1E8EA30, nullptr, 0},
 
         // Navmesh route query: not yet located on retail.
         {0, nullptr, 0},  // nav_ai_core_service
@@ -162,8 +174,11 @@ constexpr TargetVersion kTargets[] = {
         {0, nullptr, 0},  // nav_path_solve
         {0, nullptr, 0},  // nav_observer_release
 
-        // Sequence clip events: not yet located on retail.
-        {0, nullptr, 0},  // seq_event_feed
+        // seq_event_feed
+        {0x715CE0,
+         "4C 8B DC 57 48 81 EC 90 00 00 00 49 C7 43 98 FE FF FF FF 49 89 5B 10 49 89 6B 18 "
+         "49 89 73 20 49 8B E8 48 8B F1 8B 81 EC 01 00 00",
+         0},
 
         // --- Phase 4 recon named anchors moved to tools/recon_named_anchors.cpp
         // (tool-only; not part of DBHook.dll). ---

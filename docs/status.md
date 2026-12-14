@@ -6,7 +6,7 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 [`../CHANGELOG.md`](../CHANGELOG.md); the document index is
 [`README.md`](README.md).
 
-- **Current build: DBH `0.14.12`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.14`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Targets:** `game/DetroitBecomeHuman.exe`, ICE `8.0.4.Fix`, x64, offline
   single-player — retail (Steam app 1222140) and Steam demo (app 1224230).
@@ -33,10 +33,10 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 Phase 3 is complete and verified live on both supported builds: version-keyed
 detours on the frame loop and the script-event primitive, a typed event bus, a
 crash guard, and a native plugin ABI. `verify_anchors` resolves 101/101 anchors,
-97/97 signature-bearing anchors `sig-unique`, 0 failures on retail, where the
-four optional UI-substitution anchors (0.14.9), the two UI movie event
-anchors (0.14.10), the five navmesh route query anchors (0.14.10) and the
-sequence clip event anchor (0.14.11) are not located yet; on the demo it
+97/97 signature-bearing anchors `sig-unique`, 0 failures on retail before
+0.14.14, which adds the four UI-substitution anchors, the two UI movie event
+anchors and the sequence clip event anchor there; the five navmesh route query
+anchors (0.14.10) are not located on retail yet. On the demo it
 resolves all 30 named field anchors (0 failures)
 and skips the 83 retail-only recon anchors.
 
@@ -105,7 +105,7 @@ depth, not an open goal (item 1 below).
    hooks exist: `DBH_UI_SUBST` (0.14.9, [`hooks.md`](hooks.md) S7.3) for file
    substitution and `DBH_CAP_UI_EVENTS` (0.14.10, [`hooks.md`](hooks.md) S7.4)
    for movie events. Plugins replace container files in memory and observe
-   events from natively-owned movies. Open: retail anchors, a live demo run with
+   events from natively-owned movies, on both builds. Open: a live demo run with
    a patched movie, and whether a Lua-level or file-based rule front end is
    wanted.
 8. **Public distribution** — `LICENSE` (MIT), third-party notices and community
