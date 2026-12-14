@@ -15,8 +15,10 @@ Version history, newest first. Current state and open work live in
   the `ui_subst` detour on that. The SHA-256 stays the version key: every other
   anchor and hook still waits for it, and the early detour is switched off if it
   does not confirm the same entry. Held files are released on every way out of
-  bootstrap. `tests/test_version_db.cpp` covers the matcher. See
-  [`docs/hooks.md`](docs/hooks.md) S7.3.
+  bootstrap. The startup hold now defaults to 30 s (`ui_subst_wait_ms`, clamped
+  to 1-120 s) so a cold-cache hash cannot outlast it; an early install failure
+  is retried by the normal hook pass. `tests/test_version_db.cpp` covers the
+  matcher. See [`docs/hooks.md`](docs/hooks.md) S7.3.
 
 - **0.14.12** — **UI file substitution: no lost boot movies.** The engine
   loads some movies once at startup (subtitles, tutorial, gauges, action

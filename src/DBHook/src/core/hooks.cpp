@@ -414,7 +414,8 @@ extern "C" void dbh_script_system_ready(void) {
 // offered before plugins load (UiSubstAwaitPlugins). Bootstrap calls this before
 // it hashes the executable, because the engine may load its boot movies in the
 // meantime; InstallHooks calls it again for a build the early check did not
-// recognise. Only the first call with resolved anchors does anything.
+// recognise. Only the first successful call with resolved anchors does
+// anything; a failed install resets the flag so the normal hook pass can retry.
 bool InstallUiSubstHook(const Runtime& rt) {
   static bool attempted = false;  // bootstrap thread only
   if (attempted) return UiSubstAvailable();
@@ -434,6 +435,7 @@ bool InstallUiSubstHook(const Runtime& rt) {
   if (!HookInstall("ui_subst", kHookUiSubst, reinterpret_cast<void*>(rt.ui_file_add),
                    UiSubstDetour(), UiSubstTrampolineSlot())) {
     UiSubstSetInstalled(false);
+    attempted = false;  // let the normal InstallHooks pass retry
     LogWarn("hooks: optional ui_subst detour failed: %s", LastHookError());
     return false;
   }
@@ -444,6 +446,11 @@ bool InstallUiSubstHook(const Runtime& rt) {
 void DropUiSubstHook() {
   UiSubstSetInstalled(false);
   HookSetEnabled(kHookUiSubst, false);
+  // Deliberately leave the one-shot install flag set. The disabled hook entry
+  // remains registered in the engine; installing a second address for this bit
+  // would make a later hook_mask change enable both the early (wrong) target
+  // and the confirmed one. A hash mismatch therefore leaves UI substitution off
+  // for the session, which is the safe outcome.
 }
 
 bool InstallHooks(const Runtime& rt) {

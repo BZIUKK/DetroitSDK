@@ -157,6 +157,7 @@ both are set, so a one-off run can override the file without editing it.
 | `mod_poll_ms` | `DBH_MOD_POLL_MS` | `1500` | mod-reload scan interval in ms (`0` disables polling) |
 | `audio_hook` | `DBH_AUDIO_HOOK` | `1` | native audio entry thunk on/off |
 | `ui_subst` | `DBH_UI_SUBST` | `1` | UI file substitution detour kill switch (`0` = not installed; S7.3) |
+| `ui_subst_wait_ms` | `DBH_UI_SUBST_WAIT_MS` | `30000` | how long a startup file waits for plugins to load, in ms (1-120 s) |
 | `ui_events` | `DBH_UI_EVENTS` | `1` | UI movie events detour kill switch (`0` = not installed; S7.4) |
 | `nav_query` | `DBH_NAV_QUERY` | `1` | navmesh route query (`0` = `DBH.Nav` unavailable; S7.5) |
 | `seq_events` | `DBH_SEQ_EVENTS` | `1` | sequence clip events detour kill switch (`0` = not installed; S7.6) |
@@ -452,8 +453,8 @@ matches at its RVA). The SHA-256 remains the version key, and the detour is
 switched off again if it does not confirm the same entry. The engine loads its
 boot movies on a loader thread while DBHook starts, and plugins register their
 filters only after every hook is in, so until the host finishes loading
-plugins the detour holds an offered file (at most `kUiSubstStartupWaitMs`,
-5 s, logged once) and then offers it to whatever filters registered. Without
+plugins the detour holds an offered file (at most `ui_subst_wait_ms`; default
+30 s, logged once) and then offers it to whatever filters registered. Without
 this, a movie loaded in that gap was never offered to any plugin.
 
 **The detour.** `ui_subst` hooks `FUN_140bbfff0`. With no filter registered it

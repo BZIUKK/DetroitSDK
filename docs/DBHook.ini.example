@@ -102,6 +102,10 @@ audio_hook=1
 # UI_MENU_RESOURCE file substitution (plugin UI file filters).
 ui_subst=1
 
+# How long a startup movie waits for plugins to register their filters, in ms.
+# Default 30000; clamped to 1000-120000. Raise it for a very slow cold start.
+ui_subst_wait_ms=30000
+
 # UI movie events (plugin Scaleform movie-event subscribers).
 ui_events=1
 

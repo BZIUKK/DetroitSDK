@@ -65,8 +65,12 @@ void* DetourUiFileAdd(void* resource, const void* name, std::uint32_t size,
                                  std::uint8_t* data) {
   if (!g_plugins_ready.load(std::memory_order_acquire) && UiSubstAvailable() &&
       data != nullptr && name != nullptr) {
+    // Startup-only: read once. The default covers a cold-cache hash; a very
+    // slow disk can raise it without recompiling.
+    static const std::uint32_t wait_ms = static_cast<std::uint32_t>(ConfigGetInt(
+        "ui_subst_wait_ms", "DBH_UI_SUBST_WAIT_MS", kUiSubstStartupWaitMs, 1000, 120000));
     const auto start = std::chrono::steady_clock::now();
-    const bool ready = UiSubstAwaitPlugins(kUiSubstStartupWaitMs);
+    const bool ready = UiSubstAwaitPlugins(wait_ms);
     if (!g_wait_logged.exchange(true)) {
       const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - start)
