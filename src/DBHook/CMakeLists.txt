@@ -1,7 +1,7 @@
 # DBHook.dll — the injected hook spine.
 #
 # Builds the hook engine (MinHook), event bus, crash guard, version-keyed
-# runtime resolver, Lua bridge and native plugin host. The two assembly thunks
+# runtime resolver, Lua bridge and native plugin host. The three assembly thunks
 # in thunks.S implement the mid-function / arity-agnostic detours; they need an
 # x64 assembler, which the MinGW toolchain (gcc) provides.
 

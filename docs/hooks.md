@@ -218,29 +218,42 @@ extern "C" void* DetourFrameDispatcher(void* scheduler) {
 }
 ```
 
-**Assembly thunks** (`thunks.S`) — a mid-function hook, and any hook whose
-argument arity we do not want to depend on, cannot be a C detour: calling the
-trampoline would push an extra return address and the trampoline would "return"
-into the wrong place. The thunk instead:
+**Assembly thunks** (`thunks.S`) — a mid-function hook, a function-entry hook
+whose argument arity we do not want to depend on, and the audio entry hook
+cannot be C detours: calling the trampoline would push an extra return address
+and the trampoline would "return" into the wrong place. The thunk instead:
 
-1. saves the caller's volatile registers,
-2. allocates 32 bytes of shadow space and calls a C observer,
+1. saves the caller's volatile registers (and `xmm0`-`xmm5`),
+2. allocates shadow space and calls a C observer,
 3. restores the registers, and
 4. **jumps** to the trampoline, which replays the displaced instructions and
    resumes the original code with the pristine caller frame.
+
+There are three thunks: `dbh_task_thunk` (mid-function task advance),
+`dbh_registrar_thunk` (script-event registrar) and `dbh_audio_thunk` (native
+audio post wrapper).
 
 Details that matter:
 
 - **Alignment.** The task thunk is entered mid-function at `RSP % 16 == 0`, so it
   pushes eight registers; the registrar thunk is entered at a function entry
-  (`RSP % 16 == 8`) and pushes seven. Both then `sub rsp, 0x20`.
-- **Shadow space.** The `sub rsp, 0x20` places the observer's shadow space
-  *below* the saved registers; without it the observer could overwrite them.
+  (`RSP % 16 == 8`) and pushes seven; the audio thunk is also an entry hook and
+  pushes four. Task and registrar then `sub rsp, 0x20`; audio uses `0x28` (32
+  bytes of shadow space plus 8 bytes of alignment padding, since four pushes
+  leave `RSP % 16 == 8`). The task thunk's alignment depends on the
+  dispatcher prologue (`mov [rsp+0x10],rsi; push rdi; sub rsp,0x20`) and is part
+  of the anchor contract for new builds.
+- **Shadow space.** The allocation places the observer's shadow space *below*
+  the saved registers; without it the observer could overwrite them.
 - **Flag/XMM safety.** No flags are saved: the displaced instructions define
-  flags before they are read, and no XMM register is live across the loop control
-  point (the loop body makes virtual calls that clobber XMM).
-- `thunks.S` is **GNU-as only**; on MSVC those two hooks are skipped with an
-  explicit warning (see limitations).
+  flags before they are read. `xmm0`-`xmm5` *are* saved (low 128 bits) because
+  the observer may clobber them; no current site has live AVX upper state.
+- **Unwind metadata.** Each thunk declares its frame with `.seh_*` directives so
+  an exception propagating through it unwinds to the dispatcher's caller rather
+  than being treated as a leaf frame. The observers are allocation-free and must
+  not throw; the crash guard rewinds through its own `rbp` frame instead.
+- `thunks.S` is **GNU-as only**; on MSVC those three hooks (task, registrar,
+  audio) are skipped with an explicit warning (see limitations).
 
 ---
 

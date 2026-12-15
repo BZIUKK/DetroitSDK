@@ -75,6 +75,16 @@ Rules that matter:
   `seq_chunk_handler` may be absent; the corresponding feature then reports
   unavailable instead of failing the whole session.
 - **Do not hardcode VAs.** Everything is `module_base + RVA`.
+- **Thunk alignment is part of the anchor contract.** The mid-function
+  `frame_task_advance` anchor (`dbh_task_thunk`) is entered by a jump with
+  `RSP % 16 == 0`; that assumes the dispatcher prologue is
+  `mov [rsp+0x10],rsi; push rdi; sub rsp,0x20`. The registrar and audio thunks
+  are entered at function entries with `RSP % 16 == 8` and save seven and four
+  registers respectively. If a new build changes one of those prologues
+  (different pushes or `sub rsp`), the thunk will misalign the observer call and
+  corrupt the stack - inspect the prologue in the disassembly before shipping
+  the entry. The thunks declare their frames with `.seh_*` unwind metadata;
+  keep it in sync if you change them.
 
 ## 4. Rebuild and verify
 
