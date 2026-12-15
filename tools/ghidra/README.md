@@ -146,7 +146,7 @@ needs widening before the rest is trusted.
 | CI method names called by shipped scripts | 150, of which **129** resolve |
 | CI call sites resolved | **25,515 of 25,604 (99.7%)** |
 
-The twenty unresolvable names are traffic-manager setters
+The twenty-one unresolvable names are traffic-manager setters
 (`SetVehicleSpawnTimer`, `SetMaxVehicleCount`, `SetVehicleFullspeedMax`, ...).
 Their strings do not exist in the executable at all - a memory scan for
 `SetVehicleSpawnTimer` finds nothing while the same scan finds `SetActive` - so

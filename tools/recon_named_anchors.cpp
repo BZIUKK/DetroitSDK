@@ -14,16 +14,16 @@ namespace dbhsdk {
 namespace {
 
 // --- Phase 4 recon: named Lua-surface anchors (docs/script-model.md
-// §3.5) -------------------------------------------------------
+// S3.5) -------------------------------------------------------
 // Recovered clean-room from this build: the 40 engine C functions that
 // FUN_140544860 / FUN_140702d50 register into Lua `_G` (docs/
-// lua-api-surface.md §1) and the 43 GAME_ENGINE_SERVICE methods that
-// FUN_140490a10 publishes to Luna's `CppCall` (§4). Signatures below are
+// lua-api-surface.md S1) and the 43 GAME_ENGINE_SERVICE methods that
+// FUN_140490a10 publishes to Luna's `CppCall` (S4). Signatures below are
 // the shortest exact prefix at each RVA that occurs exactly once in the
 // image (verified by tools/verify_anchors via tools/aob_lab.py).
 constexpr NamedAnchor kNamedAnchors[] = {
     // --- The 40 engine C functions registered into Lua _G ---
-    // (docs/lua-api-surface.md §1; FUN_140544860 and FUN_140702d50).
+    // (docs/lua-api-surface.md S1; FUN_140544860 and FUN_140702d50).
     {"AddBreakpoint", {0x5490D0,
            "48 8B C4 57 48 83 EC 60 48 C7 40 B8 FE FF FF FF 48 89 58 10 48 89 70 18 48 "
            "8B F9",
@@ -173,7 +173,7 @@ constexpr NamedAnchor kNamedAnchors[] = {
            0}},
 
     // --- GAME_ENGINE_SERVICE methods (Luna CppCall target table) ---
-    // (FUN_140490a10; docs/lua-api-surface.md §4).
+    // (FUN_140490a10; docs/lua-api-surface.md S4).
     {"GES.ActivateObject", {0x45D5E0,
            "E9 9B 9E 02 00 CC CC CC CC CC CC CC CC CC CC CC",
            0}},

@@ -16,7 +16,7 @@
 // error. After any fault it latches off for the rest of the session, because a
 // fault can leave a registration pointing into its buffers.
 //
-// See docs/hooks.md S7.4 and the anchors in version_db.h.
+// See docs/hooks.md S7.5 and the anchors in version_db.h.
 
 namespace dbh {
 

@@ -4,8 +4,8 @@ Offline helper tools:
 
 - `pe_report.py` — dependency-free PE report (sections, data dirs, imports, TLS,
   Rich header). Read-only; never executes the target.
-- `lua51_lundump.py` — moved to `tools/qdlua/` (same `Lundump`/`Proto` API)
-- `lua51_disasm.py` — moved to `tools/qdlua/`; disassembler on parser above
+- `tools/qdlua/lua51_lundump.py` — Lua 5.1 binary chunk parser (`Lundump`/`Proto` API).
+- `tools/qdlua/lua51_disasm.py` — disassembler on that parser with
   `GETGLOBAL`/`LOADK`/`GETTABLE` comments; `--filter`/`--path`/`--depth` select a
   subtree, so one runtime function (e.g. `--path 0.17`) can be read on its own.
 - `tools/qdlua/lua51_decomp.py` — Lua 5.1 bytecode **decompiler** (clean-room, built on the
@@ -43,8 +43,8 @@ Offline helper tools:
   `g++ -O1 -o probe_check.exe tools/probe_check.cpp`.
 - `check_docs.py` — doc-drift check. Flags docs that reference a path the tree no
   longer has, mention a DBH version older than the code, or use the non-ASCII
-  section-sign glyph. Run `python tools/check_docs.py` (see `docs/status.md`,
-  "Doc conventions").
+  section-sign glyph. Run `python tools/check_docs.py` (see `docs/README.md`,
+  "Conventions").
 - `qdlua/` — unified script toolchain (parser `lua51_lundump.py`, disassembler `lua51_disasm.py`, decompiler `lua51_decomp.py`, BigFile reader `bigfile.py`, script extractor `extract_lua.py`, static `CppCall` decoder `script_api.py`). `tools/qdlua/qdlua.py` is the CLI entry point that imports from `qdlua/`. The old `tools/bigfile/` duplicate directory has been removed; all script extraction lives under `qdlua/`. A full asset pipeline (audio/models/textures/motion) is out of scope.
 - `ghidra/` — Ghidra headless post-script that dumps every COM-instance method
   registration site (class registrars, game-control framework registrars and

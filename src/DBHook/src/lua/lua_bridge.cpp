@@ -163,6 +163,12 @@ int LuaDbhLogFlush(void* /*L*/) {
   return 0;
 }
 
+// DBH.version reads the same macro as the startup banner (dbh_version.h), so
+// the log and the script-visible version cannot drift apart.
+int LuaDbhVersion(void* L) {
+  return LuaPushString(L, DBHOOK_VERSION_STRING) ? 1 : 0;
+}
+
 // DBH.Input.IsKeyDown's native half. The Lua key map turns names into Win32
 // virtual-key numbers, which arrive here as a number (lua_tolstring formats it)
 // or as a raw "0x41"/"65" string. GetAsyncKeyState only observes state; it does
@@ -254,7 +260,7 @@ int LuaDbhOwnerFor(void* L) {
   std::uintptr_t owner = 0;
   // HookVarOwnerLookup refuses a binding the engine has not used recently or
   // whose object no longer looks alive, so a mod can never be handed a pointer
-  // the engine would fault on (S21).
+  // the engine would fault on (docs/history/phase3-journal.md S21).
   if (svc == 0 || name == nullptr || !HookVarOwnerLookup(svc, name, &owner) ||
       owner == 0) {
     return LuaPushNil(L) ? 1 : 0;
@@ -613,7 +619,7 @@ const LuaApiEntry kLuaApi[] = {
 #undef X
 
 constexpr int kLuaApiCount = static_cast<int>(sizeof(kLuaApi) / sizeof(kLuaApi[0]));
-static_assert(kLuaApiCount == 59, "lua_api.inc must stay in sync with boot.lua");
+static_assert(kLuaApiCount == 60, "lua_api.inc must stay in sync with boot.lua");
 
 int LuaDbhApi(void* L) {
   // A string argument selects by name. Check the TValue type first so a number

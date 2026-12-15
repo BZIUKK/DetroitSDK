@@ -65,7 +65,7 @@ local ID_FLAG = "ff98405d-b412-4ddf-b370-1e0ee264747e"    -- GM 0501CRuppertIDFo
 local GM_OBJ = "GO_15d77ed32e94a855"                      -- cross-scene GM holder
 
 -- Do not touch the variable container while the engine is rebuilding it: it is
--- rebuilt during scene and save transitions (docs/dbh-namespace.md 4.2). A
+-- rebuilt during scene and save transitions (docs/dbh-namespace.md S12.2). A
 -- scene *change* re-arms the window below, but a checkpoint loaded from the
 -- pause menu keeps the same scene label, so a counter keyed only on the label
 -- was already past the window when the restore began and the write hammered

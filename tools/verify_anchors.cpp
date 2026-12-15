@@ -13,7 +13,7 @@
 //      failure.
 //
 // The Phase 4 recon NamedAnchor table (the 40 engine C functions and the 43
-// GAME_ENGINE_SERVICE methods; docs/script-model.md §3.5) is keyed to the
+// GAME_ENGINE_SERVICE methods; docs/script-model.md S3.5) is keyed to the
 // default retail build. It is skipped for other entries because those anchors
 // are tool-only and a build entry does not require them.
 //

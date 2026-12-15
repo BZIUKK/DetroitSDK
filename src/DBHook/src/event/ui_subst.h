@@ -5,7 +5,8 @@
 
 #include "dbh/plugin_api.h"
 
-// UI_MENU_RESOURCE file substitution (the planned DBH_UI_SUBST hook).
+// UI_MENU_RESOURCE file substitution (implemented ui_subst detour;
+// capability DBH_CAP_UI_FILES).
 //
 // Every MENU_RES reader hands each file of a type-18002 container (the
 // Scaleform movie, then its inflated images) to the engine's ui_file_add

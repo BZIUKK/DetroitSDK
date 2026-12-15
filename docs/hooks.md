@@ -130,7 +130,7 @@ This is **load-path** substitution: it fires when the engine actually loads a
 matching script, so the target must be one the current session loads (read the
 `scriptload` lines). `BigFile` is never modified. Proof and workflow:
 [`qdlua-tool.md`](qdlua-tool.md) S14; Lua API:
-[`dbh-namespace.md`](dbh-namespace.md) S3.10.
+[`dbh-namespace.md`](dbh-namespace.md) S9.
 
 ### Configuration (`DBHook.ini`)
 
@@ -644,7 +644,7 @@ Anchors: `nav_ai_core_service` (data), `nav_project`, `nav_path_init`,
 the demo entry; retail is not located yet. Kill switch `nav_query=0`.
 `tests/test_nav_query.cpp` drives it with fake entry points laid out like the
 demo's. It checks the arguments the engine would see, the copied points,
-every release, each early exit and the fault latch. See [`docs/hooks.md`](hooks.md) S7.5.
+every release, each early exit and the fault latch. See S7.5.
 
 Live (Steam demo, 2026-12-07): about 50 queries from a test mod with
 Connor's position, with no guard faults, warnings or errors.
@@ -749,15 +749,20 @@ real globals via `__index = _G`), so a mod's globals cannot clobber another mod'
 or the engine's. That environment also carries the `CppCall` wrapper used by
 section 6.
 
-Public surface (implemented): `DBH.Log`, `DBH.LogFlush`, `DBH.OnFrame`,
-`DBH.version`, `DBH.Input`, `DBH.GetVariable`, `DBH.SetVariable`,
-`DBH.HasVariable`, `DBH.GlobalVariable`, `DBH.SetGlobalVariable`, `DBH.Handle`,
-`DBH.OwnerFor`, `DBH.OwnerOf`, `DBH.Sequence`, `DBH.Scripts`. Internal plumbing:
-`DBH._cpp_clear`, `DBH._cpp_faulted`, `DBH._enter_mod`, `DBH._leave_mod`.
+Public surface (implemented): `DBH.Log`, `DBH.LogFlush`, `DBH.LogRate`,
+`DBH.OnFrame`, `DBH.OnUnload`, `DBH.Handle`, `DBH.OwnerFor`, `DBH.OwnerOf`,
+`DBH.GetVariable`, `DBH.SetVariable`, `DBH.HasVariable`, `DBH.GlobalVariable`,
+`DBH.SetGlobalVariable`, and the namespaces `DBH.Audio`, `DBH.Perf`,
+`DBH.Input`, `DBH.Mem`, `DBH.File`, `DBH.Config`, `DBH.Sequence`,
+`DBH.Scripts`, `DBH.Plugins`, `DBH.Nav` (demo) and `DBH.Game` (`Flow` read
+half, `Vars`, `Camera`). `DBH.Flow` is an alias for `DBH.Game.Flow`.
+`DBH.version` is the build version string, read from the same
+`DBHOOK_VERSION_STRING` macro as the `DBHook.log` startup banner. Internal
+plumbing: `DBH._cpp_clear`, `DBH._cpp_faulted`,
+`DBH._enter_mod`, `DBH._leave_mod`.
 
-The full API reference — `DBH.Game`, `DBH.Game.Vars`, `DBH.Audio`, `DBH.Mem`,
-`DBH.File`, `DBH.Config`, `DBH.Perf`, `DBH.Input` and the planned namespaces —
-is in [`dbh-namespace.md`](dbh-namespace.md). `DBH.GameManager`, `DBH.Class(name)`
+The full API reference and the planned namespaces (collected there) are in
+[`dbh-namespace.md`](dbh-namespace.md). `DBH.GameManager`, `DBH.Class(name)`
 and `DBH.Settings` are **not implemented yet**.
 Kill switches: `mods\disabled` file or
 the `DBH_NO_MODS` env var (all mods); renaming a loose mod to `<name>.lua.off`, or

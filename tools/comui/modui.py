@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""comui.modui - Route A patcher for the PC options movie (UI_MENU_RESOURCE 217).
+"""comui.modui - UI-resource patcher for the PC options movie (UI_MENU_RESOURCE 217).
 
 Applies the "New Options" edits to the embedded `MENU_OPTIONS_PC.gfx` ABC and
-re-wraps the result into a standalone resource blob that DBHook's
-`DBH_UI_SUBST` hook can hand to the game in place of the archived copy (the
-BigFile itself cannot be rewritten: `padded_size == 0`, there is no writer).
+re-wraps the result into a standalone resource blob that DBHook's UI file
+substitution hook (`DBH_CAP_UI_FILES`, kill switch `DBH_UI_SUBST`) can hand to
+the game in place of the archived copy (the BigFile itself cannot be rewritten:
+`padded_size == 0`, there is no writer).
 
 Edit 1 (this file): VIDEO -> FPS LIMIT gains an "Unlimited" choice (value 4).
   * abc.method_bodies[1904].code[218]  `24 02` -> `24 03`   (choice count 2 -> 3)

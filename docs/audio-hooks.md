@@ -307,7 +307,7 @@ blindly block every `Music_Set_State_*` event: stop/none/state transitions are
 needed to end or change a track, and blocking them was observed to leave the
 music audible but oddly quiet rather than silent.
 
-### Discovery recipe for another chapter
+### 7.1 Discovery recipe for another chapter
 
 1. With DBHook 0.8.0 installed, call `DBH.Audio.GetRecentPosts(64)` from a mod
    (or attach a read-only logger to `FUN_1406aeca0` and log `param_2`). Reload
@@ -327,7 +327,7 @@ music audible but oddly quiet rather than silent.
 The implementation stores native hashes separately from `kMusicEventIds[]` in
 `audio_events.h` and the custom blocklist in `audio.cpp`.
 
-### Implemented native filter (0.8.0)
+### 7.2 Implemented native filter (0.8.0)
 
 - Version anchors: `audio_post` RVA `0x6AECA0` (27-byte unique signature) and
   `lua_pushlstring` RVA `0x6B3440`; both resolve in `verify_anchors`.

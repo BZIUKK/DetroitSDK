@@ -35,7 +35,7 @@ subscribe, and create state. It is **not** the place to call the engine: while
 mods are loading, `DBH._booting` is set and `DBH.Game.Vars` refuses calls,
 because an engine `CppCall` from a top-level chunk can wedge the Lua thread.
 
-Three callback sources exist:
+Callback sources:
 
 - `DBH.OnFrame(fn)` — once per engine frame, before the engine's own tasks.
   Keep it short; everything here delays the frame. `mods/freecam.lua` shows the
@@ -45,6 +45,7 @@ Three callback sources exist:
 - `DBH.Game.OnEvent(fn)` — storyboard/save lifecycle events. Events are drained
   before `OnFrame` in the same tick, so a handler that re-arms a timer is visible
   to that frame's callback.
+- `DBH.Audio.OnPost(fn)` — native audio posts seen by the hook (details below).
 
 `DBH.Game.OnEvent` receives a table with `type`, `frame`, `arg` and `arg2`. Kinds:
 
@@ -69,9 +70,11 @@ audio APIs.
 |---|---|---|
 | `DBH.Game.Flow` | live scene, chapter, checkpoint, paused/scan state, events. `DBH.Flow` is the same table; `DBH.Game.*` keeps the old names. | `mods/ContentRestored/init.lua` |
 | `DBH.Game.Vars` | typed access to engine variable containers by GUID and holder object | `mods/ContentRestored/init.lua`, `mods/skip_chapters.lua` |
-| `DBH.Game.Camera` | camera behavior, position and free-cam switches | `mods/freecam.lua` |
-| `DBH.Input` | key/pad queries (`IsKeyDown`, `WasPressed`, `WasReleased`, `Held`, `Twin`) | `mods/freecam.lua`, `mods/ps_buttons.lua` |
+| `DBH.Game.Camera` | validated read-only camera queries (behavior, position, FOV); `SetFreeCam` is parked/inert | [`dbh-namespace.md`](dbh-namespace.md) S12.3 |
+| `DBH.Input` | key/pad queries (`IsKeyDown`, `WasPressed`, `WasReleased`, `Held`, `Twin`) | `mods/freecam.lua` |
 | `DBH.Audio` | script and native music filters, post ring, mute | `mods/archive/music_filter.lua`, `mods/archive/audio_example.lua.off` |
+| `DBH.Plugins` | one-way string messages to native plugins | [`hooks.md`](hooks.md) S7.2 |
+| `DBH.Nav` | engine navmesh route query (demo build only) | [`hooks.md`](hooks.md) S7.5 |
 | `DBH.Mem` | raw read/write helpers (`ReadU8/32/64`, `ReadF32s`, `WriteF32s`, `Add`, `Valid`, `ScanQword`, ...) | `mods/freecam.lua` |
 | `DBH.File` | file I/O sandboxed to `mods\` | `mods/ContentRestored/init.lua` (`state.cfg`) |
 | `DBH.Config` | small key/value config on top of `DBH.File` | `mods/ContentRestored/init.lua` |

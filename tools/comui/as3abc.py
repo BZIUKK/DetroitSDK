@@ -11,7 +11,7 @@ literals in *that* ABC's constant pool.
 To add an "OFF" frame-rate choice or extra volume rows we must edit that ABC
 **losslessly**. So this module parses the ABC into an object graph and can
 re-serialise it byte-for-byte; `roundtrip` proves the writer is faithful BEFORE
-any edit is attempted (see Route A in docs/status.md).
+any edit is attempted (see UI-resource tooling in docs/status.md).
 
     py -3 tools/comui/as3abc.py info
     py -3 tools/comui/as3abc.py strings --grep FPSLIMIT

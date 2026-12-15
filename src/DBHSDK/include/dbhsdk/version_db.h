@@ -124,8 +124,8 @@ struct TargetVersion {
   // name, and takes ownership: the file object frees `data` through
   // engine_free. A replacement buffer therefore has to come from
   // engine_alloc(*engine_allocator, size, nullptr), the call the readers use.
-  // All four are optional; ui_subst installs only when all resolve. Not yet
-  // located on retail. See docs/hooks.md S7.3.
+  // All four are optional; ui_subst installs only when all resolve. Located on
+  // both builds. See docs/hooks.md S7.3.
   Anchor ui_file_add;       // void ui_file_add(resource, const String* name, u32 size, u8* data)
   Anchor engine_alloc;      // void* engine_alloc(allocator, u32 size, const void* tag)
   Anchor engine_free;       // void engine_free(void* p) on the same allocator
@@ -142,8 +142,8 @@ struct TargetVersion {
   // pUserData. ui_handler_call is that Call, shared with a second bridge
   // class whose own records start at 0 with QDF_PlayImpl;
   // ui_movie_bridge_vtable tells the two apart. Both are
-  // optional; ui_events installs only when both resolve. Demo-only for now.
-  // See docs/hooks.md S7.4.
+  // optional; ui_events installs only when both resolve. Located on both
+  // builds. See docs/hooks.md S7.4.
   Anchor ui_handler_call;         // void Call(FunctionHandler* self, const Params* params)
   Anchor ui_movie_bridge_vtable;  // data: the movie bridge's vtable (Call at +8)
 
@@ -163,7 +163,7 @@ struct TargetVersion {
   // StartMovie and StopMovie report every clip of a cinematic sequence to one
   // function, the sequence event feed (feed, &movie->clip_handle, event name),
   // which formats it for the Twitch integration and returns at once while that
-  // is off. Optional; demo-only for now. See docs/hooks.md S7.6.
+  // is off. Optional; located on both builds. See docs/hooks.md S7.6.
   Anchor seq_event_feed;  // void feed(void* twitch, uint32_t** handle, const char* event)
 
   // --- Phase 4 recon: named anchors for the live Lua surface --------------

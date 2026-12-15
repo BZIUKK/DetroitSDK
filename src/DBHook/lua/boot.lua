@@ -36,8 +36,8 @@ local log, handle, ownerfor, enter, leave, cppclear, cppfaulted,
   get('fileexists'), get('filedelete'), get('numlock'), get('timems'),
   get('seqsubst'), get('seqpatch'), get('seqclear'), get('seqrules'),
   get('seqapplied'), get('scriptreplace'), get('modmsg')
-local navpath, navpoint, navavailable =
-  get('navpath'), get('navpoint'), get('navavailable')
+local navpath, navpoint, navavailable, dbh_version =
+  get('navpath'), get('navpoint'), get('navavailable'), get('version')
 DBH = DBH or {}
 local tickcache, tickcommit = api(0), api(-1)
 local tick_key, tick_fn = tickcache()
@@ -129,7 +129,7 @@ function DBH.Plugins.Send(channel, text)
   return modmsg(DBH._loading or '', channel, text)
 end
 -- DBH.Nav: the engine's own navmesh route between two points, computed on
--- request without moving anyone (docs/hooks.md S7.4). FindPath returns a table
+-- request without moving anyone (docs/hooks.md S7.5). FindPath returns a table
 -- { status, length, ms, points = { {x, y, z}, ... } } or nil plus a reason.
 -- status 0 is a route (two points when the line is clear); 4 is a route cut off
 -- at 127 polygons; 8 / 9: start / end not on the navmesh; 10: different
@@ -254,7 +254,7 @@ DBH._enter_mod = enter
 DBH._leave_mod = leave
 DBH._cpp_clear = cppclear
 DBH._cpp_faulted = cppfaulted
-DBH.version = ''
+DBH.version = dbh_version
 DBH._mods = DBH._mods or {}
 DBH._owners = DBH._owners or {}
 DBH._loading = nil
@@ -486,8 +486,9 @@ end
 --
 -- An owner is only in that table while the engine is still using the object
 -- behind it: a scene change frees the old objects, and passing a freed owner
--- to the engine faults it (S21). So a name stops resolving when the game
--- stops touching it, and starts again when the game touches it again.
+-- to the engine faults it (docs/history/phase3-journal.md S21). So a name
+-- stops resolving when the game stops touching it, and starts again when the
+-- game touches it again.
 local GETTERS = { 'GetVariableInt', 'GetVariableBool', 'GetVariableFloat', 'GetVariableString' }
 local function getter_for(m)
   if type(m) ~= 'string' then return nil end

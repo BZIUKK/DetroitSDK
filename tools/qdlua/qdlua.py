@@ -15,7 +15,7 @@ Usage:
     python tools/qdlua/qdlua.py selftest [--verbose]
     python tools/qdlua/qdlua.py inject   --name <name> --chunk <file>     (planned; needs DBHook runtime)
 
-Consolidates the QDLuaTool plan (`docs/qdlua-tool.md` §7) with the scripts now
+Consolidates the QDLuaTool plan (`docs/qdlua-tool.md` S7) with the scripts now
 co-located under `tools/qdlua/`:
   - lua51_lundump.py  (parser / reader / render)
   - lua51_disasm.py   (instruction decoder / walk / find_proto)

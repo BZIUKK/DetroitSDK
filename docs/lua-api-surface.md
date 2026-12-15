@@ -7,6 +7,15 @@ runs; object addresses are not (ASLR) and are deliberately omitted.
 
 Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-op.
 
+> **Census superseded.** For callable methods use the complete static `BigFile`
+> census and the generated COM-instance tables:
+> [`com-instance-surface.md`](com-instance-surface.md) and
+> [`com-instance-methods.md`](com-instance-methods.md) (150 CI method names over
+> 25,604 call sites; 129 names / 99.7% of sites resolved to native handlers),
+> with the script extraction in [`bigfile-scripts.md`](bigfile-scripts.md). The
+> S4 tables below remain as the dated live observation; do not treat their
+> 74-method count as current.
+
 > **Status (2026-10-17).** The introspection-derived tables (the `_G` scan, the
 > `QDR.GameManager` method list, the `QDScript` class registry) are *complete*
 > enumerations read from the live VM. The `CppCall`-derived material (the

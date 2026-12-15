@@ -127,7 +127,7 @@ The load path is already localised: `runScript`/`scriptFile`/`scriptName`, the
   the container reader is a clean reimplementation from the format description
   (`docs/bigfile-scripts.md` S1, `docs/history/DetroitSDK-Plan.md` S6).
 
-## 7. CLI and GUI (later)
+## 7. CLI and GUI
 
 ```
 qdlua index     --idx game/BigFile_PC.idx            # name -> location
@@ -138,8 +138,8 @@ qdlua build     out/scripts/<name>.lua               # -> chunk (+ round-trip ch
 qdlua inject    --name <name> --chunk <file>         # runtime substitution (S5)
 ```
 
-`inject` is the only planned command; the rest ship. A GUI, if built, wraps this
-CLI; the CLI is the contract. The entry point is
+The CLI ships; `inject` is still a planned stub that reports it needs the DBHook
+runtime. A GUI, if built, wraps this CLI; the CLI is the contract. The entry point is
 `tools/qdlua/`: `bigfile.py` and `extract_lua.py` read the container,
 `lua51_lundump.py` parses chunks, and the rest of the package decompiles,
 recompiles and verifies.
@@ -171,8 +171,6 @@ rather than covering the whole bundle up front.
   setters `SetVSync`/`SetDisplayMode`/`SetHDR` that no shipped script names;
   `docs/bigfile-scripts.md` S7.3). A mod whose target is engine-side is **not**
   reachable by BigFile override and needs a different route.
-- **Input.** A keybind route needs the input hook, which is only a Phase-1
-  shortlist item (`docs/script-model.md` S4 #9) — uncharted; do not depend on it.
 - **Decompiler completeness.** Lua 5.1 is the target; verify the emitter against
   the shipped bundle (decompile -> recompile -> byte-compare where possible).
 

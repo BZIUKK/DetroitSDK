@@ -56,7 +56,7 @@ struct LoadSView {
 
 // Opt-in: the script-load trace is a discovery tool for mod authors, not
 // something a player should pay for. Enable with `trace_scripts=1` (off by
-// default since build 0.13.0; see docs/status.md).
+// default since 0.9.0; see docs/qdlua-tool.md S11).
 bool TraceEnabled() {
   // DBH_TRACE_SCRIPTS env var, else trace_scripts in DBHook.ini, else off.
   // Read once: this is consulted on every lua_load, and ConfigGet() does an

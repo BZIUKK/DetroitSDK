@@ -748,13 +748,6 @@ bool FilterPostComSoundEvent(void* L, int nargs) {
   return true;
 }
 
-// Luna `CppCall(service, method, ...)`, the Lua->C++ service bridge. This runs
-// for every script-initiated engine call, so it is the primary "is script
-// traffic flowing, and where" probe. We count every invocation and sample the
-// stack arguments (1 in 16) to build a census of what the scripts ask of the
-// engine. Counted *before* the trampoline so an entry is always observed even
-// if the call-through faults.
-
 }  // namespace
 
 // Detour-facing entry point. The CppCall detour only calls this while the

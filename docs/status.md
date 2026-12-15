@@ -85,7 +85,7 @@ depth, not an open goal (item 1 below).
    attribution.
 2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
    remain planned. The shipped `DBH.Game` surface is in
-   [`dbh-namespace.md`](dbh-namespace.md) S4.
+   [`dbh-namespace.md`](dbh-namespace.md) S12.
 3. **Plugin-module fault guard** — done in 0.14.3: loaded plugin images are
    registered with the guard and faults in guarded callbacks are recovered.
    Plugin-owned threads and init/shutdown remain outside that scope.
