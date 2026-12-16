@@ -1,8 +1,14 @@
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
+#include <thread>
 
 #include "check.h"
 #include "event_bus.h"
+#include "guard.h"
 #include "tests.h"
 
 namespace {
@@ -45,6 +51,34 @@ dbh::Event MakeEvent(std::uint32_t type, std::uint64_t frame) {
   ev.type = type;
   ev.frame = frame;
   return ev;
+}
+
+int g_fault_calls = 0;
+int g_after_fault_calls = 0;
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+void FaultingHandler(const dbh::Event*, void*) {
+  ++g_fault_calls;
+  const std::uintptr_t zero = 0;
+  *reinterpret_cast<volatile int*>(zero) = 1;
+}
+
+void AfterFaultHandler(const dbh::Event*, void*) { ++g_after_fault_calls; }
+
+std::mutex g_block_mutex;
+std::condition_variable g_block_cv;
+bool g_block_entered = false;
+bool g_block_release = false;
+
+void BlockingHandler(const dbh::Event*, void*) {
+  std::unique_lock<std::mutex> lock(g_block_mutex);
+  g_block_entered = true;
+  g_block_cv.notify_all();
+  g_block_cv.wait(lock, [] { return g_block_release; });
 }
 
 }  // namespace
@@ -132,6 +166,57 @@ void RunEventBusTests() {
   EventsPublish(MakeEvent(kEventFrameBegin, 3));
   CHECK_EQ(g_calls, 0);
   CHECK_EQ(EventsSubscriberCount(), std::size_t{1});
+  EventsShutdown();
+  CHECK_EQ(EventsSubscriberCount(), std::size_t{0});
+
+  // A faulting subscriber is abandoned under the guard; the bus reports failure
+  // and later subscribers are skipped.
+  EventsInit();
+  const bool guard_was_enabled = GuardEnabled();
+  const bool guard = GuardInstall();
+  CHECK(guard);
+  if (guard) {
+    GuardSetEnabled(true);
+    g_fault_calls = 0;
+    g_after_fault_calls = 0;
+    CHECK(EventsSubscribe(kEventFrameBegin, &FaultingHandler, nullptr));
+    CHECK(EventsSubscribe(kEventFrameBegin, &AfterFaultHandler, nullptr));
+    CHECK(!EventsPublish(MakeEvent(kEventFrameBegin, 1)));
+    CHECK_EQ(g_fault_calls, 1);
+    CHECK_EQ(g_after_fault_calls, 0);
+    EventsShutdown();
+    GuardSetEnabled(guard_was_enabled);
+  }
+
+  // Shutdown waits for a subscriber already in flight, so the plugin host
+  // cannot tear a plugin down under a running callback.
+  EventsInit();
+  {
+    std::lock_guard<std::mutex> lock(g_block_mutex);
+    g_block_entered = false;
+    g_block_release = false;
+  }
+  CHECK(EventsSubscribe(kEventFrameBegin, &BlockingHandler, nullptr));
+  std::thread publisher([] { EventsPublish(MakeEvent(kEventFrameBegin, 5)); });
+  {
+    std::unique_lock<std::mutex> lock(g_block_mutex);
+    g_block_cv.wait(lock, [] { return g_block_entered; });
+  }
+  std::atomic<bool> shutdown_returned{false};
+  std::thread shutdown([&] {
+    EventsBeginShutdown();
+    shutdown_returned.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  CHECK(!shutdown_returned.load());
+  {
+    std::lock_guard<std::mutex> lock(g_block_mutex);
+    g_block_release = true;
+  }
+  g_block_cv.notify_all();
+  publisher.join();
+  shutdown.join();
+  CHECK(shutdown_returned.load());
   EventsShutdown();
   CHECK_EQ(EventsSubscriberCount(), std::size_t{0});
 

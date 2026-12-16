@@ -46,8 +46,9 @@ void EventsShutdown();
 void EventsInit();
 
 // Stop delivering events while teardown is in progress. Called after the hooks
-// are removed but before the plugin host shuts down, so an already-entered
-// detour cannot publish into a plugin whose shutdown callback has run.
+// are removed but before the plugin host shuts down; waits for any subscriber
+// already in flight to return, so an in-flight detour cannot reach a plugin
+// whose shutdown callback has run.
 void EventsBeginShutdown();
 
 // Subscribe/unsubscribe `fn` for `type`. Returns false on bad input or a full
@@ -55,8 +56,9 @@ void EventsBeginShutdown();
 bool EventsSubscribe(std::uint32_t type, EventFn fn, void* user);
 bool EventsUnsubscribe(std::uint32_t type, EventFn fn, void* user);
 
-// Publish to every subscriber of ev.type. Safe from any thread.
-void EventsPublish(const Event& ev);
+// Publish to every subscriber of ev.type. Safe from any thread. Returns false
+// when a subscriber faulted under the guard (later subscribers are skipped).
+bool EventsPublish(const Event& ev);
 
 // True when at least one subscriber is registered for `type`. Lets a hot
 // producer skip building the event and arming the guard when nobody listens.

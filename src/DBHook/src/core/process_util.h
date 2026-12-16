@@ -36,6 +36,10 @@ bool OwnerLooksLiveRaw(std::uintptr_t owner);
 
 bool SafeReadU32(std::uintptr_t addr, std::uint32_t& out);
 bool SafeReadPtr(std::uintptr_t addr, std::uintptr_t& out);
+// Copy a NUL-terminated string after validating every page it spans. Succeeds
+// only if a terminating NUL is found within max_len characters; on failure out
+// is cleared and false is returned.
+bool SafeReadCString(std::uintptr_t addr, std::string* out, std::size_t max_len);
 
 // One-shot diagnostic: average wall time of a raw VirtualQuery in this process.
 // Used to confirm whether memory validation is unusually expensive (address

@@ -90,6 +90,9 @@ void UiEventsConfigure(std::uintptr_t movie_bridge_vtable);
 void UiEventsSetInstalled(bool installed);
 // Configured and installed: DBH_CAP_UI_EVENTS.
 bool UiEventsAvailable();
+// Stop delivering, wait for any subscriber in flight to return, and clear the
+// subscriber table before the plugin host tears plugins down.
+void UiEventsBeginShutdown();
 
 // Subscriber table (process lifetime; at most kUiEventsMaxSubscribers).
 constexpr std::size_t kUiEventsMaxSubscribers = 16;

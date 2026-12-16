@@ -152,6 +152,38 @@ bool OwnerLooksLiveRaw(std::uintptr_t owner) {
   return mbi.Type == MEM_IMAGE && ExecutableProtection(mbi.Protect);
 }
 
+bool SafeReadCString(std::uintptr_t addr, std::string* out, std::size_t max_len) {
+  if (out == nullptr) return false;
+  out->clear();
+  if (addr < 0x10000) return false;
+  if (max_len == (std::numeric_limits<std::size_t>::max)()) return false;
+  std::uintptr_t p = addr;
+  while (true) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(p), &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+    if (!ReadableProtection(mbi.Protect)) return false;
+    const std::uintptr_t region_end =
+        reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (region_end <= p) return false;  // no forward progress
+    const std::size_t avail = region_end - p;
+    const std::size_t budget = max_len - out->size();
+    const std::size_t scan = (avail < budget + 1) ? avail : budget + 1;
+    const char* c = reinterpret_cast<const char*>(p);
+    const void* nul = std::memchr(c, '\0', scan);
+    if (nul != nullptr) {
+      const std::size_t take = static_cast<std::size_t>(static_cast<const char*>(nul) - c);
+      if (take > budget) return false;
+      out->append(c, take);
+      return true;
+    }
+    if (scan > budget) return false;  // no terminator within max_len
+    out->append(c, scan);
+    p += scan;
+  }
+}
+
 bool SafeReadU32(std::uintptr_t addr, std::uint32_t& out) {
   if (!IsReadable(reinterpret_cast<const void*>(addr), sizeof(out))) return false;
   std::memcpy(&out, reinterpret_cast<const void*>(addr), sizeof(out));

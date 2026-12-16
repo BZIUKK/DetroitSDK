@@ -78,20 +78,34 @@ const char* TraceFilter() {
   return filter.c_str();
 }
 
-void TraceLuaLoad(void* data, const char* chunkname) {
-  const LoadSView* ls = static_cast<const LoadSView*>(data);
-  const char* src = ls != nullptr ? ls->s : nullptr;
-  const std::size_t len = ls != nullptr ? ls->size : 0;
-
+// Raw view read under GuardRun: plain data only (no locks, logging or static
+// initialization), because guard recovery skips C++ unwinding.
+struct TraceRecord {
+  void* data;
+  const char* chunkname;
   char name[160];
-  bool binary = false;
-  LuaChunkName(src, len, chunkname, name, sizeof(name), &binary);
+  std::size_t len;
+  bool binary;
+  bool ok;
+};
 
+void RunTrace(void* ctx) {
+  auto* r = static_cast<TraceRecord*>(ctx);
+  const LoadSView* ls = static_cast<const LoadSView*>(r->data);
+  const char* src = ls != nullptr ? ls->s : nullptr;
+  r->len = ls != nullptr ? ls->size : 0;
+  bool binary = false;
+  LuaChunkName(src, r->len, r->chunkname, r->name, sizeof(r->name), &binary);
+  r->binary = binary;
+  r->ok = true;
+}
+
+void EmitTrace(const TraceRecord& r) {
   const char* filter = TraceFilter();
   if (filter[0] != '\0') {
-    if (!ContainsCaseInsensitive(name, filter)) return;  // watch one script, uncapped
+    if (!ContainsCaseInsensitive(r.name, filter)) return;  // watch one script, uncapped
   } else {
-    if (!binary) return;  // skip the dynamic SCRIPT_EXPRESSION_* noise
+    if (!r.binary) return;  // skip the dynamic SCRIPT_EXPRESSION_* noise
     const std::uint64_t idx = g_lua_load_logged.fetch_add(1, std::memory_order_relaxed);
     if (idx > kLuaLoadLogCap) return;
     if (idx == kLuaLoadLogCap) {
@@ -103,20 +117,7 @@ void TraceLuaLoad(void* data, const char* chunkname) {
 
   LogInfo("scriptload[%llu] frame=%u bytes=%zu %s \"%s\"",
           static_cast<unsigned long long>(g_lua_load_count.load(std::memory_order_relaxed)),
-          HookCurrentFrame(), len, binary ? "chunk" : "text", name);
-}
-
-// The guard takes a plain `void(*)(void*)`: this carries the trace arguments.
-struct TraceBody {
-  void* data;
-  const char* chunkname;
-};
-
-void RunTrace(void* ctx) {
-  // Only reached when the detour saw TraceEnabled(); the body itself must not
-  // re-read the config (it used to do that on every traced load).
-  TraceBody* b = static_cast<TraceBody*>(ctx);
-  TraceLuaLoad(b->data, b->chunkname);
+          HookCurrentFrame(), r.len, r.binary ? "chunk" : "text", r.name);
 }
 
 // ---- script substitution (M5) -------------------------------------------
@@ -413,8 +414,12 @@ void ScriptsReleaseOwner(const char* owner) {
 extern "C" int DetourLuaLoad(void* L, void* reader, void* data, const char* chunkname) {
   g_lua_load_count.fetch_add(1, std::memory_order_relaxed);
   if (TraceEnabled()) {
-    TraceBody tb{data, chunkname};
-    GuardRun(&RunTrace, &tb);
+    TraceRecord trace{};
+    trace.data = data;
+    trace.chunkname = chunkname;
+    // The guard body only fills POD fields; filtering and logging run after it
+    // returns so recovery cannot leak a lock or skip a destructor.
+    if (GuardRun(&RunTrace, &trace) && trace.ok) EmitTrace(trace);
   }
   auto fn = reinterpret_cast<LuaLoadFn>(g_lua_load_trampoline);
   if (fn == nullptr) {

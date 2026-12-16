@@ -47,6 +47,9 @@ bool SeqEventsEnabled();
 void SeqEventsSetInstalled(bool installed);
 // Installed: DBH_CAP_SEQUENCE_EVENTS.
 bool SeqEventsAvailable();
+// Stop delivering, wait for any subscriber in flight to return, and clear the
+// subscriber table before the plugin host tears plugins down.
+void SeqEventsBeginShutdown();
 
 // Subscriber table (process lifetime; at most kSeqEventsMaxSubscribers).
 constexpr std::size_t kSeqEventsMaxSubscribers = 16;

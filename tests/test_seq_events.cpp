@@ -1,6 +1,11 @@
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -107,6 +112,18 @@ __attribute__((noinline))
 void FaultingSubscriber(const DBH_SequenceEvent*, void*) {
   const std::uintptr_t zero = 0;
   *reinterpret_cast<volatile int*>(zero) = 1;
+}
+
+std::mutex g_shutdown_mutex;
+std::condition_variable g_shutdown_cv;
+bool g_shutdown_entered = false;
+bool g_shutdown_release = false;
+
+void BlockingSubscriber(const DBH_SequenceEvent*, void*) {
+  std::unique_lock<std::mutex> lock(g_shutdown_mutex);
+  g_shutdown_entered = true;
+  g_shutdown_cv.notify_all();
+  g_shutdown_cv.wait(lock, [] { return g_shutdown_release; });
 }
 
 }  // namespace
@@ -314,6 +331,43 @@ void RunSeqEventsTests() {
     CHECK_EQ(SeqEventsUnsubscribe(&Count, &many[i]), 1);
   }
   CHECK_EQ(SeqEventsSubscriberCount(), std::size_t{0});
+
+  // Shutdown drains an in-flight subscriber before returning, then disables the
+  // module and clears the table.
+  {
+    std::lock_guard<std::mutex> lock(g_shutdown_mutex);
+    g_shutdown_entered = false;
+    g_shutdown_release = false;
+  }
+  CHECK_EQ(SeqEventsSubscribe(&BlockingSubscriber, nullptr), 1);
+  std::atomic<int> observe_result{-1};
+  std::thread publisher([&] {
+    observe_result.store(static_cast<int>(SeqEventsObserve(w.movie.Handle(), "StartMovie")));
+  });
+  {
+    std::unique_lock<std::mutex> lock(g_shutdown_mutex);
+    g_shutdown_cv.wait(lock, [] { return g_shutdown_entered; });
+  }
+  std::atomic<bool> shutdown_returned{false};
+  std::thread shutdown([&] {
+    SeqEventsBeginShutdown();
+    shutdown_returned.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  CHECK(!shutdown_returned.load());
+  {
+    std::lock_guard<std::mutex> lock(g_shutdown_mutex);
+    g_shutdown_release = true;
+  }
+  g_shutdown_cv.notify_all();
+  publisher.join();
+  shutdown.join();
+  CHECK(shutdown_returned.load());
+  CHECK_EQ(observe_result.load(), static_cast<int>(R::kDelivered));
+  CHECK(!SeqEventsAvailable());
+  CHECK_EQ(SeqEventsSubscriberCount(), std::size_t{0});
+  CHECK_EQ(SeqEventsSubscribe(&Count, nullptr), 0);
+  CHECK(SeqEventsObserve(w.movie.Handle(), "StartMovie") == R::kIgnored);
 
   // Leave the module unavailable for any later test.
   SeqEventsSetInstalled(false);

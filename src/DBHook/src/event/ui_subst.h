@@ -62,14 +62,19 @@ UiSubstResult UiSubstOffer(const char* name, std::uint8_t** data, std::uint32_t*
 // Startup gate. Hooks install before plugins load, and the engine loads its
 // boot movies (tutorial, gauges) on another thread meanwhile: a movie offered
 // in that gap would pass unchanged with no filter to see it. Until the host
-// marks plugin loading finished, the detour holds such a file for at most
-// `ui_subst_wait_ms` (default below), then offers it to whatever registered.
+// marks plugin loading finished, the detour holds the first such file for at
+// most `ui_subst_wait_ms` (default below), then lets startup files go on; the
+// deadline is shared so later files never wait again. A shutdown wakes held
+// files and disables filtering before plugins tear down.
 // The default leaves ample room for a cold-cache hash of the executable.
 constexpr std::uint32_t kUiSubstStartupWaitMs = 30000;
 void UiSubstSetPluginsReady();
 bool UiSubstPluginsReady();
 // Wait until plugins are ready or `timeout_ms` passes; true when ready.
 bool UiSubstAwaitPlugins(std::uint32_t timeout_ms);
+// Shutdown: stop accepting offers, wait for an in-flight filter to return, and
+// clear the filter table before the plugin host tears plugins down.
+void UiSubstBeginShutdown();
 
 std::uint64_t UiSubstOfferCount();
 std::uint64_t UiSubstReplaceCount();

@@ -136,7 +136,12 @@ bool ParseHexBytes(const char* p, std::vector<std::uint8_t>& out) {
     if (hi < 0) {
       hi = v;
     } else {
-      out.push_back(static_cast<std::uint8_t>((hi << 4) | v));
+      try {
+        out.push_back(static_cast<std::uint8_t>((hi << 4) | v));
+      } catch (const std::bad_alloc&) {
+        out.clear();
+        return false;
+      }
       hi = -1;
     }
   }
@@ -169,14 +174,16 @@ bool MakeRule(const std::uint8_t* from, const std::uint8_t* to, std::size_t size
 }
 
 // Rebuilds the immutable snapshot from g_registry. Caller holds the mutex.
-void PublishLocked() {
+// Returns false when the snapshot allocation fails; the previous table stays
+// published and the caller must not keep the rule it tried to add.
+bool PublishLocked() {
   std::shared_ptr<RuleTable> table;
   try {
     table = std::make_shared<RuleTable>();
   } catch (const std::bad_alloc&) {
     LogWarn("seq_patch: out of memory publishing %zu rule(s); keeping the previous table.",
             g_registry.size());
-    return;
+    return false;
   }
   const std::size_t wanted = g_registry.size();
   const std::size_t limit = static_cast<std::size_t>(kMaxRules);
@@ -196,12 +203,21 @@ void PublishLocked() {
     }
   }
   std::atomic_store_explicit(&g_table, RuleTablePtr(table), std::memory_order_release);
+  return true;
 }
 
 bool AddRuleLocked(const PatchRule& rule) {
   if (g_registry.size() >= static_cast<std::size_t>(kMaxRules)) return false;
-  g_registry.push_back(rule);
-  PublishLocked();
+  try {
+    g_registry.push_back(rule);
+  } catch (const std::bad_alloc&) {
+    LogWarn("seq_patch: out of memory storing rule from '%s'; refused.", rule.owner);
+    return false;
+  }
+  if (!PublishLocked()) {
+    g_registry.pop_back();
+    return false;
+  }
   return true;
 }
 
@@ -286,7 +302,7 @@ bool SequenceAddPattern(const std::uint8_t* from, const std::uint8_t* to, std::s
     added = AddRuleLocked(rule);
   }
   if (!added) {
-    LogWarn("seq_patch: pattern rule from '%s' refused; the rule table is full (%d).",
+    LogWarn("seq_patch: pattern rule from '%s' refused; the rule table is full (%d) or memory is exhausted.",
             rule.owner, kMaxRules);
     return false;
   }
@@ -308,7 +324,7 @@ bool SequenceAddOffset(std::uint32_t stream_size, std::uint32_t offset,
     added = AddRuleLocked(rule);
   }
   if (!added) {
-    LogWarn("seq_patch: offset rule from '%s' refused; the rule table is full (%d).",
+    LogWarn("seq_patch: offset rule from '%s' refused; the rule table is full (%d) or memory is exhausted.",
             rule.owner, kMaxRules);
     return false;
   }
@@ -323,21 +339,38 @@ std::size_t SequenceReleaseOwner(const char* owner) {
   // drop; only a mod literally named "ini" could otherwise reach them.
   if (std::strcmp(target, "ini") == 0) return 0;
   std::size_t removed = 0;
+  bool no_memory = false;
   {
     std::lock_guard<std::mutex> lock(g_registry_mutex);
     EnsureParsedLocked();
     const std::size_t before = g_registry.size();
     std::vector<PatchRule> kept;
-    kept.reserve(before);
-    for (const PatchRule& rule : g_registry) {
-      if (!OwnerEquals(rule, target)) kept.push_back(rule);
+    try {
+      kept.reserve(before);
+      for (const PatchRule& rule : g_registry) {
+        if (!OwnerEquals(rule, target)) kept.push_back(rule);
+      }
+    } catch (const std::bad_alloc&) {
+      no_memory = true;
     }
-    if (kept.size() == before) return 0;
-    g_registry.swap(kept);
-    PublishLocked();
-    removed = before - g_registry.size();
+    if (!no_memory) {
+      if (kept.size() == before) return 0;
+      g_registry.swap(kept);
+      if (!PublishLocked()) {
+        // Keep the previous registry and table consistent with each other.
+        g_registry.swap(kept);
+        kept.clear();
+        no_memory = true;
+      } else {
+        removed = before - g_registry.size();
+      }
+    }
   }
-  LogInfo("seq_patch: released %zu rule(s) owned by '%s'.", removed, target);
+  if (no_memory) {
+    LogWarn("seq_patch: out of memory releasing rules for '%s'; none released.", target);
+    return 0;
+  }
+  if (removed > 0) LogInfo("seq_patch: released %zu rule(s) owned by '%s'.", removed, target);
   return removed;
 }
 
@@ -507,7 +540,8 @@ void RunHandlerPatch(void* ctx) {
   std::uint32_t total = 0;
   SafeReadU32(reinterpret_cast<std::uintptr_t>(s) + 0x00, total);
 
-  const std::uint32_t ahead = (pos < fill) ? (fill - pos) : 0;
+  std::uint32_t ahead = (pos < fill) ? (fill - pos) : 0;
+  if (ahead > count) ahead = count;  // the ring can only expose `count` bytes
   if (ahead == 0) return;
 
   // Offset rules patch the bytes still ahead of the cursor, independent of any

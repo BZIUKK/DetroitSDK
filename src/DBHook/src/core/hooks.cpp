@@ -40,10 +40,11 @@
 //     registrar use the assembly thunks in thunks.S, which preserve the exact
 //     caller frame and jump (never return) into the trampoline.
 //
-// Event publication is wrapped in GuardRun(), so a fault in DBHook (or a
-// misbehaving subscriber) is trapped instead of taking the game down. The rest
-// of a detour body is not automatically guarded; only the mod-issued CppCall
-// path opts into foreign-code recovery.
+// The event bus guards each subscriber with GuardRun(), so a fault in DBHook
+// (or a misbehaving subscriber) is trapped and later subscribers are skipped
+// instead of taking the game down. The rest of a detour body is not
+// automatically guarded; only the mod-issued CppCall path opts into
+// foreign-code recovery.
 
 namespace dbh {
 namespace {
@@ -201,18 +202,10 @@ Event MakeEvent(std::uint32_t type, std::uint64_t frame, std::uint32_t task, voi
   return ev;
 }
 
-void PublishBody(void* ctx) { EventsPublish(*static_cast<const Event*>(ctx)); }
-
-// Publish with the crash guard armed; a faulting subscriber is abandoned. With
-// no subscriber for this type there is nothing to guard, so the fast path skips
-// both the copy and the guard frame (the per-task event fires 140x a frame).
-void Publish(const Event& ev) {
-  if (!EventsHasSubscribers(ev.type)) {
-    EventsPublish(ev);
-    return;
-  }
-  GuardRun(&PublishBody, const_cast<Event*>(&ev));
-}
+// Publish with the bus's per-subscriber guard; a faulting subscriber is
+// abandoned and later subscribers are skipped. With no subscriber for this
+// type the bus fast path returns without loading a snapshot or allocating.
+void Publish(const Event& ev) { EventsPublish(ev); }
 
 std::uint32_t FrameOf(const Runtime& rt, std::uintptr_t scheduler) {
   return ReadFrameCounter(rt, scheduler);

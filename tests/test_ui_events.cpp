@@ -1,8 +1,13 @@
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -162,6 +167,18 @@ __attribute__((noinline))
 void FaultingSubscriber(const DBH_UiEvent*, void*) {
   const std::uintptr_t zero = 0;
   *reinterpret_cast<volatile int*>(zero) = 1;
+}
+
+std::mutex g_shutdown_mutex;
+std::condition_variable g_shutdown_cv;
+bool g_shutdown_entered = false;
+bool g_shutdown_release = false;
+
+void BlockingSubscriber(const DBH_UiEvent*, void*) {
+  std::unique_lock<std::mutex> lock(g_shutdown_mutex);
+  g_shutdown_entered = true;
+  g_shutdown_cv.notify_all();
+  g_shutdown_cv.wait(lock, [] { return g_shutdown_release; });
 }
 
 }  // namespace
@@ -397,6 +414,41 @@ void RunUiEventsTests() {
     CHECK_EQ(UiEventsUnsubscribe("DBA_UI_", &Count, &many[i]), 1);
   }
   CHECK_EQ(UiEventsSubscriberCount(), std::size_t{0});
+
+  // Shutdown drains an in-flight subscriber before returning, then disables the
+  // module and clears the table.
+  {
+    std::lock_guard<std::mutex> lock(g_shutdown_mutex);
+    g_shutdown_entered = false;
+    g_shutdown_release = false;
+  }
+  CHECK_EQ(UiEventsSubscribe("DBA_UI_", &BlockingSubscriber, nullptr), 1);
+  std::atomic<int> observe_result{-1};
+  std::thread publisher([&] { observe_result.store(static_cast<int>(call.Observe())); });
+  {
+    std::unique_lock<std::mutex> lock(g_shutdown_mutex);
+    g_shutdown_cv.wait(lock, [] { return g_shutdown_entered; });
+  }
+  std::atomic<bool> shutdown_returned{false};
+  std::thread shutdown([&] {
+    UiEventsBeginShutdown();
+    shutdown_returned.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  CHECK(!shutdown_returned.load());
+  {
+    std::lock_guard<std::mutex> lock(g_shutdown_mutex);
+    g_shutdown_release = true;
+  }
+  g_shutdown_cv.notify_all();
+  publisher.join();
+  shutdown.join();
+  CHECK(shutdown_returned.load());
+  CHECK_EQ(observe_result.load(), static_cast<int>(R::kDelivered));
+  CHECK(!UiEventsAvailable());
+  CHECK_EQ(UiEventsSubscriberCount(), std::size_t{0});
+  CHECK_EQ(UiEventsSubscribe("DBA_", &Count, nullptr), 0);
+  CHECK(call.Observe() == R::kIgnored);
 
   // Leave the module unavailable for any later test.
   UiEventsSetInstalled(false);

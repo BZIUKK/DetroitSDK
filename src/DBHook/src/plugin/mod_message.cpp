@@ -4,16 +4,9 @@
 
 #include "dbh/plugin_api.h"
 #include "event_bus.h"
-#include "guard.h"
 
 namespace dbh {
 namespace {
-
-struct Delivery {
-  Event ev;
-};
-
-void DeliverBody(void* ctx) { EventsPublish(static_cast<Delivery*>(ctx)->ev); }
 
 bool ValidChannel(const char* channel, std::size_t len) {
   if (channel == nullptr || len == 0 || len > DBH_MOD_MESSAGE_MAX_CHANNEL) return false;
@@ -50,13 +43,13 @@ ModMessageResult ModMessageSend(const char* sender, std::size_t sender_len,
   msg.text = text_copy.c_str();
   msg.text_len = text_copy.size();
 
-  Delivery d{};
-  d.ev.type = kEventModMessage;
-  d.ev.frame = frame;
-  d.ev.data = &msg;
-  // Same policy as the hook events: a faulting subscriber is abandoned and the
-  // mod sees a failed send instead of the game crashing.
-  if (!GuardRun(&DeliverBody, &d)) return ModMessageResult::kFaulted;
+  Event ev{};
+  ev.type = kEventModMessage;
+  ev.frame = frame;
+  ev.data = &msg;
+  // Same policy as the hook events: a faulting subscriber is abandoned, later
+  // ones are skipped, and the mod sees a failed send instead of a crash.
+  if (!EventsPublish(ev)) return ModMessageResult::kFaulted;
   return ModMessageResult::kDelivered;
 }
 

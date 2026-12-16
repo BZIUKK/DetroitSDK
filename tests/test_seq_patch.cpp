@@ -1,10 +1,15 @@
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 #include "check.h"
 #include "seq_patch.h"
 #include "tests.h"
+
+namespace {
+void FakeSeqHandler(void*, void*) {}
+}  // namespace
 
 void RunSeqPatchTests() {
   using namespace dbh;
@@ -61,4 +66,35 @@ void RunSeqPatchTests() {
   CHECK_EQ(SequenceReleaseOwner("ini"), std::size_t{0});
   CHECK_EQ(SequenceReleaseOwner(nullptr), std::size_t{0});
   CHECK_EQ(SequenceReleaseOwner(""), std::size_t{0});
+
+  // A malformed producer/consumer window (fill-pos larger than the ring) must
+  // be clamped to the ring capacity before offset rules are applied. The rule
+  // starts at logical offset 8, outside [0, 8), so it must not alias ring[0].
+  struct FakeStream {
+    std::uint8_t bytes[0x38] = {};
+  } stream;
+  struct FakePeer {
+    std::uint8_t bytes[0x30] = {};
+  } peer;
+  std::uint8_t ring[8] = {0xDE, 0xAD, 0, 0, 0, 0, 0, 0};
+  const std::uint32_t total = 100, count = 8, pos = 0, fill = 16;
+  const std::uintptr_t ring_addr = reinterpret_cast<std::uintptr_t>(ring);
+  const std::uintptr_t peer_addr = reinterpret_cast<std::uintptr_t>(&peer);
+  std::memcpy(stream.bytes + 0x00, &total, sizeof(total));
+  std::memcpy(stream.bytes + 0x18, &ring_addr, sizeof(ring_addr));
+  std::memcpy(stream.bytes + 0x24, &count, sizeof(count));
+  std::memcpy(stream.bytes + 0x28, &pos, sizeof(pos));
+  std::memcpy(stream.bytes + 0x30, &peer_addr, sizeof(peer_addr));
+  std::memcpy(peer.bytes + 0x28, &fill, sizeof(fill));
+  const std::uint8_t ring_from[] = {0xDE, 0xAD};
+  const std::uint8_t ring_to[] = {0xCA, 0xFE};
+  CHECK(SequenceAddOffset(total, 8, ring_from, ring_to, sizeof(ring_from), "ring-clamp"));
+  void** const trampoline = SeqPatchTrampolineSlot();
+  void* const saved_trampoline = *trampoline;
+  *trampoline = reinterpret_cast<void*>(&FakeSeqHandler);
+  SeqPatchDetourBody(&stream, nullptr);
+  CHECK_EQ(ring[0], std::uint8_t{0xDE});
+  CHECK_EQ(ring[1], std::uint8_t{0xAD});
+  CHECK_EQ(SequenceReleaseOwner("ring-clamp"), std::size_t{1});
+  *trampoline = saved_trampoline;
 }

@@ -5,6 +5,20 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.15** — **Event/guard audit hardening and unwind metadata for the
+  assembly hook thunks.** The three `thunks.S` hooks now carry unwind metadata
+  so stack walkers can unwind through them. `ui_subst` uses one shared startup
+  wait window instead of restarting the timeout for every later file, and
+  validates engine names and replacement ranges before reading, copying or
+  formatting them. Guard bodies in the event modules contain only plain data
+  reads, with locking and logging kept outside recovery; the event bus guards
+  each subscriber, reports a fault to the caller, and skips later subscribers.
+  Event bus, UI events, sequence events and UI substitution drain in-flight
+  callbacks and reject new ones before plugin shutdown runs. `seq_patch` clamps
+  the ring-ahead window to the ring capacity and keeps its registry and
+  published table consistent on allocation failure; the remaining detours now
+  check for a missing trampoline before forwarding.
+
 - **0.14.14** — **UI file substitution, UI movie events and sequence clip
   events on retail.** The seven anchors these features need were in the demo
   entry only, so `DBH_UI_SUBST`, `DBH_CAP_UI_EVENTS` and

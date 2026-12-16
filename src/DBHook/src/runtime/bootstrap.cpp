@@ -21,6 +21,8 @@
 #include "process_util.h"
 #include "provider.h"
 #include "runtime.h"
+#include "seq_events.h"
+#include "ui_events.h"
 #include "ui_subst.h"
 
 namespace dbh {
@@ -56,12 +58,17 @@ void ShutdownLocked() {
           static_cast<unsigned long long>(HookLuaLoadCount()),
           static_cast<unsigned long long>(GuardFaultCount()));
   // Order matters: stop producing first (RemoveHooks), then stop delivering
-  // (EventsBeginShutdown), then tear down the consumers. An in-flight detour
-  // that already entered cannot reach a plugin whose shutdown callback has run.
-  // Release any loader thread held for plugins before the detours go.
+  // and drain in-flight callbacks (the BeginShutdown gates), then tear down the
+  // consumers. A detour that already entered cannot reach a plugin whose
+  // shutdown callback has run.
+  // Wake held startup movies into the shutdown gate, stop ui_subst offers and
+  // the hook observers, then drain the remaining event deliverers.
+  UiSubstBeginShutdown();
   UiSubstSetPluginsReady();
   RemoveHooks();
   EventsBeginShutdown();
+  UiEventsBeginShutdown();
+  SeqEventsBeginShutdown();
   PluginHostShutdown();
   ProviderShutdown();
   LuaBridgeShutdown();

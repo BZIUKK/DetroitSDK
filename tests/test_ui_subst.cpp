@@ -1,10 +1,12 @@
+#include <windows.h>
+
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <vector>
-#include <chrono>
 #include <thread>
+#include <vector>
 
 #include "check.h"
 #include "dbh/plugin_api.h"
@@ -88,6 +90,17 @@ int FaultingFilter(const DBH_UiFile*, DBH_UiFileReplacement*, void*) {
   *reinterpret_cast<volatile int*>(zero) = 1;
   return 0;
 }
+
+int g_detour_forwarded = 0;
+void* FakeUiFileAdd(void* /*resource*/, const void* /*name*/, std::uint32_t /*size*/,
+                    std::uint8_t* /*data*/) {
+  ++g_detour_forwarded;
+  return reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1234));
+}
+
+struct FakeUiString {
+  const char* chars;
+};
 
 // An engine-owned original buffer, as the reader would pass it.
 std::uint8_t* Original(const char* text, std::uint32_t* size) {
@@ -204,18 +217,20 @@ void RunUiSubstTests() {
       {nullptr, 4},                         // null data
       {kPatched, 0},                        // empty
       {kPatched, DBH_UI_FILE_MAX_SIZE + 1}, // over the cap
+      {reinterpret_cast<const void*>(16), 4}, // non-null but unmapped pointer
+      {kPatched, DBH_UI_FILE_MAX_SIZE},     // size not backed by a readable range
   };
   for (const Case& c : cases) {
     g_bad_data = c.data;
     g_bad_size = c.size;
     CHECK(UiSubstOffer("MENU_OPTIONS_PC.gfx", &data, &size) == R::kUnchanged);
   }
-  CHECK_EQ(bad.calls, 3);
+  CHECK_EQ(bad.calls, 5);
   CHECK_EQ(g_allocs, allocs_before);
   CHECK_EQ(g_freed.size(), frees_before);
-  // Exactly the cap is accepted as a size (allocation then fails here).
+  // A valid replacement whose engine allocation fails leaves the file alone.
   g_bad_data = kPatched;
-  g_bad_size = DBH_UI_FILE_MAX_SIZE;
+  g_bad_size = static_cast<std::uint32_t>(sizeof(kPatched) - 1);
   g_alloc_fails = true;
   CHECK(UiSubstOffer("MENU_OPTIONS_PC.gfx", &data, &size) == R::kNoMemory);
   CHECK_EQ(g_allocs, allocs_before + 1);
@@ -259,6 +274,42 @@ void RunUiSubstTests() {
   }
   CHECK_EQ(UiSubstFilterCount(), std::size_t{0});
 
+  // An unreadable engine name is rejected before any filter or log formats it.
+  Seen bad_name;
+  CHECK_EQ(UiSubstAddFilter(&Observe, &bad_name), 1);
+  CHECK(UiSubstOffer(reinterpret_cast<const char*>(static_cast<std::uintptr_t>(0x10)),
+                     &data, &size) == R::kUnchanged);
+  CHECK_EQ(bad_name.calls, 0);
+  CHECK_EQ(UiSubstRemoveFilter(&Observe, &bad_name), 1);
+
+  // Startup gate: the detour waits at most one shared timeout window. After the
+  // first file times out, later files must not wait again; both are forwarded.
+  CHECK(!UiSubstPluginsReady());
+  SetEnvironmentVariableA("DBH_UI_SUBST_WAIT_MS", "1000");
+  void** const trampoline = UiSubstTrampolineSlot();
+  void* const saved_trampoline = *trampoline;
+  *trampoline = reinterpret_cast<void*>(&FakeUiFileAdd);
+  g_detour_forwarded = 0;
+  FakeUiString file_name{"MENU_OPTIONS_PC.gfx"};
+  using DetourFn = void* (*)(void*, const void*, std::uint32_t, std::uint8_t*);
+  const auto detour = reinterpret_cast<DetourFn>(UiSubstDetour());
+  const auto t0 = std::chrono::steady_clock::now();
+  CHECK(detour(nullptr, &file_name, size, data) ==
+        reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1234)));
+  const auto first_wait = std::chrono::steady_clock::now() - t0;
+  CHECK(first_wait >= std::chrono::milliseconds(900));
+  CHECK(first_wait < std::chrono::milliseconds(5000));
+  CHECK_EQ(g_detour_forwarded, 1);
+  CHECK(!UiSubstPluginsReady());
+  const auto t1 = std::chrono::steady_clock::now();
+  CHECK(detour(nullptr, &file_name, size, data) ==
+        reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1234)));
+  const auto second_wait = std::chrono::steady_clock::now() - t1;
+  CHECK(second_wait < std::chrono::milliseconds(500));
+  CHECK_EQ(g_detour_forwarded, 2);
+  *trampoline = saved_trampoline;
+  SetEnvironmentVariableA("DBH_UI_SUBST_WAIT_MS", nullptr);
+
   // Startup gate: before plugins are marked ready a wait times out; another
   // thread marking them ready releases a waiter; afterwards it returns at once.
   CHECK(!UiSubstPluginsReady());
@@ -275,6 +326,15 @@ void RunUiSubstTests() {
   }
   CHECK(UiSubstPluginsReady());
   CHECK(UiSubstAwaitPlugins(0));
+
+  // Teardown gate: shutdown makes the module unavailable, refuses new filters,
+  // and drops offers before the plugin host runs shutdown callbacks.
+  CHECK(UiSubstAvailable());
+  UiSubstBeginShutdown();
+  CHECK(!UiSubstAvailable());
+  CHECK_EQ(UiSubstAddFilter(&Observe, &a), 0);
+  CHECK(UiSubstOffer("MENU_OPTIONS_PC.gfx", &data, &size) == R::kUnchanged);
+  CHECK_EQ(UiSubstFilterCount(), std::size_t{0});
 
   // Leave the module unavailable for any later test.
   UiSubstSetInstalled(false);

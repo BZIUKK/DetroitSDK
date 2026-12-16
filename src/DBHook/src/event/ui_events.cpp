@@ -1,8 +1,10 @@
 #include "ui_events.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 #include "config.h"
 #include "guard.h"
@@ -26,6 +28,32 @@ std::atomic<std::size_t> g_sub_count_relaxed{0};
 
 std::atomic<std::uintptr_t> g_bridge_vtable{0};
 std::atomic<bool> g_installed{false};
+std::atomic<bool> g_shutdown{false};
+
+// In-flight deliveries. Shutdown drains this before clearing the subscriber
+// table and before the plugin host runs plugin shutdown callbacks.
+std::mutex g_delivery_mutex;
+std::condition_variable g_delivery_cv;
+std::size_t g_active_deliveries = 0;
+
+struct DeliveryScope {
+  bool entered = false;
+  DeliveryScope() {
+    std::lock_guard<std::mutex> lock(g_delivery_mutex);
+    if (!g_shutdown.load(std::memory_order_acquire)) {
+      ++g_active_deliveries;
+      entered = true;
+    }
+  }
+  ~DeliveryScope() {
+    if (!entered) return;
+    {
+      std::lock_guard<std::mutex> lock(g_delivery_mutex);
+      --g_active_deliveries;
+    }
+    g_delivery_cv.notify_all();
+  }
+};
 
 std::atomic<std::uint64_t> g_send_events{0};
 std::atomic<std::uint64_t> g_delivered{0};
@@ -124,14 +152,44 @@ void RunSubscriber(void* ctx) {
 
 using HandlerCallFn = void (*)(void* self, const void* params);
 
-struct ObserveCall {
+constexpr std::size_t kMaxUiEventName = 512;
+
+struct ObserveRaw {
   const void* self;
   const GfxParams* params;
+  std::uintptr_t bridge_vtable;
+  const GfxValue* data;
+  char name[kMaxUiEventName];
+  bool ok;
 };
 
-void RunObserve(void* ctx) {
-  auto* c = static_cast<ObserveCall*>(ctx);
-  UiEventsObserve(c->self, c->params);
+// The only engine reads under the guard: all of these are plain POD operations
+// with no locks, logging or destructors, so recovery can abandon the body
+// without leaking state. UiEventsObserve does the locking, delivery and logs
+// outside this frame.
+void ReadObserveRaw(void* ctx) {
+  auto* r = static_cast<ObserveRaw*>(ctx);
+  r->ok = false;
+  if (r->self == nullptr || r->params == nullptr) return;
+  if (*static_cast<const std::uintptr_t*>(r->self) != r->bridge_vtable) return;
+  const GfxParams* p = r->params;
+  if (p->user_data == nullptr ||
+      *static_cast<const std::uint32_t*>(p->user_data) != kSendEventRecord) {
+    return;
+  }
+  if (p->arg_count != 2 || p->args == nullptr) return;
+  const char* name = StringOf(p->args[0]);
+  if (name == nullptr) return;
+  std::size_t i = 0;
+  for (; i < sizeof(r->name); ++i) {
+    const char c = name[i];
+    if (c == '\0') break;
+    r->name[i] = c;
+  }
+  if (i == sizeof(r->name)) return;  // no terminator within the bound
+  r->name[i] = '\0';
+  r->data = &p->args[1];
+  r->ok = true;
 }
 
 // FunctionHandler::Call(const Params&) of the movie bridge (and of a second
@@ -139,8 +197,14 @@ void RunObserve(void* ctx) {
 // with the same arguments, always.
 void DetourHandlerCall(void* self, const void* params) {
   if (g_sub_count_relaxed.load(std::memory_order_acquire) != 0 && UiEventsAvailable()) {
-    ObserveCall c{self, static_cast<const GfxParams*>(params)};
-    GuardRun(&RunObserve, &c);
+    UiEventsObserve(self, static_cast<const GfxParams*>(params));
+  }
+  if (g_trampoline == nullptr) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true)) {
+      LogError("ui_events: trampoline missing; event observer skipped.");
+    }
+    return;
   }
   reinterpret_cast<HandlerCallFn>(g_trampoline)(self, params);
 }
@@ -158,14 +222,31 @@ void UiEventsSetInstalled(bool installed) {
 }
 
 bool UiEventsAvailable() {
-  return g_bridge_vtable.load(std::memory_order_acquire) != 0 &&
+  return !g_shutdown.load(std::memory_order_acquire) &&
+         g_bridge_vtable.load(std::memory_order_acquire) != 0 &&
          g_installed.load(std::memory_order_acquire);
+}
+
+void UiEventsBeginShutdown() {
+  g_shutdown.store(true, std::memory_order_release);
+  {
+    std::unique_lock<std::mutex> lock(g_delivery_mutex);
+    g_delivery_cv.wait(lock, [] { return g_active_deliveries == 0; });
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_sub_count = 0;
+    g_sub_count_relaxed.store(0, std::memory_order_release);
+    for (auto& s : g_subs) s = Subscriber{};
+  }
+  g_installed.store(false, std::memory_order_release);
 }
 
 int UiEventsSubscribe(const char* prefix, DBH_UiEventFn fn, void* user) {
   std::size_t len = 0;
   if (fn == nullptr || !ValidPrefix(prefix, &len)) return 0;
   std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_shutdown.load(std::memory_order_acquire)) return 0;
   if (g_sub_count == kUiEventsMaxSubscribers) return 0;
   for (std::size_t i = 0; i < g_sub_count; ++i) {
     const Subscriber& s = g_subs[i];
@@ -210,27 +291,26 @@ UiEventsResult UiEventsObserve(const void* self, const GfxParams* params) {
   if (self == nullptr || params == nullptr || !UiEventsAvailable()) {
     return UiEventsResult::kIgnored;
   }
-  // Only QDF_SendEventImpl of a movie bridge: a second bridge class shares
-  // Call and numbers its own records from 0 (QDF_PlayImpl).
-  if (*static_cast<const std::uintptr_t*>(self) !=
-      g_bridge_vtable.load(std::memory_order_acquire)) {
-    return UiEventsResult::kIgnored;
-  }
-  if (params->user_data == nullptr ||
-      *static_cast<const std::uint32_t*>(params->user_data) != kSendEventRecord) {
-    return UiEventsResult::kIgnored;
-  }
-  if (params->arg_count != 2 || params->args == nullptr) return UiEventsResult::kIgnored;
-  const char* name = StringOf(params->args[0]);
-  if (name == nullptr) return UiEventsResult::kIgnored;
+  ObserveRaw raw{};
+  raw.self = self;
+  raw.params = params;
+  raw.bridge_vtable = g_bridge_vtable.load(std::memory_order_acquire);
+  // A malformed engine object is abandoned inside this guard; the detour still
+  // forwards the original call afterwards. The observer's own locking, state
+  // and logging stay outside the guard frame so recovery cannot leak them.
+  if (!GuardRun(&ReadObserveRaw, &raw) || !raw.ok) return UiEventsResult::kIgnored;
 
+  DeliveryScope delivery;
+  if (!delivery.entered) return UiEventsResult::kIgnored;
+
+  const std::string name(raw.name);
   Subscriber matched[kUiEventsMaxSubscribers];
   std::size_t count = 0;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_sub_count == 0) return UiEventsResult::kIgnored;
     for (std::size_t i = 0; i < g_sub_count; ++i) {
-      if (std::strncmp(name, g_subs[i].prefix, g_subs[i].prefix_len) == 0) {
+      if (std::strncmp(name.c_str(), g_subs[i].prefix, g_subs[i].prefix_len) == 0) {
         matched[count++] = g_subs[i];
       }
     }
@@ -240,23 +320,26 @@ UiEventsResult UiEventsObserve(const void* self, const GfxParams* params) {
 
   DBH_UiEvent ev{};
   ev.struct_size = static_cast<std::uint32_t>(sizeof(DBH_UiEvent));
-  ev.name = name;
+  ev.name = name.c_str();
   ev.sequence = g_sequence.fetch_add(1, std::memory_order_relaxed) + 1;
   g_delivered.fetch_add(1, std::memory_order_relaxed);
-  NoteFirstDelivery(name);
+  NoteFirstDelivery(name.c_str());
 
-  Delivery d{&ev, &params->args[1], t_delivery};
+  Delivery d{&ev, raw.data, t_delivery};
   t_delivery = &d;
   UiEventsResult result = UiEventsResult::kDelivered;
   for (std::size_t i = 0; i < count; ++i) {
     SubscriberCall call{matched[i], &ev};
     if (!GuardRun(&RunSubscriber, &call)) {
-      LogWarn("ui_events: a subscriber faulted on \"%s\"; later subscribers skipped.", name);
       result = UiEventsResult::kFaulted;
       break;
     }
   }
   t_delivery = d.prev;
+  if (result == UiEventsResult::kFaulted) {
+    LogWarn("ui_events: a subscriber faulted on \"%s\"; later subscribers skipped.",
+            name.c_str());
+  }
   return result;
 }
 

@@ -265,8 +265,11 @@ atomic store; a publish loads that snapshot and invokes handlers without taking
 the registry lock, so a handler may subscribe/unsubscribe or publish reentrantly
 without deadlocking. The old snapshot stays alive until the last in-flight
 publish finishes, and a handler added during a publish starts with the next
-event. Handlers are invoked inside `GuardRun` (section 6). The `Event` /
-`DBH_Event` pointer is valid only for the duration of the callback; a plugin
+event. Each subscriber invocation runs inside `GuardRun` (section 6): a
+faulting subscriber is abandoned, its return fails the publish, and later
+subscribers for that event are skipped. `EventsBeginShutdown()` disables new
+publishing and waits for active callbacks to drain before plugin shutdown. The
+`Event` / `DBH_Event` pointer is valid only for the duration of the callback; a plugin
 that needs the value later must copy its fields. The event value is POD and
 layout-identical to the plugin-visible `DBH_Event` (asserted with
 `static_assert`):
@@ -288,8 +291,11 @@ Events published per second (60 fps): 1x begin + 1x end + 144x task ~= 8,760/s.
 `DBHook.dll`'s image range. `GuardRun(body, ctx)` arms a per-thread recovery
 frame; if the body faults inside DBHook, the handler logs it and rewinds
 `RIP`/`RSP` to the recovery point, and `GuardRun` reports failure. Every event
-publish runs under `GuardRun`, so a faulty subscriber is abandoned instead of
-taking the game down.
+publish runs each subscriber under `GuardRun`, so a faulty subscriber is
+abandoned instead of taking the game down. Guarded bodies used by the event
+modules contain only plain reads and state writes: locks, logging,
+destructors and other C++ cleanup stay outside the guarded frame because guard
+recovery does not unwind C++ objects.
 
 **Recovering mod-issued `CppCall` faults.** `pcall` cannot catch an access
 violation, so a mod whose `CppCall` reached a bad engine object used to take the
@@ -466,21 +472,25 @@ matches at its RVA). The SHA-256 remains the version key, and the detour is
 switched off again if it does not confirm the same entry. The engine loads its
 boot movies on a loader thread while DBHook starts, and plugins register their
 filters only after every hook is in, so until the host finishes loading
-plugins the detour holds an offered file (at most `ui_subst_wait_ms`; default
-30 s, logged once) and then offers it to whatever filters registered. Without
+plugins the detour holds offered files for one shared startup window (at most
+`ui_subst_wait_ms`; default 30 s, logged once). After the window expires or
+plugins become ready, later files are forwarded without waiting again. Without
 this, a movie loaded in that gap was never offered to any plugin.
 
 **The detour.** `ui_subst` hooks `FUN_140bbfff0`. With no filter registered it
 only calls the trampoline. Otherwise it offers the file (`DBH_UiFile`: name,
 size, read-only data) to each filter in registration order. The first filter
 that returns 1 with a valid `DBH_UiFileReplacement` (non-null, 1 byte to
-`DBH_UI_FILE_MAX_SIZE`) wins. DBHook copies the replacement into a new buffer
+`DBH_UI_FILE_MAX_SIZE`, and the whole source range readable) wins. DBHook copies the replacement into a new buffer
 from the engine allocator (`FUN_1405a46c0` on the allocator in
 `DAT_142a13c70`, the call the readers make), frees the original with
 `FUN_1405a68c0` (what the wrapper's destructor reaches) and passes the new
 buffer and size on. Ownership therefore stays exactly as the engine expects. A
 faulting filter is abandoned under the guard, and a failed allocation leaves the
-file unchanged; both are logged.
+file unchanged; both are logged. Engine file names are copied into a validated
+local buffer before filters or logs see them. Shutdown stops new offers, wakes
+the startup gate, drains active offers and clears the filter table before
+plugin shutdown callbacks run.
 
 ```c
 static int patch_menu(const DBH_UiFile* f, DBH_UiFileReplacement* out, void* user) {
@@ -562,7 +572,9 @@ data object with the object's own `ObjectInterface::GetMember` (vtable
 released through `ObjectRelease` (`+0x10`), as the engine's `GFx::Value`
 destructor does. A faulting subscriber is abandoned under the guard, later
 subscribers for that event are skipped, and it is logged. The first delivery of
-each event name is logged as `ui_events: first delivery of "<name>"`.
+each event name is logged as `ui_events: first delivery of "<name>"`. Shutdown
+gates new observations, drains active deliveries and clears the subscriber
+table before plugin shutdown.
 
 ```c
 static void on_subtitle(const DBH_UiEvent* ev, void* user) {
@@ -701,7 +713,9 @@ without the resident bit is delivered with `names_known` 0 and empty names. A
 fault while reading also delivers the event unnamed. The original feed then
 runs with the same arguments, every time. A faulting subscriber is abandoned
 under the guard and later subscribers for that event are skipped. The first
-named delivery and the first unnamed one are logged.
+named delivery and the first unnamed one are logged. Shutdown gates new
+observations, drains active deliveries and clears the subscriber table before
+plugin shutdown.
 
 ```c
 static void on_clip(const DBH_SequenceEvent* ev, void* user) {

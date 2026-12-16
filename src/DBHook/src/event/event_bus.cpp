@@ -1,8 +1,11 @@
 #include "event_bus.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
+
+#include "guard.h"
 
 namespace dbh {
 namespace {
@@ -38,6 +41,28 @@ std::atomic<std::size_t> g_type_subs[kEventTypeCount];
 // Cleared by EventsBeginShutdown so in-flight detours stop delivering during
 // teardown. Subscriptions remain valid; publishes just become no-ops.
 std::atomic<bool> g_publish_enabled{true};
+// Active callback batches. Shutdown disables publishing, then waits for this
+// to reach zero before returning, so plugin shutdown cannot race a callback.
+std::mutex g_delivery_mutex;
+std::condition_variable g_delivery_cv;
+std::size_t g_active_deliveries = 0;
+
+struct SubscriberCall {
+  EventFn fn;
+  void* user;
+  const Event* ev;
+};
+
+void RunSubscriber(void* ctx) {
+  auto* c = static_cast<SubscriberCall*>(ctx);
+  c->fn(c->ev, c->user);
+}
+
+void StopDeliveries() {
+  g_publish_enabled.store(false, std::memory_order_release);
+  std::unique_lock<std::mutex> lock(g_delivery_mutex);
+  g_delivery_cv.wait(lock, [] { return g_active_deliveries == 0; });
+}
 
 SnapshotPtr LoadSnapshot() {
   return std::atomic_load_explicit(&g_snapshot, std::memory_order_acquire);
@@ -56,9 +81,7 @@ std::shared_ptr<Snapshot> CopySnapshot(const SnapshotPtr& src) {
 
 }  // namespace
 
-void EventsBeginShutdown() {
-  g_publish_enabled.store(false, std::memory_order_release);
-}
+void EventsBeginShutdown() { StopDeliveries(); }
 
 void EventsInit() {
   // Reset to a pristine, publishing state. The process starts this way via the
@@ -73,7 +96,7 @@ void EventsInit() {
 }
 
 void EventsShutdown() {
-  g_publish_enabled.store(false, std::memory_order_release);
+  StopDeliveries();
   std::lock_guard<std::mutex> lock(g_lock);
   StoreSnapshot(std::make_shared<const Snapshot>(Snapshot{}));
   for (auto& n : g_type_subs) n.store(0, std::memory_order_release);
@@ -121,25 +144,47 @@ bool EventsUnsubscribe(std::uint32_t type, EventFn fn, void* user) {
   return true;
 }
 
-void EventsPublish(const Event& ev) {
-  if (ev.type == kEventNone || ev.type >= kEventTypeCount) return;
-  if (!g_publish_enabled.load(std::memory_order_acquire)) return;
+bool EventsPublish(const Event& ev) {
+  if (ev.type == kEventNone || ev.type >= kEventTypeCount) return true;
+  if (!g_publish_enabled.load(std::memory_order_acquire)) return true;
   g_counts[ev.type].fetch_add(1, std::memory_order_relaxed);
   g_total.fetch_add(1, std::memory_order_relaxed);
 
   // Fast path: nobody is listening. No snapshot load, no allocation.
-  if (g_type_subs[ev.type].load(std::memory_order_acquire) == 0) return;
+  if (g_type_subs[ev.type].load(std::memory_order_acquire) == 0) return true;
 
   // The snapshot is immutable, so no lock or retry is needed. A handler may
   // subscribe/unsubscribe or publish reentrantly: changes take effect on the
   // next publish, and a handler removed during this publish still receives the
   // in-flight event because this shared_ptr keeps the snapshot alive.
   const SnapshotPtr snapshot = LoadSnapshot();
+  if (snapshot->count == 0) return true;
+
+  // Register this publish before invoking any callback. Shutdown waits for
+  // the count to drain; checking the flag under the same lock closes the race
+  // with EventsBeginShutdown.
+  {
+    std::lock_guard<std::mutex> lock(g_delivery_mutex);
+    if (!g_publish_enabled.load(std::memory_order_acquire)) return true;
+    ++g_active_deliveries;
+  }
+
+  bool ok = true;
   for (std::size_t i = 0; i < snapshot->count; ++i) {
-    if (snapshot->subs[i].type == ev.type) {
-      snapshot->subs[i].fn(&ev, snapshot->subs[i].user);
+    if (snapshot->subs[i].type != ev.type) continue;
+    if (!g_publish_enabled.load(std::memory_order_acquire)) break;
+    SubscriberCall call{snapshot->subs[i].fn, snapshot->subs[i].user, &ev};
+    if (!GuardRun(&RunSubscriber, &call)) {
+      ok = false;
+      break;
     }
   }
+  {
+    std::lock_guard<std::mutex> lock(g_delivery_mutex);
+    --g_active_deliveries;
+  }
+  g_delivery_cv.notify_all();
+  return ok;
 }
 
 std::uint64_t EventsPublishCount(std::uint32_t type) {

@@ -1,6 +1,7 @@
 #include "seq_events.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 
@@ -23,11 +24,37 @@ std::size_t g_sub_count = 0;
 std::atomic<std::size_t> g_sub_count_relaxed{0};
 
 std::atomic<bool> g_installed{false};
+std::atomic<bool> g_shutdown{false};
 std::atomic<std::uint64_t> g_delivered{0};
 std::atomic<std::uint64_t> g_unnamed{0};
 std::atomic<std::uint64_t> g_sequence{0};
 std::atomic<bool> g_logged_first{false};
 std::atomic<bool> g_logged_unnamed{false};
+
+// In-flight observations. Shutdown drains this before clearing the subscriber
+// table and before the plugin host runs plugin shutdown callbacks.
+std::mutex g_delivery_mutex;
+std::condition_variable g_delivery_cv;
+std::size_t g_active_deliveries = 0;
+
+struct DeliveryScope {
+  bool entered = false;
+  DeliveryScope() {
+    std::lock_guard<std::mutex> lock(g_delivery_mutex);
+    if (!g_shutdown.load(std::memory_order_acquire)) {
+      ++g_active_deliveries;
+      entered = true;
+    }
+  }
+  ~DeliveryScope() {
+    if (!entered) return;
+    {
+      std::lock_guard<std::mutex> lock(g_delivery_mutex);
+      --g_active_deliveries;
+    }
+    g_delivery_cv.notify_all();
+  }
+};
 
 void* g_trampoline = nullptr;
 
@@ -75,22 +102,44 @@ void RunSubscriber(void* ctx) {
 
 using FeedFn = void (*)(void* feed, const void* handle, const char* event_name);
 
-struct ObserveCall {
-  const void* handle;
-  const char* event_name;
+constexpr std::size_t kMaxSeqEventName = 64;
+
+struct EventNameRaw {
+  const char* src;
+  char name[kMaxSeqEventName];
+  bool ok;
 };
 
-void RunObserve(void* ctx) {
-  auto* c = static_cast<ObserveCall*>(ctx);
-  SeqEventsObserve(c->handle, c->event_name);
+// The only engine read for the event name, kept pure so GuardRun recovery
+// cannot leak locks or C++ state.
+void ReadEventName(void* ctx) {
+  auto* r = static_cast<EventNameRaw*>(ctx);
+  r->ok = false;
+  if (r->src == nullptr) return;
+  std::size_t i = 0;
+  for (; i < sizeof(r->name) - 1; ++i) {
+    const char c = r->src[i];
+    r->name[i] = c;
+    if (c == '\0') {
+      r->ok = true;
+      return;
+    }
+  }
+  r->name[sizeof(r->name) - 1] = '\0';
 }
 
 // The sequence event feed. Observe first, then run the engine's own function
 // with the same arguments, always.
 void DetourFeed(void* feed, const void* handle, const char* event_name) {
   if (g_sub_count_relaxed.load(std::memory_order_acquire) != 0 && SeqEventsAvailable()) {
-    ObserveCall c{handle, event_name};
-    GuardRun(&RunObserve, &c);
+    SeqEventsObserve(handle, event_name);
+  }
+  if (g_trampoline == nullptr) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true)) {
+      LogError("seq_events: trampoline missing; event observer skipped.");
+    }
+    return;
   }
   reinterpret_cast<FeedFn>(g_trampoline)(feed, handle, event_name);
 }
@@ -103,11 +152,30 @@ void SeqEventsSetInstalled(bool installed) {
   g_installed.store(installed, std::memory_order_release);
 }
 
-bool SeqEventsAvailable() { return g_installed.load(std::memory_order_acquire); }
+bool SeqEventsAvailable() {
+  return !g_shutdown.load(std::memory_order_acquire) &&
+         g_installed.load(std::memory_order_acquire);
+}
+
+void SeqEventsBeginShutdown() {
+  g_shutdown.store(true, std::memory_order_release);
+  {
+    std::unique_lock<std::mutex> lock(g_delivery_mutex);
+    g_delivery_cv.wait(lock, [] { return g_active_deliveries == 0; });
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_sub_count = 0;
+    g_sub_count_relaxed.store(0, std::memory_order_release);
+    for (auto& s : g_subs) s = Subscriber{nullptr, nullptr};
+  }
+  g_installed.store(false, std::memory_order_release);
+}
 
 int SeqEventsSubscribe(DBH_SequenceEventFn fn, void* user) {
   if (fn == nullptr) return 0;
   std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_shutdown.load(std::memory_order_acquire)) return 0;
   if (g_sub_count == kSeqEventsMaxSubscribers) return 0;
   for (std::size_t i = 0; i < g_sub_count; ++i) {
     if (g_subs[i].fn == fn && g_subs[i].user == user) return 0;
@@ -166,10 +234,17 @@ SeqEventsResult SeqEventsObserve(const void* handle, const char* event_name) {
   if (handle == nullptr || event_name == nullptr || !SeqEventsAvailable()) {
     return SeqEventsResult::kIgnored;
   }
+  DeliveryScope delivery;
+  if (!delivery.entered) return SeqEventsResult::kIgnored;
+
+  EventNameRaw raw{};
+  raw.src = event_name;
+  if (!GuardRun(&ReadEventName, &raw) || !raw.ok) return SeqEventsResult::kIgnored;
+  const char* safe_name = raw.name;
   std::uint32_t kind = 0;
-  if (std::strcmp(event_name, "StartMovie") == 0) {
+  if (std::strcmp(safe_name, "StartMovie") == 0) {
     kind = DBH_SEQUENCE_CLIP_START;
-  } else if (std::strcmp(event_name, "StopMovie") == 0) {
+  } else if (std::strcmp(safe_name, "StopMovie") == 0) {
     kind = DBH_SEQUENCE_CLIP_STOP;
   } else {
     return SeqEventsResult::kIgnored;
@@ -204,7 +279,7 @@ SeqEventsResult SeqEventsObserve(const void* handle, const char* event_name) {
       LogInfo("seq_events: first clip event without readable names (delivered unnamed).");
     }
   } else if (!g_logged_first.exchange(true)) {
-    LogInfo("seq_events: first delivery: %s %s/%s", event_name, ev.sequence, ev.clip);
+    LogInfo("seq_events: first delivery: %s %s/%s", safe_name, ev.sequence, ev.clip);
   }
 
   for (std::size_t i = 0; i < count; ++i) {
