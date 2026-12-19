@@ -6,7 +6,7 @@ the code wins — and `tools/check_docs.py` will flag it. Release history lives 
 [`../CHANGELOG.md`](../CHANGELOG.md); the document index is
 [`README.md`](README.md).
 
-- **Current build: DBH `0.14.15`** (`src/DBHook/src/core/dbh_version.h`, macro
+- **Current build: DBH `0.14.16`** (`src/DBHook/src/core/dbh_version.h`, macro
   `DBHOOK_VERSION_STRING`).
 - **Targets:** `game/DetroitBecomeHuman.exe`, ICE `8.0.4.Fix`, x64, offline
   single-player — retail (Steam app 1222140) and Steam demo (app 1224230).
@@ -83,9 +83,13 @@ depth, not an open goal (item 1 below).
    Open depth: 61 registration functions (433 method rows, mostly game-control
    framework registrars reached from setup functions) still have no class
    attribution.
-2. **Mod-facing API** — `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings`
-   remain planned. The shipped `DBH.Game` surface is in
-   [`dbh-namespace.md`](dbh-namespace.md) S12.
+2. **Mod-facing API** — trimmed to the small curated lifecycle/state layer in
+   [`dbh-namespace.md`](dbh-namespace.md): core utilities, `DBH.Game` (`Flow`
+   read-only state/events, generic typed `Vars`, named globals, validated
+   read-only `Camera`) and `DBH.Dev` diagnostics/experimental helpers. Broad
+   facades (`DBH.GameManager`, `DBH.Class(name)`, `DBH.Settings`) and
+   `Game.Choices`/`Game.QTE`/`Flow.LoadChapter` are no longer planned; legacy
+   names remain as documented compatibility aliases.
 3. **Plugin-module fault guard** — done in 0.14.3: loaded plugin images are
    registered with the guard and faults in guarded callbacks are recovered.
    Plugin-owned threads and init/shutdown remain outside that scope.

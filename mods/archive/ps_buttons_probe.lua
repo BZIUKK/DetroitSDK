@@ -21,15 +21,19 @@ local function global_store()
   return cls and cls[""] or nil
 end
 
+local GET_GLOBAL_INT = (DBH.Game and DBH.Game.GetGlobalInt) or DBH.GlobalVariable
+local SET_GLOBAL = (DBH.Game and DBH.Game.SetGlobal) or DBH.SetGlobalVariable
+
 local function get_type()
-  local ok, v = pcall(DBH.GlobalVariable, "iControllerType")
+  if type(GET_GLOBAL_INT) ~= "function" then return nil end
+  local ok, v = pcall(GET_GLOBAL_INT, "iControllerType")
   if ok and v ~= nil then return tonumber(v) end
   return nil
 end
 
 local function set_type(v)
-  if type(DBH.SetGlobalVariable) == "function" then
-    return DBH.SetGlobalVariable("iControllerType", v)
+  if type(SET_GLOBAL) == "function" then
+    return SET_GLOBAL("iControllerType", v)
   end
   local svc = global_store()
   if not svc then return false, "no GS_GLOBAL_VARIABLES" end
@@ -56,9 +60,13 @@ local function mainpad()
 end
 
 local function inverted()
-  local ok, v = pcall(DBH.GlobalVariable, "bIsCircleAndCrossInverted")
-  if ok and v ~= nil then return tostring(v) .. " (global)" end
-  ok, v = pcall(DBH.GetVariable, "bIsCircleAndCrossInverted")
+  local get_bool = DBH.Game and DBH.Game.GetGlobalBool
+  if type(get_bool) == "function" then
+    local ok, v = pcall(get_bool, "bIsCircleAndCrossInverted")
+    if ok and v ~= nil then return tostring(v) .. " (global)" end
+  end
+  local get_owner = (DBH.Dev and DBH.Dev.GetVariable) or DBH.GetVariable
+  local ok, v = pcall(get_owner, "bIsCircleAndCrossInverted")
   if ok and v ~= nil then return tostring(v) .. " (owner)" end
   return "unresolved"
 end

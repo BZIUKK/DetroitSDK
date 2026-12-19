@@ -32,8 +32,11 @@ unloaded. Reloading re-runs the top-level chunk, so clear your globals in
 
 A mod's top-level chunk runs once at load. That is the place to read config,
 subscribe, and create state. It is **not** the place to call the engine: while
-mods are loading, `DBH._booting` is set and `DBH.Game.Vars` refuses calls,
-because an engine `CppCall` from a top-level chunk can wedge the Lua thread.
+mods are loading, `DBH.IsBooting()` is true (loader state) and
+`DBH.Game.Vars`, named globals and `DBH.Game.Camera` refuse calls, because an
+engine `CppCall` from a top-level chunk can wedge the Lua thread. Use
+`DBH.GetFrame()` / `DBH.GetCurrentMod()` for read-only lifecycle context instead
+of underscore fields.
 
 Callback sources:
 
@@ -68,13 +71,15 @@ audio APIs.
 
 | Category | What it is for | Look at |
 |---|---|---|
-| `DBH.Game.Flow` | live scene, chapter, checkpoint, paused/scan state, events. `DBH.Flow` is the same table; `DBH.Game.*` keeps the old names. | `mods/ContentRestored/init.lua` |
-| `DBH.Game.Vars` | typed access to engine variable containers by GUID and holder object | `mods/ContentRestored/init.lua`, `mods/skip_chapters.lua` |
-| `DBH.Game.Camera` | validated read-only camera queries (behavior, position, FOV); `SetFreeCam` is parked/inert | [`dbh-namespace.md`](dbh-namespace.md) S12.3 |
+| `DBH.Game.Flow` | read-only live scene, chapter, checkpoint, active state; `DBH.Game.IsPaused`/`IsScanMode` remain on `DBH.Game`. | `mods/ContentRestored/init.lua` |
+| `DBH.Game.OnEvent` | lifecycle event subscription; `Flow.OnEvent` is a deprecated alias | `mods/ContentRestored/init.lua` |
+| `DBH.Game.Vars` | generic typed access to engine variable containers by GUID and holder object; optional relationship helper in `mods/relations.lua.off` | `mods/ContentRestored/init.lua`, `mods/skip_chapters.lua` |
+| `DBH.Game.GetGlobalInt/Bool/Float/String`, `SetGlobal*` | named owner-less globals, typed getters/setters with safe failures | `mods/ps_buttons.lua` |
+| `DBH.Game.Camera` | validated read-only camera queries (behavior, position, FOV) | [`dbh-namespace.md`](dbh-namespace.md) S12.3 |
+| `DBH.Dev` | diagnostics/experimental/legacy helpers: observed-owner probes, `Nav` (demo), freecam commands | [`dbh-namespace.md`](dbh-namespace.md) S2.3, S11, S12.3 |
 | `DBH.Input` | key/pad queries (`IsKeyDown`, `WasPressed`, `WasReleased`, `Held`, `Twin`) | `mods/freecam.lua` |
 | `DBH.Audio` | script and native music filters, post ring, mute | `mods/archive/music_filter.lua`, `mods/archive/audio_example.lua.off` |
 | `DBH.Plugins` | one-way string messages to native plugins | [`hooks.md`](hooks.md) S7.2 |
-| `DBH.Nav` | engine navmesh route query (demo build only) | [`hooks.md`](hooks.md) S7.5 |
 | `DBH.Mem` | raw read/write helpers (`ReadU8/32/64`, `ReadF32s`, `WriteF32s`, `Add`, `Valid`, `ScanQword`, ...) | `mods/freecam.lua` |
 | `DBH.File` | file I/O sandboxed to `mods\` | `mods/ContentRestored/init.lua` (`state.cfg`) |
 | `DBH.Config` | small key/value config on top of `DBH.File` | `mods/ContentRestored/init.lua` |
@@ -83,10 +88,16 @@ audio APIs.
 | `DBH.Perf` | frame time, FPS and a monotonic millisecond clock | [`dbh-namespace.md`](dbh-namespace.md) |
 | `DBH.Log`, `DBH.LogRate` | log to `DBHook.log`, with rate limiting | every shipped mod |
 
-`DBH.GlobalVariable`, `DBH.SetGlobalVariable`, `DBH.GetVariable` and
-`DBH.SetVariable` are the older convenience wrappers over the same variable
-system; new code should prefer `DBH.Game.Vars`. The full reference, including
-the planned-but-not-shipped categories, is [`dbh-namespace.md`](dbh-namespace.md).
+Older names remain as compatibility aliases: `DBH.GlobalVariable` maps to the
+int-only `DBH.Game.GetGlobalInt` and `DBH.SetGlobalVariable` maps to
+`DBH.Game.SetGlobal` (value-dispatched setter); `DBH.Handle`, `DBH.OwnerFor`,
+`DBH.OwnerOf`, `DBH.GetVariable`, `DBH.SetVariable` and `DBH.HasVariable` map
+to the legacy diagnostics under `DBH.Dev`. New code should use
+`DBH.Game.Vars` for GUID-keyed containers and the explicit
+`DBH.Game.GetGlobalInt/Bool/Float/String` getters (or `SetGlobal`/typed
+setters) for named globals. `DBH.Flow`, legacy `DBH.Game.Get*` getters and
+`DBH.Nav` are deprecated aliases too. The full reference, including
+removed/deferred scope, is [`dbh-namespace.md`](dbh-namespace.md).
 
 ## 4. Pitfalls
 

@@ -28,9 +28,13 @@ local OVERRIDE_KB = false     -- true: force the target glyphs for every device
 local APPLY_AFTER_MS = 2000  -- let the engine create its global store first
 local CHECK_EVERY_MS = 250   -- the engine rewrites the global while a pad is active
 
-local SET_GLOBAL_OK = type(DBH.SetGlobalVariable) == "function"
+local GET_GLOBAL = (DBH.Game and DBH.Game.GetGlobalInt) or DBH.GlobalVariable
+local SET_GLOBAL = (DBH.Game and DBH.Game.SetGlobal) or DBH.SetGlobalVariable
+local SET_GLOBAL_OK = type(SET_GLOBAL) == "function"
 if SET_GLOBAL_OK then
-  say("PSB: using DBH.SetGlobalVariable (DBH " .. tostring(DBH.version) .. ")")
+  local source = (DBH.Game and DBH.Game.SetGlobal) and
+    "DBH.Game.SetGlobal" or "DBH.SetGlobalVariable"
+  say("PSB: using " .. source .. " (DBH " .. tostring(DBH.version) .. ")")
 else
   say("PSB: using raw CppCall fallback")
 end
@@ -41,14 +45,16 @@ local function global_store()
 end
 
 local function get_type()
-  local ok, v = pcall(DBH.GlobalVariable, "iControllerType")
-  if ok and v ~= nil then return tonumber(v) end
+  if type(GET_GLOBAL) == "function" then
+    local ok, v = pcall(GET_GLOBAL, "iControllerType")
+    if ok and v ~= nil then return tonumber(v) end
+  end
   return nil
 end
 
 local function set_type(v)
   if SET_GLOBAL_OK then
-    return DBH.SetGlobalVariable("iControllerType", v)
+    return SET_GLOBAL("iControllerType", v)
   end
   local svc = global_store()
   if not svc then return false, "no GS_GLOBAL_VARIABLES" end

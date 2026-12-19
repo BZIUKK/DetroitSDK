@@ -143,7 +143,7 @@ both are set, so a one-off run can override the file without editing it.
 |---|---|---|---|
 | `log_level` | `DBH_LOG_LEVEL` | `info` | `error`/`warn`/`info`/`debug`/`trace` (or `0`-`4`); `off` disables the log |
 | `log_flush_ms` | `DBH_LOG_FLUSH_MS` | `250` | writer idle-flush interval; warnings and errors flush immediately |
-| `log_cppcalls` | `DBH_LOG_CPPCALLS` | `0` | CppCall signature census and the periodic top-N report (development only; the return harvest is Debug-only); owner tracking for `DBH.OwnerOf`/`GetVariable` starts only when a mod requests an owner |
+| `log_cppcalls` | `DBH_LOG_CPPCALLS` | `0` | CppCall signature census and the periodic top-N report (development only; the return harvest is Debug-only); owner tracking for `DBH.Dev.OwnerOf`/`GetVariable` (legacy top-level aliases) starts only when a mod requests an owner |
 | `frame_watch` | `DBH_FRAME_WATCH` | `0` | 1 Hz scheduler heartbeat and stall reports; also calls the periodic CppCall census when `log_cppcalls=1` |
 | `crash_diag` | `DBH_CRASH_DIAG` | `1` | last-action breadcrumb used by crash and stall reports |
 | `perf_log` | `DBH_PERF_LOG` | `0` | per-frame p50/p95/p99/max summary and slow-frame warnings (diagnostic only) |
@@ -159,7 +159,7 @@ both are set, so a one-off run can override the file without editing it.
 | `ui_subst` | `DBH_UI_SUBST` | `1` | UI file substitution detour kill switch (`0` = not installed; S7.3) |
 | `ui_subst_wait_ms` | `DBH_UI_SUBST_WAIT_MS` | `30000` | how long a startup file waits for plugins to load, in ms (1-120 s) |
 | `ui_events` | `DBH_UI_EVENTS` | `1` | UI movie events detour kill switch (`0` = not installed; S7.4) |
-| `nav_query` | `DBH_NAV_QUERY` | `1` | navmesh route query (`0` = `DBH.Nav` unavailable; S7.5) |
+| `nav_query` | `DBH_NAV_QUERY` | `1` | navmesh route query (`0` = `DBH.Dev.Nav` / legacy `DBH.Nav` unavailable; S7.5) |
 | `seq_events` | `DBH_SEQ_EVENTS` | `1` | sequence clip events detour kill switch (`0` = not installed; S7.6) |
 
 The file is `key = value`, one per line; `;` or `#` start a **whole-line**
@@ -618,14 +618,15 @@ Live (retail, 2026-12-14): 0.14.14 delivered eight distinct UI event names to a
 subscribed plugin, including task, action, clue, breakout and choice events,
 with no guard faults or delivery errors.
 
-### 7.5 Navmesh route query (`DBH.Nav`, 0.14.10)
+### 7.5 Navmesh route query (`DBH.Dev.Nav`, 0.14.10)
 
 Unlike every other capability this one runs engine code on a mod's request.
-It installs no detour. `DBH.Nav.FindPath(sx, sy, sz, ex, ey, ez [, profile])`
+It installs no detour. `DBH.Dev.Nav.FindPath(sx, sy, sz, ex, ey, ez [, profile])`
 returns `{ status, length, ms, points = { {x, y, z}, ... } }`, the engine's
 own navmesh route between two points, or `nil` plus a reason. It moves
-nobody and keeps nothing between calls. `DBH.Nav.Available()` reports
-whether it can run.
+nobody and keeps nothing between calls. `DBH.Dev.Nav.Available()` reports
+whether it can run. The old `DBH.Nav` name is a deprecated compatibility alias.
+This is demo/diagnostic surface; the retail anchors remain unresolved.
 
 It repeats what the engine's own synchronous route query (`FUN_140764530` on
 the demo) does:
@@ -767,9 +768,9 @@ adding/removing/editing any file reloads the whole folder mod. Added -> load, ch
 removed -> drop. The scan is wall-clock timed, so an uncapped frame rate no
 longer turns it into a per-frame cost, and `mod_poll_ms=0` disables polling.
 This is separate from the in-game scan-mode report, which is now closed as not
-reproducible without the background Frida session. `DBH.OnFrame` fires callbacks
-under the name of the loading mod (`DBH._mods[name]`), so a reload drops exactly
-one mod.
+reproducible without the background Frida session. `DBH.OnFrame` groups
+callbacks under the loader-owned mod identity, so a reload drops exactly one
+mod.
 
 Each mod runs in its **own environment** (`setfenv`, reads falling through to the
 real globals via `__index = _G`), so a mod's globals cannot clobber another mod's
@@ -777,20 +778,25 @@ or the engine's. That environment also carries the `CppCall` wrapper used by
 section 6.
 
 Public surface (implemented): `DBH.Log`, `DBH.LogFlush`, `DBH.LogRate`,
-`DBH.OnFrame`, `DBH.OnUnload`, `DBH.Handle`, `DBH.OwnerFor`, `DBH.OwnerOf`,
-`DBH.GetVariable`, `DBH.SetVariable`, `DBH.HasVariable`, `DBH.GlobalVariable`,
-`DBH.SetGlobalVariable`, and the namespaces `DBH.Audio`, `DBH.Perf`,
-`DBH.Input`, `DBH.Mem`, `DBH.File`, `DBH.Config`, `DBH.Sequence`,
-`DBH.Scripts`, `DBH.Plugins`, `DBH.Nav` (demo) and `DBH.Game` (`Flow` read
-half, `Vars`, `Camera`). `DBH.Flow` is an alias for `DBH.Game.Flow`.
+`DBH.OnFrame`, `DBH.OnUnload`, read-only accessors `DBH.GetFrame`,
+`DBH.IsBooting`, `DBH.GetCurrentMod`, and the namespaces `DBH.Audio`,
+`DBH.Perf`, `DBH.Input`, `DBH.Mem`, `DBH.File`, `DBH.Config`, `DBH.Sequence`,
+`DBH.Scripts`, `DBH.Plugins`, `DBH.Game` (`Flow` read-only state,
+typed `GetGlobal*`/`SetGlobal*`, `Vars`, `Camera`, `OnEvent`) and `DBH.Dev`
+(observed-owner diagnostics, `Nav`, experimental `Camera` freecam).
 `DBH.version` is the build version string, read from the same
-`DBHOOK_VERSION_STRING` macro as the `DBHook.log` startup banner. Internal
-plumbing: `DBH._cpp_clear`, `DBH._cpp_faulted`,
-`DBH._enter_mod`, `DBH._leave_mod`.
+`DBHOOK_VERSION_STRING` macro as the `DBHook.log` startup banner.
 
-The full API reference and the planned namespaces (collected there) are in
-[`dbh-namespace.md`](dbh-namespace.md). `DBH.GameManager`, `DBH.Class(name)`
-and `DBH.Settings` are **not implemented yet**.
+Compatibility aliases remain functional but deprecated: top-level
+`DBH.Handle`/`OwnerFor`/`OwnerOf`/`GetVariable`/`SetVariable`/`HasVariable`
+(moved under `DBH.Dev`), `DBH.GlobalVariable` (alias of
+`DBH.Game.GetGlobalInt`)/`SetGlobalVariable` (alias of `DBH.Game.SetGlobal`),
+`DBH.Flow`/`DBH.Game.Flow.OnEvent` and
+legacy `DBH.Game.Get*`/`IsSceneActive` (canonical `DBH.Game.Flow` read state and
+`DBH.Game.OnEvent`), and `DBH.Nav` (now `DBH.Dev.Nav`). Loader/native plumbing
+such as the internal owner table and callback lists is not public API.
+`DBH.GameManager`, `DBH.Class(name)`, `DBH.Settings`, `Game.Choices`,
+`Game.QTE` and chapter loading are intentionally not planned.
 Kill switches: `mods\disabled` file or
 the `DBH_NO_MODS` env var (all mods); renaming a loose mod to `<name>.lua.off`, or
 a sibling `mods\<Folder>.off` for a folder mod (one mod); `mods\.dbh_state` (boot-crash

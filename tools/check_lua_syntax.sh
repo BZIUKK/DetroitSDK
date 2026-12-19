@@ -29,4 +29,12 @@ mods=("$root"/mods/*.lua "$root"/mods/*/init.lua)
 if [[ -e "${mods[0]}" ]]; then
   "$out/luac" -p "${mods[@]}"
 fi
+
+# Build the standalone Lua 5.1 interpreter from the same vendored sources and
+# run the boot-chunk API harness. The harness stubs the native bindings and
+# CppCall, so it exercises the Lua-facing API shape without starting the game.
+rm -f "$out/luac.c"
+cp "$src/lua.c" "$out"/
+gcc -O2 -std=gnu99 -o "$out/lua" "$out"/*.c -lm
+"$out/lua" "$root/tests/boot_api.lua" "$root"
 echo "Lua syntax OK"

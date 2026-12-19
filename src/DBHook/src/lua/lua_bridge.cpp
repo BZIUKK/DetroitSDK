@@ -43,7 +43,7 @@ std::atomic<bool> g_bootstrapped{false};
 // it reports "attempted", not "injected": callers that care about the namespace
 // (DBHook_LuaBridgeReady) must use this instead.
 std::atomic<bool> g_namespace_ok{false};
-// Owner tracking is only needed by DBH.OwnerOf/GetVariable/HasVariable/
+// Owner tracking is only needed by DBH.Dev.OwnerOf/GetVariable/HasVariable/
 // SetVariable. Without one of those calls the periodic owner snapshot would
 // spend milliseconds in VirtualQuery for a table nobody reads.
 std::atomic<bool> g_owner_requested{false};
@@ -205,7 +205,7 @@ int LuaModMessage(void* L) {
   return LuaPushString(L, ModMessageResultText(r)) ? 2 : 1;
 }
 
-// --- DBH.Handle(hex) / DBH.OwnerFor(serviceHex, name) -----------------------
+// --- DBH.Dev.Handle(hex) / DBH.Dev.OwnerFor(serviceHex, name) ---------------
 // The engine's Lua holds its service and object references as *lightuserdata*,
 // and the CppCall bridge expects exactly that, so a mod cannot pass a number or
 // a string where a handle is wanted. These two C functions are how a mod turns
@@ -406,7 +406,7 @@ int LuaDbhInterest(void* /*L*/) {
   return 0;
 }
 
-// Called by the owner-aware Lua helpers before they read DBH._owners. It only
+// Called by the owner-aware DBH.Dev Lua helpers before they read DBH._owners. It only
 // raises a flag; the next frame publishes the table. This keeps a session that
 // never asks for an owner completely free of the owner liveness pass.
 int LuaDbhOwnerNeed(void* /*L*/) {
@@ -748,8 +748,8 @@ void Tick(void* L, std::uint64_t frame) {
 // Lua cannot be handed a table of pointers (returning one from a C function
 // would need the createtable/setfield half of the API, which the version DB
 // does not carry), so the bindings are published the same way the namespace
-// itself is: as generated Lua source. A mod reads DBH._owners as plain data and
-// calls DBH.Handle/OwnerFor to turn the addresses into real handles.
+// itself is: as generated Lua source. DBH.Dev.GetOwners exposes a copy as plain
+// data, and DBH.Dev.Handle/OwnerFor turn the addresses into real handles.
 
 std::uint32_t g_published_owner_version = 0;
 std::uint32_t g_published_owner_live = 0;

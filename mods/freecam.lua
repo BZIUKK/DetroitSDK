@@ -163,12 +163,14 @@ local function scan_level(root, depth)
   return nil
 end
 
+local fc_dir = nil
+
 local function discover()
-  local cached = DBH._fc_dir
+  local cached = fc_dir
   if cached then
     local node = valid_director(cached)
     if node then return cached, node, 'cached' end
-    DBH._fc_dir = nil
+    fc_dir = nil
   end
 
   local svc = QDScript.GC_VARIABLE_CONTAINER['']
@@ -185,12 +187,12 @@ local function discover()
   if payload then
     local node = valid_director(payload)
     if node then
-      DBH._fc_dir = payload
+      fc_dir = payload
       return payload, node, 'payload'
     end
     local d, n = scan_level(payload, 2)
     if d then
-      DBH._fc_dir = d
+      fc_dir = d
       return d, n, 'payload+'
     end
     -- Last resort: a bounded search for the director vtable in the heap region
@@ -202,7 +204,7 @@ local function discover()
       if hit then
         node = valid_director(hit)
         if node then
-          DBH._fc_dir = hit
+          fc_dir = hit
           return hit, node, 'scan'
         end
       end
@@ -235,7 +237,7 @@ local function now_ms()
     local v = f()
     if type(v) == 'number' then return v end
   end
-  return (DBH._frame or 0) * (1000 / 60)
+  return (DBH.GetFrame() or 0) * (1000 / 60)
 end
 
 -- Frame length measured by the bridge (DBH.Perf), fallback 1/60, clamped so a
@@ -450,14 +452,14 @@ if DBH.Game and DBH.Game.OnEvent then
   DBH.Game.OnEvent(function(ev)
     if ev.type == 'scene_start' or ev.type == 'scene_end' then
       if active then disable(ev.type) end
-      DBH._fc_dir = nil
+      fc_dir = nil
       node = nil
     end
   end)
 end
 
 DBH.OnFrame(function()
-  if DBH._booting then return end
+  if DBH.IsBooting() then return end
 
   if I.WasPressed(cfg.reload) then
     load_cfg()

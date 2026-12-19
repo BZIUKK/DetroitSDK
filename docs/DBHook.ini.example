@@ -24,7 +24,8 @@ log_flush_ms=250
 
 # CppCall API census: sampled signatures, return values and the periodic
 # top-N report. This is a development tool. Leave it off for play. (Owner
-# tracking for DBH.OwnerOf/GetVariable starts only when a mod asks for it.)
+# tracking for DBH.Dev.OwnerOf/GetVariable (legacy aliases) starts only when a
+# mod asks for it.)
 log_cppcalls=0
 
 # --- Diagnostics ------------------------------------------------------------
@@ -109,8 +110,8 @@ ui_subst_wait_ms=30000
 # UI movie events (plugin Scaleform movie-event subscribers).
 ui_events=1
 
-# Navmesh route query for Lua (DBH.Nav). This is an engine call, not a detour;
-# 0 makes DBH.Nav unavailable for the session.
+# Navmesh route query for Lua (DBH.Dev.Nav; legacy alias DBH.Nav). This is an
+# engine call, not a detour; 0 makes it unavailable for the session.
 nav_query=1
 
 # Sequence clip start/stop events (plugin sequence-event subscribers).

@@ -22,9 +22,9 @@ Active mods:
   is rebuilding the variable container. This is the reference for a stateful mod:
   folder layout, `state.cfg`, event handling and throttled reads.
 - `freecam.lua` — a free camera with position/orientation controls, freeze and a
-  debug dev-flag write. The reference for `DBH.Input`, `DBH.Mem` and the
-  `DBH.Game.Camera` helpers; it caches its key bindings and restores every
-  engine field it touched on unload.
+  debug dev-flag write. The reference for `DBH.Input`, `DBH.Mem`,
+  `DBH.GetFrame()`/`DBH.IsBooting()` and mod-local caching; it caches its key
+  bindings and restores every engine field it touched on unload.
 - `skip_chapters.lua` — redirects selected storyboard nodes so a chapter can be
   skipped (for example Hostage to Partners, From The Dead to Police Works) and
   seeds the Kara flags. The reference for wrapping storyboard template nodes and
@@ -37,6 +37,10 @@ Active mods:
   The engine can rewrite the value back to `XBOX` while a pad is active, so the
   mod re-checks every 15 frames and re-applies. See
   [`docs/controller-glyphs.md`](../docs/controller-glyphs.md).
+- `relations.lua.off` — **not loaded (optional helper).** Rename to
+  `relations.lua` to define `DBH.Game.Relations` (relationship registry and
+  score/threshold helpers) on top of generic `DBH.Game.Vars`. Unload removes
+  the table again.
 - `no_music.lua.off` — **not loaded.** Mutes game music with
   `DBH.Audio.SetMusicMuted(true)` (native filter + the generated `music-play`
   policy). Shipped disabled; rename to `no_music.lua` to enable. The mute is not

@@ -42,7 +42,7 @@ local FLAG_CHAPTER = "0201K Dark Night"
 
 -- Each redirect rewrites the "next scene" variable that `block` publishes.
 -- `from`/`to_name` are the scene labels as they appear in Game Scenes (BigFile
--- entry 298) and as DBH.Game.GetChapterId() reports them.
+-- entry 298) and as DBH.Game.Flow.GetChapterId() reports them.
 local REDIRECTS = {
   {
     block   = "SCRIPT_BLOCK_10",
@@ -356,8 +356,10 @@ DBH.OnFrame(function()
   -- Chapter watch: tripwire for anything that should have been skipped, plus
   -- a fallback that seeds the Kara flags the moment Stormy Night goes live,
   -- whatever route got here (storyboard, chapter select, save load).
-  if DBH.Game and DBH.Game.GetChapterId then
-    local ch = DBH.Game.GetChapterId()
+  local flow = DBH.Game and DBH.Game.Flow
+  local get_chapter = (flow and flow.GetChapterId) or (DBH.Game and DBH.Game.GetChapterId)
+  if get_chapter then
+    local ch = get_chapter()
     if ch ~= state.last_chapter then
       state.last_chapter = ch
 
@@ -420,6 +422,10 @@ DBH.OnFrame(function()
     DBH.LogRate("skip_status", 10000,
       "SKIP: status redirects=%d flag_writes=%d all_patched=%s repatches=%d chapter=%s",
       state.redirects, state.flag_writes, tostring(all_ok), state.repatches,
-      tostring(DBH.Game and DBH.Game.GetChapterId and DBH.Game.GetChapterId()))
+      tostring((function()
+        local flow = DBH.Game and DBH.Game.Flow
+        local fn = (flow and flow.GetChapterId) or (DBH.Game and DBH.Game.GetChapterId)
+        return fn and fn() or nil
+      end)()))
   end
 end)

@@ -28,7 +28,7 @@ local SWITCH_OBJ = "GO_2e6ee68a2ba03afa"                    -- ZInterrogationDoo
 local CHAPTER_INTERRO = "0401C The Interrogation"
 local CHAPTER_POLICE = "0301C Police Works"
 
--- DBH.Game.GetChapterId() is the chapter of the last *save path*, not the live
+-- DBH.Game.Flow.GetChapterId() is the chapter of the last *save path*, not the live
 -- scene (it can stay on the previous chapter during a whole scene). GM
 -- strSceneName is the label the storyboard sets when it launches a scene, so
 -- the probe and the F9/F8 keys use it instead.
@@ -171,7 +171,9 @@ end
 
 DBH.OnFrame(function()
   local scene = read_scene()
-  local chapter = DBH.Game.GetChapterId and DBH.Game.GetChapterId() or nil
+  local flow = DBH.Game and DBH.Game.Flow
+  local get_chapter = (flow and flow.GetChapterId) or (DBH.Game and DBH.Game.GetChapterId)
+  local chapter = get_chapter and get_chapter() or nil
   if scene ~= CHAPTER_INTERRO and scene ~= CHAPTER_POLICE then
     last = nil
     return

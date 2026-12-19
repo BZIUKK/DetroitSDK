@@ -119,17 +119,22 @@ local svc = QDScript.GS_GLOBAL_VARIABLES[""]
 CppCall(svc, "SetVariableInt", "iControllerType", 0)
 ```
 
-DBH 0.10.0 wraps that as:
+The canonical wrapper is `DBH.Game.GetGlobalInt` / `DBH.Game.SetGlobal`
+(`DBH.SetGlobalVariable` is a deprecated compatibility alias):
 
 ```lua
-DBH.SetGlobalVariable("iControllerType", 0)  --> true, "SetVariableInt"
+DBH.Game.GetGlobalInt("iControllerType") -- calls GetVariableInt
+DBH.Game.SetGlobal("iControllerType", 0) --> true, "SetVariableInt"
 ```
 
-The static census confirms `SetVariableInt` and `SetVariableBool` on
-`GS_GLOBAL_VARIABLES`; there is no float or string setter, so
-`DBH.SetGlobalVariable` rejects those types instead of coercing them. The
-owner-bound `DBH.SetVariable` cannot be used here because this global has no
-per-object owner.
+`DBH.Game.GetGlobalInt/Bool/Float/String` and `SetGlobalInt/Bool/Float/String`
+target `GS_GLOBAL_VARIABLES`; each read calls the matching typed method directly
+instead of guessing from a fallback chain. `DBH.Game.SetGlobal` dispatches on
+the Lua value type. Bool/int behavior matches the older wrappers; float/string
+methods are present in the mapped method table (`docs/com-instance-methods.md`)
+and wrapped with `pcall`, but are not live-verified on the target build. The
+legacy owner-bound `DBH.SetVariable` (now `DBH.Dev.SetVariable`) cannot be used
+here because this global has no per-object owner.
 
 ### Policy in `mods/ps_buttons.lua`
 
@@ -182,9 +187,10 @@ engine's rewrite behavior changes.
 1. Build/install DBHook 0.10.0 and copy `mods/ps_buttons.lua` next to the DLL in
    `mods\`.
 2. Launch, use an Xbox pad, and follow `DBHook.log` for `PSB:` lines.
-3. Expected: `PSB: using DBH.SetGlobalVariable (DBH 0.10.0)`, then
+3. Expected on current builds: `PSB: using DBH.Game.SetGlobal (DBH ...)`, then
    `XBOX -> PS4` with `readback=PS4`; interaction prompts show
-   Cross/Circle/Square/Triangle and L1/L2/R1/R2.
+   Cross/Circle/Square/Triangle and L1/L2/R1/R2. Older DLLs log the legacy
+   `DBH.SetGlobalVariable` line.
 4. If no `XBOX` line appears, run `mods/archive/ps_buttons_probe.lua` instead.
    It reports whether the write applies and whether the engine overwrites it.
 5. Existing on-screen prompts may keep old glyphs until their text changes; test
@@ -207,6 +213,6 @@ UI substitution tooling in `tools/comui` remains for actual menu/layout mods.
 - Global store: `QDScript.GS_GLOBAL_VARIABLES` (`0x83B95CA0` in the target
   image), owner-less `GetVariableInt` / `SetVariableInt` path documented in
   `docs/lua-api-surface.md` and journal S25.
-- Implementation: `src/DBHook/src/lua/lua_bridge.cpp` (`DBH.GlobalVariable`,
-  `DBH.SetGlobalVariable`), `mods/ps_buttons.lua`,
-  `mods/archive/ps_buttons_probe.lua`.
+- Implementation: `src/DBHook/lua/boot.lua` (`DBH.Game.GetGlobal*`/
+  `SetGlobal*`; legacy aliases `DBH.GlobalVariable`/`DBH.SetGlobalVariable`),
+  `mods/ps_buttons.lua`, `mods/archive/ps_buttons_probe.lua`.

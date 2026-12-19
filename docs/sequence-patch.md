@@ -82,8 +82,9 @@ Hex strings accept spaces/tabs (`"9b 02 d3 a9..."`). `size` and `offset` accept
 decimal or `0x` hex; plain Lua numbers are 4-byte floats, so pass a string for
 values above 2^24 if exactness matters (177086 is exact).
 
-Rules are owned by the mod named in `DBH._loading` (the loader sets it before
-running a mod's chunk, and it is also set while its callbacks run). Unloading or
+Rules are owned by the current mod tracked by the loader (`DBH.GetCurrentMod()`
+exposes the same name read-only; the loader sets it before running a mod's chunk
+and while its callbacks run). Unloading or
 reloading that mod releases its rules via `SequenceReleaseOwner`, called from
 `ClearModCallbacks`. A mod can also call `Clear()` itself. Owner names are
 limited to 127 bytes; calls made outside a mod use the reserved `<console>`

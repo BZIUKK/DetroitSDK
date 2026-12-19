@@ -26,8 +26,9 @@ Environment: `debug` present; `io`/`os`/`package`/`bit` absent. `print` is a no-
 > harvest was verified live and settled one route: `GAME_ENGINE_SERVICE.GetGlobalVariableInt`
 > returns **no** result (`ret=0`), so the owner-less reader is
 > `GS_GLOBAL_VARIABLES.GetVariableInt` (`0x83b95ca0`, the 2-arg `(str)` form), which
-> returns real values. `DBH.GetVariable` reads agree with the engine's own return
-> values for `TSDone` and `SceneActivated`.
+> returns real values. The observed-owner read wrapper (formerly `DBH.GetVariable`,
+> now `DBH.Dev.GetVariable` with the top-level compatibility alias) agrees with
+> the engine's own return values for `TSDone` and `SceneActivated`.
 
 > **Script correlation (2026-10-17, `docs/bigfile-scripts.md` S7).** The shipped
 > Luna scripts are now extractable from `BigFile`, so the census below has a

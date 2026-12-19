@@ -1,5 +1,5 @@
 // Variable-owner table: the (service, variable) -> owner bindings behind
-// DBH.OwnerOf / DBH.GetVariable, split out of cppcall_diag.cpp. The owner is
+// DBH.Dev.OwnerOf / DBH.Dev.GetVariable, split out of cppcall_diag.cpp. The owner is
 // the pointer the engine itself passed on a sampled call; it is never
 // synthesised, and it is only handed back while it is recent and alive.
 

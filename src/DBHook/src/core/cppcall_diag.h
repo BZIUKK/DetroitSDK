@@ -28,7 +28,7 @@ struct CppCallSnapshot {
 };
 
 // Sampling windows for the census: one signature sample in 16 calls, one
-// variable sample in 4. Owner tracking backs DBH.OwnerOf / DBH.GetVariable and
+// variable sample in 4. Owner tracking backs DBH.Dev.OwnerOf / DBH.Dev.GetVariable and
 // runs even when the census is off, at a lower rate.
 constexpr unsigned kCppSampleMask = 0x0Fu;
 constexpr unsigned kVarSampleMask = 0x03u;
@@ -38,7 +38,7 @@ constexpr unsigned kOwnerSampleMask = 0x07u;
 // surface, not to run for players. Off unless `log_cppcalls=1`.
 bool CppDiagEnabled();
 
-// Variable-owner recording: the lookup table behind DBH.OwnerOf/GetVariable.
+// Variable-owner recording: the lookup table behind DBH.Dev.OwnerOf/GetVariable.
 // Always on; sampled at kOwnerSampleMask.
 void ProbeVarName(void* L);
 

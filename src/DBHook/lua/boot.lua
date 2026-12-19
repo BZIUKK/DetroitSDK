@@ -48,6 +48,27 @@ end
 DBH.Log = log
 DBH.LogFlush = logflush
 DBH._keydown = keydown
+-- Public read-only accessors for loader/bridge state that mods legitimately
+-- need. Keep the underscore fields themselves loader-internal.
+function DBH.GetFrame() return DBH._frame end
+function DBH.IsBooting() return DBH._booting == true end
+function DBH.GetCurrentMod() return DBH._loading end
+-- One warning per subsystem and per session. The key lets the global, Vars
+-- and camera surfaces each explain their own boot-time restriction instead of
+-- the first caller silencing every later one.
+local function boot_warn(key, msg)
+  DBH._boot_warns = DBH._boot_warns or {}
+  if DBH._boot_warns[key] then return end
+  DBH._boot_warns[key] = true
+  DBH.Log(msg)
+end
+-- DBH.Dev: diagnostics, experimental helpers and compatibility surfaces that
+-- are not part of the small public gameplay API.
+DBH.Dev = DBH.Dev or {}
+local Dev = DBH.Dev
+Dev.Handle = handle
+Dev.OwnerFor = ownerfor
+-- Deprecated top-level compatibility aliases for the observed-owner helpers.
 DBH.Handle = handle
 DBH.OwnerFor = ownerfor
 -- --- DBH.Mem (read-only; native half above) -------------------------------
@@ -128,22 +149,24 @@ function DBH.Plugins.Send(channel, text)
   if type(text) ~= 'string' then return false, 'text string required' end
   return modmsg(DBH._loading or '', channel, text)
 end
--- DBH.Nav: the engine's own navmesh route between two points, computed on
--- request without moving anyone (docs/hooks.md S7.5). FindPath returns a table
+-- DBH.Dev.Nav: the engine's own navmesh route between two points, computed on
+-- request without moving anyone (docs/hooks.md S7.5). Demo/diagnostic surface
+-- with unresolved retail anchors; FindPath returns a table
 -- { status, length, ms, points = { {x, y, z}, ... } } or nil plus a reason.
 -- status 0 is a route (two points when the line is clear); 4 is a route cut off
 -- at 127 polygons; 8 / 9: start / end not on the navmesh; 10: different
 -- regions; 11: no route. profile (0..4, default 2, the walking controller's)
 -- selects the engine's area cost table. Available() is false when disabled
 -- (nav_query=0), unresolved for this build, or switched off after a fault.
-DBH.Nav = DBH.Nav or {}
-DBH.Nav.Available = navavailable
+Dev.Nav = Dev.Nav or {}
+local DevNav = Dev.Nav
+DevNav.Available = navavailable
 local nav_errors = {
   [-1] = 'unavailable', [-2] = 'AI service not created', [-3] = 'no navmesh',
   [-4] = 'start not near the navmesh', [-5] = 'engine fault; route query now off',
   [-6] = 'busy',
 }
-function DBH.Nav.FindPath(sx, sy, sz, ex, ey, ez, profile)
+function DevNav.FindPath(sx, sy, sz, ex, ey, ez, profile)
   for i, v in ipairs({ sx, sy, sz, ex, ey, ez }) do
     if type(v) ~= 'number' then return nil, 'six numbers required' end
   end
@@ -158,6 +181,8 @@ function DBH.Nav.FindPath(sx, sy, sz, ex, ey, ez, profile)
   end
   return { status = status, length = length, ms = ms, points = points }
 end
+-- Deprecated compatibility alias; new code should use DBH.Dev.Nav.
+DBH.Nav = DevNav
 -- DBH.Perf: read-only timing for the frame being dispatched. OnFrame runs
 -- before the engine's camera/actor update, so a mod can scale movement by
 -- GetFrameTimeMs()/1000 and stay frame-rate independent. GetTimeMs() is the
@@ -254,7 +279,7 @@ DBH._enter_mod = enter
 DBH._leave_mod = leave
 DBH._cpp_clear = cppclear
 DBH._cpp_faulted = cppfaulted
-DBH.version = dbh_version
+DBH.version = dbh_version()
 DBH._mods = DBH._mods or {}
 DBH._owners = DBH._owners or {}
 DBH._loading = nil
@@ -479,10 +504,12 @@ function DBH.OnUnload(fn)
   m[#m + 1] = fn
   return #m
 end
--- Reading. The engine records which object owns each variable when the game
--- itself reads or writes it; DBH._owners (republished from C++ every few
--- seconds) says which service and owner that was, and both the service and
--- the owner are handed back as handles the engine will accept.
+-- Legacy observed-owner diagnostics (DBH.Dev). The engine records which object
+-- owns each variable when the game itself reads or writes it; DBH._owners
+-- (republished from C++ every few seconds) says which service and owner that
+-- was, and both the service and the owner are handed back as handles the
+-- engine will accept. Prefer DBH.Game.Vars or the named global helpers for
+-- new code; these heuristics are best-effort and diagnostic.
 --
 -- An owner is only in that table while the engine is still using the object
 -- behind it: a scene change frees the old objects, and passing a freed owner
@@ -496,7 +523,31 @@ local function getter_for(m)
   if g:match('^GetVariable') then return g end
   return nil
 end
-function DBH.OwnerOf(name)
+local function copy_owners(src)
+  local out = {}
+  for svcHex, vars in pairs(src or {}) do
+    local v = {}
+    for name, e in pairs(vars or {}) do
+      if type(e) == 'table' then
+        local c = {}
+        for k, val in pairs(e) do c[k] = val end
+        v[name] = c
+      else
+        v[name] = e
+      end
+    end
+    out[svcHex] = v
+  end
+  return out
+end
+function Dev.GetOwners()
+  ownerneed()
+  return copy_owners(DBH._owners)
+end
+function Dev.GetOwnersVersion()
+  return tonumber(DBH._owners_version) or 0
+end
+function Dev.OwnerOf(name)
   ownerneed()
   if type(name) ~= 'string' then return nil end
   for svcHex, vars in pairs(DBH._owners or {}) do
@@ -505,14 +556,14 @@ function DBH.OwnerOf(name)
   end
   return nil
 end
-function DBH.GetVariable(name)
+function Dev.GetVariable(name)
   ownerneed()
   if type(name) ~= 'string' then return nil, 'name must be a string' end
   for svcHex, vars in pairs(DBH._owners or {}) do
     local e = vars[name]
     if e then
-      local svc = DBH.Handle(svcHex)
-      local owner = DBH.OwnerFor(svcHex, name)
+      local svc = Dev.Handle(svcHex)
+      local owner = Dev.OwnerFor(svcHex, name)
       if svc and owner then
         local order = {}
         local first = getter_for(e.method)
@@ -527,11 +578,11 @@ function DBH.GetVariable(name)
   end
   return nil, 'unknown variable (no live observed owner)'
 end
-function DBH.HasVariable(name)
+function Dev.HasVariable(name)
   ownerneed()
-  local svcHex = DBH.OwnerOf(name)
+  local svcHex = Dev.OwnerOf(name)
   if not svcHex then return false end
-  local svc, owner = DBH.Handle(svcHex), DBH.OwnerFor(svcHex, name)
+  local svc, owner = Dev.Handle(svcHex), Dev.OwnerFor(svcHex, name)
   if not svc or not owner then return false end
   local ok, v = pcall(CppCall, svc, 'HasVariable', name, owner)
   return (ok and v) and true or false
@@ -539,11 +590,11 @@ end
 -- Writing. Same observed owner and the arity the census saw the game use
 -- ((str,num,lud) / (str,bool,lud) / (str,str,lud)); the setter is chosen
 -- from the Lua value's type.
-function DBH.SetVariable(name, value)
+function Dev.SetVariable(name, value)
   ownerneed()
-  local svcHex = DBH.OwnerOf(name)
+  local svcHex = Dev.OwnerOf(name)
   if not svcHex then return false, 'unknown variable (no live observed owner)' end
-  local svc, owner = DBH.Handle(svcHex), DBH.OwnerFor(svcHex, name)
+  local svc, owner = Dev.Handle(svcHex), Dev.OwnerFor(svcHex, name)
   if not svc or not owner then return false, 'no handle' end
   local t, m = type(value), nil
   if t == 'boolean' then m = 'SetVariableBool'
@@ -556,42 +607,13 @@ function DBH.SetVariable(name, value)
   if ok then return true, m end
   return false, tostring(e)
 end
--- The owner-less global store (GS_GLOBAL_VARIABLES) takes just the name, and
--- only has a value once the game has added it. Its service handle is resolved
--- from the engine's own class registry (QDScript) at call time - never a
--- hardcoded absolute address, which would silently return nil for every
--- global if the image ever relocated.
-function DBH.GlobalVariable(name)
-  local cls = QDScript and QDScript.GS_GLOBAL_VARIABLES
-  local svc = cls and cls['']
-  if not svc then return nil end
-  local ok, v = pcall(CppCall, svc, 'GetVariableInt', name)
-  if ok and v ~= nil then return v end
-  return nil
-end
--- Writing the owner-less global store. The static census confirms only
--- SetVariableInt and SetVariableBool on this service: there is no float or
--- string setter, so reject those instead of silently coercing. The readback
--- is the caller's job because the store has no typed getter, and some
--- globals may be write-only.
-function DBH.SetGlobalVariable(name, value)
-  if type(name) ~= 'string' then return false, 'name must be a string' end
-  local cls = QDScript and QDScript.GS_GLOBAL_VARIABLES
-  local svc = cls and cls['']
-  if not svc then return false, 'global store unavailable' end
-  local t, m = type(value), nil
-  if t == 'boolean' then m = 'SetVariableBool'
-  elseif t == 'number' then
-    if value ~= value or value == math.huge or value == -math.huge then
-      return false, 'unsupported value: ' .. tostring(value)
-    end
-    if value == math.floor(value) then m = 'SetVariableInt'
-    else return false, 'global store has no float setter' end
-  else return false, 'unsupported value type: ' .. t end
-  local ok, e = pcall(CppCall, svc, m, name, value)
-  if ok then return true, m end
-  return false, tostring(e)
-end
+-- Deprecated top-level compatibility aliases. Prefer DBH.Dev for diagnostics,
+-- DBH.Game.Vars for container variables and DBH.Game.GetGlobalInt/Bool/Float/
+-- String for named globals.
+DBH.OwnerOf = Dev.OwnerOf
+DBH.GetVariable = Dev.GetVariable
+DBH.HasVariable = Dev.HasVariable
+DBH.SetVariable = Dev.SetVariable
 -- --- DBH.Game ------------------------------------------------------------
 -- Read-only lifecycle state plus GUID-keyed variable access. Lifecycle
 -- events are queued by the CppCall detour (hook bit 32); chapter/checkpoint
@@ -600,6 +622,93 @@ end
 DBH.Game = DBH.Game or {}
 local G = DBH.Game
 G._subs = G._subs or {}
+-- Named owner-less globals (GS_GLOBAL_VARIABLES). The service handle is
+-- resolved from the engine's own class registry (QDScript) at call time -
+-- never a hardcoded absolute address, which would silently return nil for
+-- every global if the image ever relocated. Typed methods are confirmed in
+-- docs/com-instance-methods.md; keep every call behind pcall and boot guard.
+local function global_boot_guard()
+  if DBH._booting then
+    boot_warn('globals',
+      'DBH.Game.GetGlobal*/SetGlobal*: not available during mod load; ' ..
+      'call them from DBH.OnFrame/DBH.Game.OnEvent instead')
+    return false
+  end
+  return true
+end
+local function global_store()
+  local cls = QDScript and QDScript.GS_GLOBAL_VARIABLES
+  return cls and cls[''] or nil
+end
+-- Typed reads. The store accepts different methods per type, and a numeric
+-- getter may coerce or return a placeholder for a value of another type, so
+-- there is deliberately no guessing fallback: call the getter that matches
+-- the variable you mean.
+local function global_get(name, method)
+  if not global_boot_guard() then return nil end
+  if type(name) ~= 'string' then return nil end
+  local svc = global_store()
+  if not svc then return nil end
+  local ok, v = pcall(CppCall, svc, method, name)
+  if ok then return v end
+  return nil
+end
+function G.GetGlobalInt(name) return global_get(name, 'GetVariableInt') end
+function G.GetGlobalBool(name) return global_get(name, 'GetVariableBool') end
+function G.GetGlobalFloat(name) return global_get(name, 'GetVariableFloat') end
+function G.GetGlobalString(name) return global_get(name, 'GetVariableString') end
+local function global_set(name, value, method)
+  if not global_boot_guard() then return false, 'not available during mod load' end
+  if type(name) ~= 'string' then return false, 'name must be a string' end
+  local svc = global_store()
+  if not svc then return false, 'global store unavailable' end
+  local ok, e = pcall(CppCall, svc, method, name, value)
+  if ok then return true, method end
+  return false, tostring(e)
+end
+function G.SetGlobalInt(name, value)
+  if type(value) ~= 'number' or value ~= value or
+      value == math.huge or value == -math.huge or
+      value ~= math.floor(value) then
+    return false, 'value must be a finite integer'
+  end
+  return global_set(name, value, 'SetVariableInt')
+end
+function G.SetGlobalBool(name, value)
+  if type(value) ~= 'boolean' then return false, 'value must be a boolean' end
+  return global_set(name, value, 'SetVariableBool')
+end
+function G.SetGlobalFloat(name, value)
+  if type(value) ~= 'number' then return false, 'value must be a number' end
+  if value ~= value or value == math.huge or value == -math.huge then
+    return false, 'value must be finite'
+  end
+  return global_set(name, value, 'SetVariableFloat')
+end
+function G.SetGlobalString(name, value)
+  if type(value) ~= 'string' then return false, 'value must be a string' end
+  return global_set(name, value, 'SetVariableString')
+end
+-- Convenience setter: dispatch on the Lua value's type. Reads are explicit
+-- because a value's Lua type does not tell us which store slot it occupies.
+function G.SetGlobal(name, value)
+  local t = type(value)
+  if t == 'boolean' then return G.SetGlobalBool(name, value) end
+  if t == 'string' then return G.SetGlobalString(name, value) end
+  if t == 'number' then
+    if value ~= value or value == math.huge or value == -math.huge then
+      return false, 'unsupported value: ' .. tostring(value)
+    end
+    if value == math.floor(value) then return G.SetGlobalInt(name, value) end
+    return G.SetGlobalFloat(name, value)
+  end
+  return false, 'unsupported value type: ' .. t
+end
+-- Deprecated top-level compatibility aliases for older mods. The old reader
+-- was int-only, so the alias keeps that meaning; use the typed getters above
+-- for bool/float/string values. The setter keeps its value-dispatched shape.
+function DBH.GlobalVariable(name) return G.GetGlobalInt(name) end
+function DBH.SetGlobalVariable(name, value) return G.SetGlobal(name, value) end
 -- Parsed once per engine frame: every Flow accessor used to re-parse the whole
 -- native snapshot, which is a string push plus a gmatch over ten lines. Mods
 -- poll this at 4 Hz or faster, so the cache is the difference between one parse
@@ -646,11 +755,12 @@ function F.GetChapterId()
 end
 function F.GetCheckpoint() return game_state().checkpoint end
 function F.IsSceneActive() return game_state().scene_active end
+-- Deprecated alias: DBH.Game.OnEvent is the canonical event subscription.
 function F.OnEvent(fn) return G.OnEvent(fn) end
--- Shortcut for DBH.Game.Flow.
+-- Deprecated shortcut for DBH.Game.Flow.
 DBH.Flow = F
 
--- Compatibility: the same accessors stay on DBH.Game.
+-- Deprecated compatibility aliases: the same accessors stay on DBH.Game.
 function G.GetState() return F.GetState() end
 function G.GetChapterId() return F.GetChapterId() end
 function G.GetCheckpoint() return F.GetCheckpoint() end
@@ -685,52 +795,12 @@ function G.OnEvent(fn)
   return #m
 end
 -- --- DBH.Game.Vars -------------------------------------------------------
--- GUID-keyed access to GC_VARIABLE_CONTAINER, the service the game scripts
--- use for relationship scores. The GUIDs and holder-object names are
--- identifiers copied from the shipped relation/deviance scripts; no script
--- bodies are shipped. The container is resolved at call time because the
--- QDScript.GO_* globals do not exist yet when mods load.
+-- Generic GUID-keyed access to GC_VARIABLE_CONTAINER typed getters/setters.
+-- The container is resolved at call time because the QDScript.GO_* globals
+-- do not exist yet when mods load. Game-specific relationship helpers live in
+-- the optional mods/relations.lua.off helper (DBH.Game.Relations).
 G.Vars = G.Vars or {}
 local V = G.Vars
-V.Entries = V.Entries or {
-  ['connor_hank'] = { score='173686f9-8215-45ac-8300-3e9881b1e0f9',
-    threshold='190aa841-1a3c-4462-b0b2-73c9d554c817',
-    tier='c5624f11-7b95-4d77-ab5a-2bdf7607801a',
-    flag='f1469e5d-bc54-42db-8d8f-0cef322d98f1', holder='GO_c368f8ca69bd9565' },
-  ['connor_amanda'] = { score='33d02dc6-63e1-4df5-a43c-e3d953e01aef',
-    threshold='50cc4957-876e-44c1-80a7-c3e02a80f273',
-    tier='3178722d-d49c-46fc-aec5-7ebb7d38e299',
-    flag='cf4c1412-efc6-4b07-9046-d1d51f9eb34b', holder='GO_86de058a9b2d12c5' },
-  ['connor_deviance'] = { score='07695043-4041-4776-9e8b-150918b91ce9',
-    threshold='b0df1e8c-96f4-47c8-9cf0-2adb7c342382',
-    tier='2600c217-6bc3-4388-b36a-1f6bedda2d2c',
-    flag='60ff2629-522e-426c-9cbc-829a0263fbab', holder='GO_c44205f6fd2c91af' },
-  ['kara_alice'] = { score='87ecdb48-f64b-4f18-a90a-9e6d97e33fce',
-    threshold='fb8c83b8-2652-4bd7-ae6b-39f7552b68a5',
-    tier='569db1e3-ff95-4dd7-96df-6ea012ebd8bb',
-    flag='c7083f8c-5347-4ea2-aab6-fc6a837bc4cd', holder='GO_155349ad80e9b79f' },
-  ['kara_luther'] = { score='8633732f-b728-423f-8366-d963d14aa284',
-    threshold='ce006906-f55a-4dd7-8d42-f4a37c4bbc26',
-    tier='6bc940b5-71bc-4756-906b-0a048cd6cccc',
-    flag='35466112-2b56-4e0a-9bf3-1b8ef9620cb6', holder='GO_33accccf113d52ff' },
-  ['markus_josh'] = { score='838c1ed9-a75c-46b0-a735-120a9ca4ca92',
-    threshold='c83ddc6f-b42c-4f32-b212-744f6fec8c39',
-    tier='236c730d-aa87-4101-b7f0-1964aca5ca78',
-    flag='afea1040-3097-4ca6-b63b-8e5237104e8b', holder='GO_b6f235d10252856a' },
-  ['markus_north'] = { score='0a361a3d-4cfb-4cbd-abb1-950d8d724b0e',
-    threshold='4b6a812f-9dee-42b6-ba0b-74ce1f3d89d6',
-    tier='e15bdb40-b70b-4ffd-8453-0060f08e8fc3',
-    flag='c572baf6-b289-41fd-8ff2-9ec3450f626b', holder='GO_c342b3f33affdfd5' },
-  ['markus_simon'] = { score='eb49d44e-43ef-46be-a2e8-accff3b29528',
-    threshold='441a7c90-5791-4df9-a882-f5361e99f4fb',
-    tier='13b678b7-8fe5-4942-b444-7738f6235e41',
-    flag='d3172bce-906e-49c7-acd3-0b8b1011889e', holder='GO_cdf9039ae99e5882' },
-}
-local rel_aliases = { hank='connor_hank', amanda='connor_amanda',
-  deviance='connor_deviance', alice='kara_alice', luther='kara_luther',
-  josh='markus_josh', north='markus_north', simon='markus_simon' }
-local score_obj = 'GO_15d77ed32e94a855'
-local flag_obj = 'GO_9494ac0ff3da2456'
 local function vars_svc()
   if type(QDScript) ~= 'table' then return nil end
   local c = QDScript.GC_VARIABLE_CONTAINER
@@ -751,11 +821,9 @@ local function vars_ready()
 -- calls CppCall there wedges the Lua thread (observed live: the log stops
 -- and the game keeps rendering but never ticks). Fail cleanly instead.
   if DBH._booting then
-    if not DBH._boot_warn then
-      DBH._boot_warn = true
-      DBH.Log('DBH.Game.Vars: not available during mod load; call it from ' ..
-        'DBH.OnFrame/DBH.Game.OnEvent instead')
-    end
+    boot_warn('vars',
+      'DBH.Game.Vars: not available during mod load; call it from ' ..
+      'DBH.OnFrame/DBH.Game.OnEvent instead')
     return false
   end
   return true
@@ -804,8 +872,8 @@ function V.SetString(guid, obj, value)
   return vars_set(guid, obj, 'SetVariableString', value)
 end
 -- Untyped convenience: typed getters are unambiguous; Get tries each type in
--- turn. A number is written as Int when it is integral, so use SetFloat for
--- relationship scores.
+-- turn. A number is written as Int when it is integral; use SetFloat when the
+-- engine contract expects a float even for an integral value.
 function V.Get(guid, obj)
   local v = V.GetFloat(guid, obj)
   if v ~= nil then return v end
@@ -826,54 +894,6 @@ function V.Set(guid, obj, value)
   if value == math.floor(value) then return V.SetInt(guid, obj, value) end
   return V.SetFloat(guid, obj, value)
 end
-local function rel_entry(id)
-  if type(id) ~= 'string' then return nil end
-  return V.Entries[rel_aliases[id] or id]
-end
-function V.RelationIds()
-  local out = {}
-  for id in pairs(V.Entries) do out[#out + 1] = id end
-  table.sort(out)
-  return out
-end
-function V.GetEntry(id)
-  local e = rel_entry(id)
-  if not e then return nil end
-  local t = {}
-  for k, v in pairs(e) do t[k] = v end
-  t.id = rel_aliases[id] or id
-  return t
-end
-function V.GetRelation(id)
-  local e = rel_entry(id)
-  if not e then return nil end
-  return V.GetFloat(e.score, score_obj)
-end
-function V.SetRelation(id, value)
-  local e = rel_entry(id)
-  if not e then return false, 'unknown relation' end
-  if type(value) ~= 'number' then return false, 'value must be a number' end
-  local ok, err = V.SetFloat(e.score, score_obj, value)
-  if not ok then return false, err end
--- The engine keeps the previous score in the threshold variable for its UI
--- delta; mirror that so the next script read sees a consistent pair.
-  V.SetFloat(e.threshold, e.holder, value)
-  return true
-end
-function V.AddRelation(id, delta)
-  local cur = V.GetRelation(id)
-  if cur == nil then return false, 'relation unavailable' end
-  return V.SetRelation(id, cur + (tonumber(delta) or 0))
-end
-function V.GetRelationInfo(id)
-  local e = rel_entry(id)
-  if not e then return nil end
-  return { id = rel_aliases[id] or id,
-    score = V.GetFloat(e.score, score_obj),
-    threshold = V.GetFloat(e.threshold, e.holder),
-    tier = V.GetInt(e.tier, e.holder),
-    flag = V.GetBool(e.flag, flag_obj) }
-end
 -- --- DBH.Game.Camera -------------------------------------------------------
 -- Two distinct objects share the options variable container:
 --   * viewport/options root (nType 4003) - the Viewport* methods;
@@ -885,6 +905,11 @@ end
 G.Camera = G.Camera or {}
 local C = G.Camera
 local CAM_VIEW_GUID = '3980c151-6b07-4f42-b70e-70c1e167a021'
+-- Mapped component identities (docs/com-instance-methods.md): the viewport
+-- object is DISPLAY type 4003 with ID -1; the director is CAMERA_DIRECTOR 4204.
+local CAM_VIEW_TYPE = 4003
+local CAM_VIEW_ID = -1
+local CAM_DIRECTOR_TYPE = 4204
 local function cam_svc()
   if type(QDScript) ~= 'table' then return nil end
   local c = QDScript.GC_VARIABLE_CONTAINER
@@ -897,13 +922,12 @@ local function cam_root()
   if type(t) ~= 'table' then return nil end
   return t['']
 end
-local function cam_boot_guard()
+local function cam_boot_guard(label)
   if DBH._booting then
-    if not DBH._boot_warn then
-      DBH._boot_warn = true
-      DBH.Log('DBH.Game.Camera: not available during mod load; call it from ' ..
-        'DBH.OnFrame/DBH.Game.OnEvent instead')
-    end
+    local surface = label or 'DBH.Game.Camera'
+    boot_warn('camera:' .. surface,
+      surface .. ': not available during mod load; call it from ' ..
+      'DBH.OnFrame/DBH.Game.OnEvent instead')
     return false
   end
   return true
@@ -942,8 +966,8 @@ end
 -- wrapper has no usable name/type/id and the Viewport* handlers fault.
 local function cam_valid(view, dir, vi, di)
   if not view or not dir or not vi or not di then return false end
-  if vi.GetType ~= 4003 or vi.GetID ~= -1 then return false end
-  if di.GetType ~= 4204 then return false end
+  if vi.GetType ~= CAM_VIEW_TYPE or vi.GetID ~= CAM_VIEW_ID then return false end
+  if di.GetType ~= CAM_DIRECTOR_TYPE then return false end
   if type(di.GetName) ~= 'string' or #di.GetName == 0 then return false end
   return true
 end
@@ -959,7 +983,8 @@ local function cam_log_state(view, dir, valid, vi, di)
   cam_last_sig = sig
   DBH.Log('DBH.Game.Camera: state view=' .. type(view) .. '/' .. cam_id(vi) ..
     ' dir=' .. type(dir) .. '/' .. cam_id(di) .. ' valid=' .. tostring(valid) ..
-    ' (want view 4003/-1, dir 4204/named)')
+    ' (want view ' .. CAM_VIEW_TYPE .. '/' .. CAM_VIEW_ID ..
+    ', dir ' .. CAM_DIRECTOR_TYPE .. '/named)')
   if DBH.LogFlush then DBH.LogFlush() end
 end
 -- One resolve per frame. The cache holds the validated pair and the raw
@@ -1072,17 +1097,21 @@ function C.SetBehavior(index)
   if not ok then return false, tostring(e) end
   return true
 end
--- Freecam is a viewport method. It is the call that crashed the timer mod at
--- exe+0x84130d when viewport 1 was absent, so it gets the same cam_state()
--- gate. IsFreeCam() reports the last successful command; IsReady() says
--- whether that report is meaningful right now. There is deliberately no
--- automatic disable on scene transitions - the mod owns that policy.
+-- Experimental freecam moved under DBH.Dev.Camera. It uses the same
+-- cam_state() validation gate; IsFreeCam() reports the last successful
+-- command and there is deliberately no automatic disable on scene transitions
+-- - the caller owns that policy. Removed from DBH.Game.Camera until proven
+-- live.
+Dev.Camera = Dev.Camera or {}
+local DevCam = Dev.Camera
 local freecam_on = false
-function C.IsFreeCam()
+function DevCam.IsFreeCam()
   return freecam_on
 end
-function C.SetFreeCam(enabled)
-  if not cam_boot_guard() then return false, 'not available during mod load' end
+function DevCam.SetFreeCam(enabled)
+  if not cam_boot_guard('DBH.Dev.Camera') then
+    return false, 'not available during mod load'
+  end
   if type(enabled) ~= 'boolean' then return false, 'enabled must be boolean' end
   local view, _, valid = cam_state()
   if not valid then return false, 'camera not ready' end

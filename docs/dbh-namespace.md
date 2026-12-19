@@ -8,11 +8,13 @@ by `tools/embed_lua.cmake` as `kBootSrc`) with the native bindings in
 [`status.md`](status.md) for build state, [`modding.md`](modding.md) for the
 author guide, and [`hooks.md`](hooks.md) S8 for the loader and environment.
 
-Implemented: top-level functions (`Log`, `LogRate`, `OnFrame`, `OnUnload`,
-variable/owner helpers), `DBH.Audio`, `DBH.Perf`, `DBH.Input`, `DBH.Mem`,
-`DBH.File`, `DBH.Config`, `DBH.Sequence`, `DBH.Scripts`, `DBH.Plugins`,
-`DBH.Nav` (demo build only), and `DBH.Game` (`Flow` read half, `Vars`,
-`Camera`). Planned surfaces are marked **planned** and collected in S13.
+Implemented: top-level core helpers (`Log`, `LogFlush`, `LogRate`, `OnFrame`,
+`OnUnload`, `GetFrame`, `IsBooting`, `GetCurrentMod`), `DBH.Audio`, `DBH.Perf`,
+`DBH.Input`, `DBH.Mem`, `DBH.File`, `DBH.Config`, `DBH.Sequence`, `DBH.Scripts`,
+`DBH.Plugins`, `DBH.Game` (`Flow`, `Vars`, named globals, `Camera`), and
+`DBH.Dev` (diagnostics/experimental/legacy owner helpers, `Nav`, freecam).
+S13 records removed/deferred scope; there is no promise of the old broad
+facades.
 
 ---
 
@@ -31,10 +33,14 @@ variable/owner helpers), `DBH.Audio`, `DBH.Perf`, `DBH.Input`, `DBH.Mem`,
   game.
 - **Do not call the engine from a mod's top-level chunk.** Mod loading runs
   inside a DBHook detour, and issuing a `CppCall` there wedges the Lua thread.
-  Use `DBH.OnFrame` or an event callback. `DBH.Game.Vars` and
-  `DBH.Game.Camera` also refuse calls during mod load.
+  Use `DBH.OnFrame` or an event callback. `DBH.Game.Vars`,
+  `DBH.Game.GetGlobal*`/`SetGlobal*` and `DBH.Game.Camera` also refuse calls
+  during mod load.
 - Calls that can fail return success plus a value, or `false`/`nil` plus a
   reason string.
+- Loader/bridge state is read through accessors (`DBH.GetFrame()`,
+  `DBH.IsBooting()`, `DBH.GetCurrentMod()`); underscore fields remain
+  loader-internal.
 - `DBH.version` is the DBHook build version string, read from the same
   `DBHOOK_VERSION_STRING` macro as the `DBHook.log` startup banner.
 
@@ -82,41 +88,84 @@ while the mod name is still current (so audio ownership and diagnostics are
 attributed correctly). A failing callback is logged as
 `DBH.OnUnload[<mod>] callback <n> error: ...` and does not stop the others.
 
-### 2.3 Variable and owner access
+Read-only state accessors for mods that need lifecycle context without touching
+loader internals:
 
 ```lua
-DBH.Handle(hex)                      -- service address (hex string) -> handle
-DBH.OwnerFor(svcHex, name)           -- owner handle the game itself used
-DBH.OwnerOf(name)                    -- svcHex, owner, method, hits (or nil)
-DBH.GetVariable(name)                -- value, svcHex, methodUsed (or nil, reason)
-DBH.HasVariable(name)                -- boolean
-DBH.SetVariable(name, value)         -- true, methodUsed (or false, reason)
-DBH.GlobalVariable(name)             -- owner-less GS_GLOBAL_VARIABLES int (or nil)
-DBH.SetGlobalVariable(name, value)   -- true, methodUsed (or false, reason)
+DBH.GetFrame()               -- current engine frame number, or nil before first tick
+DBH.IsBooting()              -- true while mods are loading / engine calls must wait
+DBH.GetCurrentMod()          -- mod name currently loading/running, or nil
+```
+
+### 2.3 Legacy owner helpers and named globals
+
+Observed-owner helpers are **legacy/diagnostic** and live under `DBH.Dev`; the
+old top-level names remain as functional compatibility aliases:
+
+```lua
+-- DBH.Dev (preferred diagnostic location)
+DBH.Dev.Handle(hex)                  -- service address (hex string) -> handle
+DBH.Dev.OwnerFor(svcHex, name)       -- owner handle the game itself used
+DBH.Dev.OwnerOf(name)                -- svcHex, owner, method, hits (or nil)
+DBH.Dev.GetVariable(name)            -- value, svcHex, methodUsed (or nil, reason)
+DBH.Dev.HasVariable(name)            -- boolean
+DBH.Dev.SetVariable(name, value)     -- true, methodUsed (or false, reason)
+DBH.Dev.GetOwners()                  -- copied owner snapshot; starts observation
+DBH.Dev.GetOwnersVersion()           -- published snapshot version number
+
+-- Deprecated compatibility aliases (same behavior)
+DBH.Handle, DBH.OwnerFor, DBH.OwnerOf, DBH.GetVariable, DBH.HasVariable,
+DBH.SetVariable
 ```
 
 The engine records which object owns a variable when the game itself reads or
-writes it. `DBH._owners` is republished from C++ periodically, so a name
+writes it. The owner table is republished from C++ periodically, so a name
 resolves only while the engine is still using that owner; a scene change frees
-old objects, and passing a freed owner to the engine faults it. `OwnerOf` starts
-owner tracking on demand. `GetVariable` tries the observed getter first and then
-`GetVariableInt`, `GetVariableBool`, `GetVariableFloat`, `GetVariableString`.
-`SetVariable` chooses the setter from the Lua value type: boolean ->
-`SetVariableBool`, integral number -> `SetVariableInt`, fractional number ->
-`SetVariableFloat`, string -> `SetVariableString`.
+old objects, and passing a freed owner to the engine faults it. `OwnerOf` and
+`GetOwners` start owner tracking on demand. `GetVariable` tries the observed
+getter first and then `GetVariableInt`, `GetVariableBool`, `GetVariableFloat`,
+`GetVariableString`. `SetVariable` chooses the setter from the Lua value type.
+This heuristics layer is best-effort and should not be the default for new mods.
 
-`DBH.GlobalVariable` and `DBH.SetGlobalVariable` address the owner-less
-`GS_GLOBAL_VARIABLES` store, which is keyed by name and only supports int/bool.
-`SetGlobalVariable` rejects floats, non-finite numbers and other types with a
-reason instead of coercing; it does not read back (some globals may be
-write-only).
+Named owner-less globals (canonical under `DBH.Game`):
 
-These wrappers are the older convenience API; new code should prefer
-`DBH.Game.Vars` (S12.2), which targets `GC_VARIABLE_CONTAINER` by GUID.
+```lua
+DBH.Game.GetGlobalInt(name)          -- calls GetVariableInt
+DBH.Game.GetGlobalBool(name)         -- calls GetVariableBool
+DBH.Game.GetGlobalFloat(name)        -- calls GetVariableFloat
+DBH.Game.GetGlobalString(name)       -- calls GetVariableString
+DBH.Game.SetGlobalInt(name, value)   -- true, "SetVariableInt" (or false, reason)
+DBH.Game.SetGlobalBool(name, value)
+DBH.Game.SetGlobalFloat(name, value)
+DBH.Game.SetGlobalString(name, value)
+DBH.Game.SetGlobal(name, value)      -- dispatches on the Lua value type
+-- Deprecated aliases: DBH.GlobalVariable(name) = GetGlobalInt(name),
+-- DBH.SetGlobalVariable(name, value) = SetGlobal(name, value)
+```
+
+Reads are explicit because the store has a separate native getter for each
+value type; trying them in order can misread a non-int global (for example an
+int getter returning `0` for a bool slot). The typed getters call the matching
+mapped `GS_GLOBAL_VARIABLES` method directly (`docs/com-instance-methods.md`)
+with no guessing fallback. The typed setters validate their Lua value type (Int
+requires a finite integral number, Float a finite number, Bool a boolean,
+String a string), call the matching `SetVariable*` method behind `pcall`, and return
+`true, method` or `false, reason`. `DBH.Game.SetGlobal` keeps the older
+value-dispatched setter shape; `DBH.GlobalVariable` is the int-only historical
+reader, while `DBH.SetGlobalVariable` is the historical setter alias. They
+refuse calls during mod load and each surface logs one warning per session.
+Int/bool behavior matches the older global wrappers; float and string support is
+mapped but not live-verified on the target build. New code should prefer these
+named globals or `DBH.Game.Vars` (S12.2) over the observed-owner heuristics.
 
 ---
 
 ## 3. `DBH.Audio`
+
+Core operations are the filter/mute switch, post subscription and ownership
+cleanup. Tuning/policy/discovery knobs (`SetNativePolicy`, custom event lists,
+`HashName`, `GetRecentPosts`, `GetStats`) are **advanced/experimental** and
+documented here for diagnostics rather than expanded into new public wrappers.
 
 ### 3.1 Native hook and filters
 
@@ -426,7 +475,8 @@ plugin, and the mod hands it strings. `channel` is a free-form name of 1..63
 bytes without NUL, so several plugins can share the event; `text` is up to
 64 KiB of bytes, passed through unchanged (UTF-8 by convention, embedded NULs
 allowed). The plugin receives `DBH_EVENT_MOD_MESSAGE` with a `DBH_ModMessage`
-that also names the sending mod (`DBH._loading`, `""` outside a mod).
+that also names the sending mod (loader-owned current mod; `DBH.GetCurrentMod()`,
+`""` outside a mod).
 
 Delivery is synchronous on the calling (game) thread. `Send` returns `true` once
 at least one plugin received it, otherwise `false` plus a reason: no plugin
@@ -436,12 +486,15 @@ and return; see [`hooks.md`](hooks.md) S7.2.
 
 ---
 
-## 11. `DBH.Nav` (demo build only)
+## 11. `DBH.Dev.Nav` (demo/diagnostic only)
+
+`DBH.Dev.Nav` is demo/diagnostic surface with unresolved retail anchors. The old
+`DBH.Nav` name is kept only as a deprecated compatibility alias.
 
 ```lua
-DBH.Nav.Available()  -- true when enabled, resolved for this build, and not
-                     -- switched off after an engine fault
-DBH.Nav.FindPath(sx, sy, sz, ex, ey, ez [, profile])
+DBH.Dev.Nav.Available()  -- true when enabled, resolved for this build, and not
+                         -- switched off after an engine fault
+DBH.Dev.Nav.FindPath(sx, sy, sz, ex, ey, ez [, profile])
   -- -> { status = n, length = metres, ms = engine solve time,
   --      points = { {x, y, z}, ... } }   or nil, reason
 ```
@@ -498,7 +551,7 @@ optional hooks still depend on their anchors and switches (`no_mods`,
 `audio_hook`, `seq_patch`). With CppCall disabled the read-only core has no
 source and returns empty state.
 
-### 12.1 `DBH.Game.Flow` (and legacy `DBH.Game` accessors)
+### 12.1 `DBH.Game.Flow` and lifecycle events
 
 ```lua
 DBH.Game.Flow.GetState()       -- fresh snapshot table (copy)
@@ -506,14 +559,18 @@ DBH.Game.Flow.GetSceneName()   -- live scene label, e.g. "0301C Police Works"; n
 DBH.Game.Flow.GetChapterId()   -- live label when known, else the last save-path chapter
 DBH.Game.Flow.GetCheckpoint()  -- last saved checkpoint, e.g. "05C START SHELTER"
 DBH.Game.Flow.IsSceneActive()  -- SceneStart/End
-DBH.Game.Flow.OnEvent(fn)      -- lifecycle event subscription
+
+-- Canonical lifecycle event subscription:
+DBH.Game.OnEvent(fn)
 ```
 
-`DBH.Flow` is a shortcut for the same table. The old names remain on
-`DBH.Game` as compatibility aliases: `GetState`, `GetSceneName`, `GetChapterId`,
-`GetCheckpoint`, `IsSceneActive`, `OnEvent`, plus `IsScanMode()` and `IsPaused()`
-(which read the snapshot directly; `Flow` has no separate wrapper). All of them
-read a snapshot parsed once per engine frame, with no engine call.
+`DBH.Game.Flow` is the canonical read-only flow state. `DBH.Game` also keeps
+`IsScanMode()` and `IsPaused()` as state accessors. `DBH.Flow`,
+`DBH.Game.Flow.OnEvent`, and the old `DBH.Game.GetState`/`GetSceneName`/
+`GetChapterId`/`GetCheckpoint`/`IsSceneActive` names are deprecated compatibility
+aliases; existing mods keep working. All of them read a snapshot parsed once per
+engine frame, with no engine call. Chapter loading (`LoadChapter`/`GetChapters`)
+is intentionally not part of the surface.
 
 Snapshot keys: `chapter`, `checkpoint`, `scene` (nil when unset),
 `scene_active` (boolean), `scan` (boolean), `paused` (boolean), `subscene`
@@ -540,17 +597,11 @@ off the events, not off the scene string alone.
 
 ### 12.2 `DBH.Game.Vars`
 
-GUID-keyed access to `GC_VARIABLE_CONTAINER`, the service the game's own scripts
-use for relationship and deviance values. This is a different store from
-`GS_GLOBAL_VARIABLES` (`DBH.GlobalVariable` / `DBH.SetGlobalVariable`, S2.3):
-that one is keyed by human-readable names and only has int/bool setters, while
-`GC_VARIABLE_CONTAINER` is keyed by `(GUID, object)` and supports float, int,
-bool and string.
-
-The GUIDs and holder-object names are identifiers taken from the shipped
-relation/deviance scripts. They are facts needed for interoperability, not
-script source, so DBHook ships them as constants instead of discovering them at
-runtime.
+Generic typed access to `GC_VARIABLE_CONTAINER`, keyed by `(GUID, object)`. This
+is a different store from `GS_GLOBAL_VARIABLES` (`DBH.Game.GetGlobal*` /
+`DBH.Game.SetGlobal*`, S2.3): that one is keyed by human-readable names, while
+`GC_VARIABLE_CONTAINER` is keyed by GUID plus holder object and supports float,
+int, bool and string.
 
 ```lua
 DBH.Game.Vars.GetFloat(guid, obj)
@@ -572,35 +623,25 @@ take `(guid, obj)` while setters take `(guid, value, obj)`; the wrappers keep
 the `(guid, obj, value)` order shown above. Setters return `true`, or
 `false, reason`.
 
-Named relationships, backed by the eight-script registry:
-
-```lua
-DBH.Game.Vars.RelationIds()          -- sorted ids
-DBH.Game.Vars.GetRelation(id)        -- score float
-DBH.Game.Vars.SetRelation(id, value) -- score + previous-score threshold
-DBH.Game.Vars.AddRelation(id, delta) -- read-modify-write
-DBH.Game.Vars.GetRelationInfo(id)    -- { id, score, threshold, tier, flag }
-DBH.Game.Vars.GetEntry(id)           -- raw GUID/object entry copy
-DBH.Game.Vars.Entries                -- the registry table itself
-```
-
-Ids: `connor_hank`, `connor_amanda`, `connor_deviance`, `kara_alice`,
-`kara_luther`, `markus_josh`, `markus_north`, `markus_simon`; short aliases
-`hank`, `amanda`, `deviance`, `alice`, `luther`, `josh`, `north`, `simon`.
-
-Every relationship score lives on `GO_15d77ed32e94a855`. The per-character
-threshold/tier holder and the shared bool holder (`GO_9494ac0ff3da2456`) are
-recorded in `DBH.Game.Vars.Entries`. `SetRelation` also writes the threshold
-variable that the scripts use for their UI delta. The dynamic `game_object`
-mirror (`d30194a5-ba08-4495-a382-890c6c04378a`) and the shared bookkeeping ints
-and strings are not writable through this surface because their object is not
+`DBH.Game.Vars` stays generic and carries no game-specific relationship
+policy. Named relationships (the eight-script registry: `connor_hank`,
+`connor_amanda`, `connor_deviance`, `kara_alice`, `kara_luther`, `markus_josh`,
+`markus_north`, `markus_simon`, plus short aliases) are available through the
+optional helper [`mods/relations.lua.off`](../mods/relations.lua.off): rename
+it to `relations.lua` to define `DBH.Game.Relations` with `Entries`,
+`RelationIds`, `GetEntry`, `GetRelation`, `SetRelation`, `AddRelation` and
+`GetRelationInfo`; unloading removes it again. Those helpers use the generic
+`Vars` calls underneath. Every relationship score lives on
+`GO_15d77ed32e94a855`; the per-character threshold/tier holder and shared bool
+holder (`GO_9494ac0ff3da2456`) are recorded in the helper's `Entries`. The
+dynamic `game_object` mirror (`d30194a5-ba08-4495-a382-890c6c04378a`) and shared
+bookkeeping ints/strings are not writable because their object is not
 statically addressable.
 
-Writes are verified live (score round-trip `25 -> -1 -> 25`, threshold
-mirrored). They are safe during gameplay and from the pause menu, but should
-not be issued while a chapter or scene is loading: the engine rebuilds the
-variable container during that transition, and a write that lands inside it can
-fault (or be dropped). Reads are safe at any time after the first frame.
+Writes to variables are safe during gameplay and from the pause menu, but
+should not be issued while a chapter or scene is loading: the engine rebuilds
+the variable container during that transition, and a write that lands inside it
+can fault (or be dropped). Reads are safe at any time after the first frame.
 
 `DBH.Game.Vars` resolves the container and holder globals lazily on each call,
 so the first call works as soon as the `QDScript.GO_*` globals exist. It must
@@ -621,9 +662,10 @@ DBH.Game.Camera.GetCamFOV()
 DBH.Game.Camera.GetCameraPosition()
 DBH.Game.Camera.GetCameraBehavior()
 DBH.Game.Camera.SetBehavior(index)
-DBH.Game.Camera.SetFreeCam(enabled)   -- experimental; no-op (parked 2026-10-26)
-DBH.Game.Camera.IsFreeCam()           -- last successful command
 ```
+
+`SetFreeCam`/`IsFreeCam` are **not** part of `DBH.Game.Camera`. The parked
+experimental commands live under `DBH.Dev.Camera` (see below).
 
 The 4003 viewport and the 4204 director are separate objects. The shipped
 options script resolves the director with `opts:GetCameraDirector(1)`, but a
@@ -633,59 +675,49 @@ id=-5`; director identity `nil/nil/nil`). The 0.12.3 gate accepted it and
 `ViewportGetCamFOV` faulted at `exe+0x857de5` (read `0x19c`). The wrapper now
 validates the gameplay identity pair and caches it per frame: `view` must be
 type 4003 / id -1, and `dir` must be type 4204 with a non-empty name
-(`CameraDirector_1`). `IsReady()` returns that validated result, and every
-viewport method and `SetFreeCam` require it. The viewport methods are **not**
-covered by the `CppCall` fault guard: a missing camera context faults at
-`exe+0x84130d` (freecam, read `0x1f0`) or `exe+0x857de5` (FOV, read `0x19c`),
-and `pcall` cannot catch it. Do not call them directly; use the
-`DBH.Game.Camera` methods, which resolve and validate the pair first. Set
-methods return `false, reason` when called during mod load. `IsFreeCam()`
-reports the last successful command, not a live engine read, and there is no
-automatic disable on scene changes.
+(`CameraDirector_1`). The wrapper compares against named constants
+`CAM_VIEW_TYPE=4003`, `CAM_VIEW_ID=-1`, `CAM_DIRECTOR_TYPE=4204`, matching the
+mapped `DISPLAY`/`CAMERA_DIRECTOR` identities in `docs/com-instance-methods.md`.
+`IsReady()` returns that validated result, and every viewport method requires
+it. The viewport methods are **not** covered by the `CppCall` fault guard: a
+missing camera context faults at `exe+0x84130d` (freecam, read `0x1f0`) or
+`exe+0x857de5` (FOV, read `0x19c`), and `pcall` cannot catch it. Do not call
+them directly; use the `DBH.Game.Camera` methods, which resolve and validate the
+pair first. Set methods return `false, reason` when called during mod load.
 
-**Parked (2026-10-26).** A bounded live experiment called
-`ViewportMakeFreeCam(1, GetCameraBehavior())` 15 times on the validated
-gameplay pair: every call returned without a Lua error or fault, but
+**Experimental freecam under `DBH.Dev.Camera`.** `DBH.Game.Camera` is read-only;
+the parked freecam commands are `DBH.Dev.Camera.SetFreeCam(enabled)` and
+`DBH.Dev.Camera.IsFreeCam()`, using the same validation gate. A bounded live
+experiment called `ViewportMakeFreeCam(1, GetCameraBehavior())` 15 times on the
+validated gameplay pair: every call returned without a Lua error or fault, but
 `GetBehavior`/`GetCamFOV` were unchanged and there was no visual change. The
-path appears to be a photo/debug-camera context, not a gameplay toggle, so
-`Camera.SetFreeCam`/`IsFreeCam` are parked and inert. The shipped
+path appears to be a photo/debug-camera context, not a gameplay toggle, so the
+Dev commands remain parked/inert until proven live. The shipped
 `mods/freecam.lua` is a working memory-based freecam: it writes camera node
-fields directly through `DBH.Mem`, not through `SetFreeCam`. The read-only
+fields directly through `DBH.Mem`, not through these commands. The read-only
 camera API and `DBH.Input` remain supported.
 
 ---
 
-## 13. Planned surfaces
+## 13. Removed and deferred scope
 
-These are design notes, not shipped code. There is no `DBH.Dev` and no generic
-native-call escape hatch.
+There are no promised planned namespaces beyond the implemented surface above.
+The following were cut from the public/planned API because they need unsafe
+native state or would mirror engine methods 1:1:
 
-```lua
-DBH.Perf.GetCppCallCount()      -- planned
-DBH.Perf.GetModPollTimeMs()     -- planned
+- `DBH.Game.Choices` / `DBH.Game.QTE` — require native user-action/Mpar/timing
+  internals; no safe mapped state.
+- `DBH.Game.Flow.GetChapters` / `LoadChapter` — save-affecting chapter loading;
+  `Flow` is read-only.
+- `DBH.Game.Actors` (`GetLocal`, `SetNoclip`) — no proven tested operation yet.
+- `DBH.GameManager`, `DBH.Class(name)`, `DBH.Settings` — broad facades are not
+  promised; targeted helpers can be added later only if they earn their place.
+- `DBH.Perf.GetCppCallCount` / `GetModPollTimeMs` — not implemented.
 
-DBH.Game.Flow.GetChapters()     -- planned: needs native chapter selection
-DBH.Game.Flow.LoadChapter(id)   -- planned
-
-DBH.Game.Choices                -- planned: active choices and timers
-DBH.Game.Choices.GetActive()
-DBH.Game.Choices.SetTimer(seconds)
-
-DBH.Game.QTE                    -- planned: QTE state and timing
-DBH.Game.QTE.GetActive()
-DBH.Game.QTE.SetWindow(seconds)
-
-DBH.Game.Actors                 -- planned: local player/NPCs, noclip, teleport
-DBH.Game.Actors.GetLocal()
-DBH.Game.Actors.SetNoclip(true)
-```
-
-Also planned: `DBH.GameManager`, `DBH.Class(name)` and `DBH.Settings` (see
-[`status.md`](status.md) open item 2). The remaining read-only pieces
-(choice/QTE state) need the native user-action and Mpar objects, not a new
-`CppCall` getter. Chapter, checkpoint and save-path work belongs under `Flow`;
-camera, noclip and teleport belong under `Camera` / `Actors`; choice timers and
-QTEs belong under `Choices` / `QTE`.
+Use raw `CppCall`/mapped COM metatable methods only as an advanced escape hatch
+from `OnFrame`/event callbacks, not as a per-frame substitute for curated
+wrappers. `DBH.Dev` is implemented for diagnostics, experimental and legacy
+helpers.
 
 ---
 
@@ -694,6 +726,16 @@ QTEs belong under `Choices` / `QTE`.
 - **Layering:** read-only first, then one typed validated action per operation,
   then experimental or risky native operations behind `DBH.Dev` or plugin-only
   APIs - not in the public `DBH.Game` surface.
+- **Design rule:** a DBH wrapper earns its place only if it adds validation,
+  boot/object guards, per-frame caching, consistent failure returns, lifecycle
+  ownership/cleanup, events/hooks, a non-COM capability, or a stable
+  compatibility contract. Do not add wrappers just because a COM method exists.
+- **Compatibility:** old top-level owner helpers, `DBH.Flow`, legacy
+  `DBH.Game` getters, `DBH.Nav`, `DBH.GlobalVariable` (int-only alias of
+  `GetGlobalInt`)/`DBH.SetGlobalVariable` (alias of `SetGlobal`) and
+  `DBH.Game.Flow.OnEvent` remain functional aliases with the canonical names
+  documented above. New code should use the canonical names and `DBH.Dev` for
+  diagnostics.
 - **Write gating (open):** whether mutating `DBH.Game` calls need an explicit
   opt-in flag, or whether clear submodule names and documentation are enough.
 - **Mod-loader timing and the closed scan-mode report** are covered in

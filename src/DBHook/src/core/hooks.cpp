@@ -297,7 +297,7 @@ extern "C" int DetourCppCall(void* L) {
   const bool crash_diag = CrashDiagEnabled();
   const bool script_filter = AudioScriptFilterEnabled();
   // Owner tracking is not a diagnostic, but it is only needed once a mod asks
-  // for an owner: DBH.OwnerOf/GetVariable set the request flag, then this probe
+  // for an owner: DBH.Dev.OwnerOf/GetVariable set the request flag, then this probe
   // runs at a lower rate. A session that never reads owners skips it entirely.
   const bool owner_window = (n & kOwnerSampleMask) == 0;
   const bool in_mod = LuaBridgeInModCode();

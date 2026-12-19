@@ -533,7 +533,7 @@ void DiagProbeVarName(void* L) {
   }
 
   // Owner recording is the only part of this probe that must run for players:
-  // DBH.OwnerOf / GetVariable read that table. The census key, the 768-entry
+  // DBH.Dev.OwnerOf / GetVariable read that table. The census key, the 768-entry
   // linear scan and the discovery log are development-only, so keep them behind
   // the same gate as the rest of the census. This is the difference between a
   // few field updates and formatting a 192-byte key plus a full table scan on
@@ -591,7 +591,7 @@ void DiagProbeVarName(void* L) {
 #ifndef NDEBUG
 // Ground truth for the read path: after the trampoline, the arguments are still
 // on the stack under the results, so the engine's *own* read of a variable can
-// be logged. Whatever `DBH.GetVariable` later returns for a name can then be
+// be logged. Whatever `DBH.Dev.GetVariable` later returns for a name can then be
 // checked against what the game itself saw for it in the same frame.
 constexpr int kMaxCppRetLines = 1024;
 constexpr std::uint32_t kMaxCppRetChangesPerKey = 16;

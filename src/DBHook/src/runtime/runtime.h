@@ -67,7 +67,7 @@ struct Runtime {
   std::uintptr_t ui_handler_call = 0;
   std::uintptr_t ui_movie_bridge_vtable = 0;  // address of the vtable
 
-  // Navmesh route query (lua/lua_nav.cpp). Optional: DBH.Nav.FindPath is
+  // Navmesh route query (lua/lua_nav.cpp). Optional: DBH.Dev.Nav.FindPath is
   // available only when all five resolve.
   std::uintptr_t nav_ai_core_service = 0;  // address of the global, not its value
   std::uintptr_t nav_project = 0;

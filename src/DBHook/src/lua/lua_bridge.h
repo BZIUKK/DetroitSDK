@@ -46,8 +46,8 @@ void LuaBridgeOnFrameSourceDisabled();
 // recovered as a Lua error (a mod issued it) or must be left to the game.
 bool LuaBridgeInModCode();
 
-// True once a mod has asked for an owner-aware helper (DBH.OwnerOf,
-// GetVariable, HasVariable, SetVariable, or OwnerFor). The CppCall detour uses
+// True once a mod has asked for an owner-aware helper (DBH.Dev.OwnerOf,
+// GetVariable, HasVariable, SetVariable, or Handle/OwnerFor). The CppCall detour uses
 // this to skip the 1-in-8 owner probe for sessions that never read owners.
 bool LuaBridgeOwnerTrackingRequested();
 

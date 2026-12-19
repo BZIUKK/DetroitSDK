@@ -98,7 +98,7 @@ bool ResolveRuntime(std::uintptr_t base, const dbhsdk::TargetVersion& tv, Runtim
   // Optional: UI movie events. Unresolved only leaves DBH_CAP_UI_EVENTS unset.
   rt.ui_handler_call = Resolve(rt, tv.ui_handler_call, "ui handler call");
   rt.ui_movie_bridge_vtable = Resolve(rt, tv.ui_movie_bridge_vtable, "ui movie bridge vtable");
-  // Optional: navmesh route query. Unresolved only leaves DBH.Nav unavailable.
+  // Optional: navmesh route query. Unresolved only leaves DBH.Dev.Nav unavailable.
   rt.nav_ai_core_service = Resolve(rt, tv.nav_ai_core_service, "nav ai core service");
   rt.nav_project = Resolve(rt, tv.nav_project, "nav project");
   rt.nav_path_init = Resolve(rt, tv.nav_path_init, "nav path init");

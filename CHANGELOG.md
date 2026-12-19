@@ -5,6 +5,28 @@ Version history, newest first. Current state and open work live in
 
 ## Releases
 
+- **0.14.16** \- **DBH namespace trim and typed named-global helpers.** The
+  public `DBH` surface is narrowed to a curated safety/lifecycle layer. Broad
+  planned facades (`DBH.GameManager`, `DBH.Class(name)`, `DBH.Settings`,
+  `DBH.Game.Choices`, `DBH.Game.QTE`, chapter loading) are removed from the
+  planned API and docs. Observed-owner diagnostics (`Handle`, `OwnerFor`,
+  `OwnerOf`, `GetVariable`, `SetVariable`, `HasVariable`, owner tables) move
+  under `DBH.Dev` with top-level compatibility aliases; nav moves to
+  `DBH.Dev.Nav` with a `DBH.Nav` alias; experimental freecam moves to
+  `DBH.Dev.Camera` and is removed from `DBH.Game.Camera`. New read-only
+  accessors `DBH.GetFrame()`, `DBH.IsBooting()` and `DBH.GetCurrentMod()`
+  replace mod access to private underscore fields. Named owner-less globals
+  get explicit typed getters/setters under `DBH.Game`
+  (`GetGlobalInt/Bool/Float/String`, `SetGlobalInt/Bool/Float/String` plus
+  value-dispatched `SetGlobal`); the old generic read fallback is gone and
+  `DBH.GlobalVariable`/`DBH.SetGlobalVariable` remain aliases. Relationship
+  helpers leave core `DBH.Game.Vars` for the optional
+  `mods/relations.lua.off` helper. `DBH.Game.Flow`/`OnEvent` are canonical,
+  with legacy aliases kept. `DBH.version` now calls the native version binding
+  and exposes the version string as documented instead of the function itself.
+  Docs, active mods and stale source comments are updated; the Lua syntax check
+  now also runs a small `boot.lua` API harness.
+
 - **0.14.15** — **Event/guard audit hardening and unwind metadata for the
   assembly hook thunks.** The three `thunks.S` hooks now carry unwind metadata
   so stack walkers can unwind through them. `ui_subst` uses one shared startup

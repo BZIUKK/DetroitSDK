@@ -53,7 +53,7 @@ std::uint64_t SeqPatchAppliedCount();
 // Number of registered rules (ini + all mods), for the install log and stats.
 std::size_t SeqPatchRuleCount();
 
-// Rule registration. `owner` is the loading mod's name (`DBH._loading`), or
+// Rule registration. `owner` is the loading mod's name (`DBH.GetCurrentMod()`), or
 // "ini" for `seq_subst`; calls outside a mod (empty owner) are owned by the
 // reserved "<console>" name. Owners of 128 bytes or more are rejected so unload
 // can match every rule exactly. A pattern rule rewrites every matching run of bytes in

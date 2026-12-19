@@ -2,9 +2,10 @@
 -- Connor's deviance score.
 --
 -- Language comes from QDR.GameManager, the same getters the game's own scripts
--- use. Deviance comes from DBH.Game.Vars.GetRelation('deviance'), the
--- GUID-keyed relationship store. Both are read on a timer and logged only when
--- a value changes, so the log stays readable while the menu is open.
+-- use. Deviance comes from DBH.Game.Relations.GetRelation('deviance') when the
+-- optional relations helper is loaded, otherwise from the generic GUID-keyed
+-- Vars store. Both are read on a timer and logged only when a value changes,
+-- so the log stays readable while the menu is open.
 --
 -- Run it, change GUI / voice / subtitle language in the menu, then start the
 -- chapter. The log will show which getter follows which option and when
@@ -46,17 +47,23 @@ local function lang_text()
 end
 
 local function global_bool(name)
-  if type(DBH.GlobalVariable) ~= 'function' then return 'no-api' end
-  local ok, v = pcall(DBH.GlobalVariable, name)
+  local get_global = DBH.Game and DBH.Game.GetGlobalBool
+  if type(get_global) ~= 'function' then return 'no-api' end
+  local ok, v = pcall(get_global, name)
   if not ok then return 'ERR:' .. tostring(v) end
   return fmt(v)
 end
 
 local function deviance_text()
   local score = 'no-vars'
-  if type(DBH.Game) == 'table' and type(DBH.Game.Vars) == 'table'
-      and type(DBH.Game.Vars.GetRelation) == 'function' then
-    local ok, v = pcall(DBH.Game.Vars.GetRelation, 'deviance')
+  local rel = DBH.Game and DBH.Game.Relations
+  if type(rel) == 'table' and type(rel.GetRelation) == 'function' then
+    local ok, v = pcall(rel.GetRelation, 'deviance')
+    score = ok and fmt(v) or ('ERR:' .. tostring(v))
+  elseif type(DBH.Game) == 'table' and type(DBH.Game.Vars) == 'table'
+      and type(DBH.Game.Vars.GetFloat) == 'function' then
+    local ok, v = pcall(DBH.Game.Vars.GetFloat,
+      '07695043-4041-4776-9e8b-150918b91ce9', 'GO_15d77ed32e94a855')
     score = ok and fmt(v) or ('ERR:' .. tostring(v))
   end
   return 'deviance=' .. score .. ' isDeviant=' .. global_bool('bIsDeviant')

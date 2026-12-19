@@ -156,7 +156,8 @@ local function writes_allowed(now)
   end
   -- Only enforce SceneStart/End once it has been seen true: a scene that never
   -- calls SceneStart must not silently disable the restore.
-  if scene_active_seen and DBH.Game.IsSceneActive and not DBH.Game.IsSceneActive() then
+  local is_active = (FLOW and FLOW.IsSceneActive) or DBH.Game.IsSceneActive
+  if scene_active_seen and is_active and not is_active() then
     return false
   end
   if now - last_write < SETTLE_FRAMES then
@@ -338,7 +339,7 @@ if DBH.Game and DBH.Game.OnEvent then
        kind == "subscene_start" or kind == "subscene_end" or
        kind == "pause_start" or kind == "pause_end" or
        kind == "chapter" or kind == "checkpoint" then
-      settle_until = (DBH._frame or 0) + SETTLE_FRAMES
+      settle_until = (DBH.GetFrame() or 0) + SETTLE_FRAMES
       -- A checkpoint restore rebuilds the container without changing the scene
       -- label, so on_scene_change's label-diff reset never runs for it. Re-arm
       -- the failure latches here as well; otherwise one dropped write keeps the
@@ -361,8 +362,9 @@ DBH.OnFrame(function()
   if ticks % READ_POLL_FRAMES ~= 0 then
     return
   end
-  local now = DBH._frame or ticks
-  if DBH.Game.IsSceneActive and DBH.Game.IsSceneActive() then
+  local now = DBH.GetFrame() or ticks
+  local is_active = (FLOW and FLOW.IsSceneActive) or DBH.Game.IsSceneActive
+  if is_active and is_active() then
     scene_active_seen = true
   end
 
