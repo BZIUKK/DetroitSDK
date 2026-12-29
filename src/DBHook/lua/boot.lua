@@ -303,16 +303,27 @@ local input_vk = {
 }
 for i = 1, 12 do input_vk['F' .. i] = 0x6F + i end
 for i = 0, 9 do input_vk['NUMPAD' .. i] = 0x60 + i end
+local input_vk_cache = {}
 local function input_vk_of(name)
   if type(name) == 'number' then return name end
   if type(name) ~= 'string' then return nil end
+  local cached = input_vk_cache[name]
+  if cached ~= nil then return cached or nil end
   local u = name:upper()
-  if input_vk[u] then return input_vk[u] end
-  if #u == 1 then
-    local b = u:byte()
-    if (b >= 48 and b <= 57) or (b >= 65 and b <= 90) then return b end
+  local v = input_vk[u]
+  if not v then
+    if #u == 1 then
+      local b = u:byte()
+      if (b >= 48 and b <= 57) or (b >= 65 and b <= 90) then v = b end
+    end
+    if not v then v = tonumber(u) end
   end
-  return tonumber(u)
+  if v == nil then
+    input_vk_cache[name] = false
+    return nil
+  end
+  input_vk_cache[name] = v
+  return v
 end
 function I.IsKeyDown(name)
   local v = input_vk_of(name)
