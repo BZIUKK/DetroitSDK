@@ -64,7 +64,7 @@ whole run in one read. This is why an 8-byte dead-id rule is safe here even
 though the same id also occurs in an expression-definition bank
 (`BigFile_PC.dat` 0x23a603b).
 
-Limits: 16 rules per session, 256 bytes per `from`/`to` pattern. Rules are
+Limits: 512 rules per session (shared by all mods and the ini), 256 bytes per `from`/`to` pattern. Rules are
 immutable snapshots read lock-free by the loader threads; changing the set
 builds a new snapshot and publishes it with one release store. The previous
 snapshot is freed once the last in-flight reader releases it.

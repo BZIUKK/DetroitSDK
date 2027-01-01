@@ -9,6 +9,15 @@
 
 namespace {
 void FakeSeqHandler(void*, void*) {}
+
+// The engine's read: fills dst (here with zeros) and advances the cursor.
+void FakeRead(void* stream, void* dst, unsigned n) {
+  std::uint32_t pos = 0;
+  std::memcpy(&pos, static_cast<std::uint8_t*>(stream) + 0x28, sizeof(pos));
+  std::memset(dst, 0, n);
+  pos += n;
+  std::memcpy(static_cast<std::uint8_t*>(stream) + 0x28, &pos, sizeof(pos));
+}
 }  // namespace
 
 void RunSeqPatchTests() {
@@ -97,4 +106,47 @@ void RunSeqPatchTests() {
   CHECK_EQ(ring[1], std::uint8_t{0xAD});
   CHECK_EQ(SequenceReleaseOwner("ring-clamp"), std::size_t{1});
   *trampoline = saved_trampoline;
+
+  // The read path with many rules across many streams, in
+  // small reads: only the named stream changes, at the ruled offsets, and
+  // overlapping rules apply in registration order.
+  FakeStream reader;
+  const std::uint32_t big = 4096;
+  std::memcpy(reader.bytes + 0x00, &big, sizeof(big));
+  for (std::uint32_t i = 0; i < 100; ++i) {
+    const std::uint8_t a = 0, b = static_cast<std::uint8_t>(i + 1);
+    CHECK(SequenceAddOffset(big, i * 40 + 3, &a, &b, 1, "many"));
+    // Streams on both sides of the one read, so its run is not the first.
+    CHECK(SequenceAddOffset(i < 50 ? big - 50 + i : big - 49 + i, 0, &a, &b, 1, "many"));
+  }
+  const std::uint8_t one = 1, seven = 7;
+  CHECK(SequenceAddOffset(big, 3, &one, &seven, 1, "many"));
+  void** const read_slot = SeqReadTrampolineSlot();
+  void* const saved_read = *read_slot;
+  *read_slot = reinterpret_cast<void*>(&FakeRead);
+  std::uint8_t out[4096];
+  for (std::uint32_t at = 0; at < big; at += 4) SeqReadDetourBody(&reader, out + at, 4);
+  std::size_t wrong = 0;
+  for (std::uint32_t i = 0; i < big; ++i) {
+    const bool ruled = i % 40 == 3 && i / 40 < 100;
+    const std::uint8_t want = !ruled ? 0 : i == 3 ? 7 : static_cast<std::uint8_t>(i / 40 + 1);
+    if (out[i] != want) ++wrong;
+  }
+  CHECK_EQ(wrong, std::size_t{0});
+  const std::uint32_t other = 5000, start = 0;
+  std::memcpy(reader.bytes + 0x00, &other, sizeof(other));
+  std::memcpy(reader.bytes + 0x28, &start, sizeof(start));
+  SeqReadDetourBody(&reader, out, 64);
+  CHECK_EQ(out[3], std::uint8_t{0});
+  *read_slot = saved_read;
+  CHECK_EQ(SequenceReleaseOwner("many"), std::size_t{201});
+
+  // The table refuses the rule past its limit.
+  while (SeqPatchRuleCount() < kMaxSequenceRules) {
+    if (!SequenceAddOffset(100, 0, from, to, sizeof(from), "fill")) break;
+  }
+  CHECK_EQ(SeqPatchRuleCount(), kMaxSequenceRules);
+  CHECK(!SequenceAddOffset(100, 0, from, to, sizeof(from), "fill"));
+  SequenceReleaseOwner("fill");
+  CHECK_EQ(SeqPatchRuleCount(), base);
 }

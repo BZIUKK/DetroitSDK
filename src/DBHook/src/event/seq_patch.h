@@ -33,6 +33,9 @@ namespace dbh {
 // Maximum byte length of one rule's `from` and `to` patterns.
 constexpr std::size_t kMaxSequenceRuleBytes = 256;
 
+// Maximum number of rules, ini and all mods together.
+constexpr std::size_t kMaxSequenceRules = 512;
+
 // Install switch: `seq_patch` / `DBH_SEQ_PATCH` (default on). This is a kill
 // switch for the detours themselves, not a rule switch: with the detours
 // installed and no rules they cost only the trampoline call, and a mod can

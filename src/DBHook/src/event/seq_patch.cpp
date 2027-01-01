@@ -35,6 +35,7 @@
 
 #include "seq_patch.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -86,17 +87,43 @@ struct PatchRule {
   char owner[128];
 };
 
-constexpr int kMaxRules = 16;
-
 // Immutable snapshot the hot read detour reads lock-free. A change builds a new
 // table and publishes it with one release store. The shared_ptr keeps the old
 // table alive until the last in-flight reader releases it, so rule changes free
 // their memory instead of leaking one table per publish.
+//
+// Offset rules are indexed by stream: `streams` has one entry per stream size
+// (a handful even with hundreds of rules), pointing at its run in `spans`. A
+// read of any other stream costs only that short lookup, and the rules' own
+// bytes are touched only when a read overlaps one.
+struct OffsetSpan {
+  std::uint32_t stream_size;
+  std::uint32_t lo;  // [lo, hi): logical offsets the rule covers
+  std::uint32_t hi;
+  std::uint32_t rule;  // index into RuleTable::rules
+};
+
+struct StreamSpans {
+  std::uint32_t stream_size;
+  std::uint32_t first;
+  std::uint32_t count;
+};
+
 struct RuleTable {
-  int count;
-  int offset_count;
-  std::size_t max_pattern_size;
-  PatchRule rules[kMaxRules];
+  std::size_t max_pattern_size = 0;
+  std::vector<PatchRule> rules;       // in registration order
+  std::vector<OffsetSpan> spans;      // grouped by stream, registration order kept
+  std::vector<StreamSpans> streams;
+
+  bool empty() const { return rules.empty(); }
+
+  const StreamSpans* FindStream(std::uint32_t total) const {
+    if (total == 0) return nullptr;
+    for (const StreamSpans& st : streams) {
+      if (st.stream_size == total) return &st;
+    }
+    return nullptr;
+  }
 };
 
 using RuleTablePtr = std::shared_ptr<const RuleTable>;
@@ -180,34 +207,40 @@ bool PublishLocked() {
   std::shared_ptr<RuleTable> table;
   try {
     table = std::make_shared<RuleTable>();
+    table->rules = g_registry;
+    for (std::size_t i = 0; i < table->rules.size(); ++i) {
+      const PatchRule& rule = table->rules[i];
+      if (rule.stream_size == 0) {
+        table->max_pattern_size = std::max<std::size_t>(table->max_pattern_size, rule.size);
+      } else {
+        table->spans.push_back({rule.stream_size, rule.stream_offset,
+                                rule.stream_offset + rule.size, static_cast<std::uint32_t>(i)});
+      }
+    }
+    // Stable: overlapping rules of one stream keep applying in the order they
+    // were registered.
+    std::stable_sort(table->spans.begin(), table->spans.end(),
+                     [](const OffsetSpan& x, const OffsetSpan& y) {
+                       return x.stream_size < y.stream_size;
+                     });
+    for (std::size_t i = 0; i < table->spans.size(); ++i) {
+      const std::uint32_t size = table->spans[i].stream_size;
+      if (table->streams.empty() || table->streams.back().stream_size != size) {
+        table->streams.push_back({size, static_cast<std::uint32_t>(i), 0});
+      }
+      ++table->streams.back().count;
+    }
   } catch (const std::bad_alloc&) {
     LogWarn("seq_patch: out of memory publishing %zu rule(s); keeping the previous table.",
             g_registry.size());
     return false;
-  }
-  const std::size_t wanted = g_registry.size();
-  const std::size_t limit = static_cast<std::size_t>(kMaxRules);
-  const int count = static_cast<int>(wanted < limit ? wanted : limit);
-  table->count = count;
-  table->offset_count = 0;
-  table->max_pattern_size = 0;
-  for (int i = 0; i < count; ++i) {
-    const PatchRule& rule = g_registry[static_cast<std::size_t>(i)];
-    table->rules[i] = rule;
-    if (rule.stream_size == 0) {
-      if (rule.size > table->max_pattern_size) {
-        table->max_pattern_size = rule.size;
-      }
-    } else {
-      ++table->offset_count;
-    }
   }
   std::atomic_store_explicit(&g_table, RuleTablePtr(table), std::memory_order_release);
   return true;
 }
 
 bool AddRuleLocked(const PatchRule& rule) {
-  if (g_registry.size() >= static_cast<std::size_t>(kMaxRules)) return false;
+  if (g_registry.size() >= kMaxSequenceRules) return false;
   try {
     g_registry.push_back(rule);
   } catch (const std::bad_alloc&) {
@@ -250,7 +283,8 @@ void ParseIniLocked() {
         if (AddRuleLocked(rule)) {
           ++added;
         } else {
-          LogWarn("seq_patch: seq_subst rule ignored; the rule table is full (%d).", kMaxRules);
+          LogWarn("seq_patch: seq_subst rule ignored; the rule table is full (%zu).",
+                  kMaxSequenceRules);
         }
       } else {
         LogWarn("seq_patch: malformed seq_subst rule ignored (want from=to hex bytes).");
@@ -302,8 +336,8 @@ bool SequenceAddPattern(const std::uint8_t* from, const std::uint8_t* to, std::s
     added = AddRuleLocked(rule);
   }
   if (!added) {
-    LogWarn("seq_patch: pattern rule from '%s' refused; the rule table is full (%d) or memory is exhausted.",
-            rule.owner, kMaxRules);
+    LogWarn("seq_patch: pattern rule from '%s' refused; the rule table is full (%zu) or memory is exhausted.",
+            rule.owner, kMaxSequenceRules);
     return false;
   }
   LogInfo("seq_patch: pattern rule (%u byte(s)) added by '%s'.", rule.size, rule.owner);
@@ -324,8 +358,8 @@ bool SequenceAddOffset(std::uint32_t stream_size, std::uint32_t offset,
     added = AddRuleLocked(rule);
   }
   if (!added) {
-    LogWarn("seq_patch: offset rule from '%s' refused; the rule table is full (%d) or memory is exhausted.",
-            rule.owner, kMaxRules);
+    LogWarn("seq_patch: offset rule from '%s' refused; the rule table is full (%zu) or memory is exhausted.",
+            rule.owner, kMaxSequenceRules);
     return false;
   }
   LogInfo("seq_patch: offset rule (%u byte(s) at 0x%x in a %u-byte stream) added by '%s'.",
@@ -382,17 +416,20 @@ namespace {
 std::size_t PatchLogicalWindow(const RuleTable* table, std::uint8_t* buf,
                                std::uint32_t pos_base, std::size_t len,
                                std::uint32_t total) {
-  if (buf == nullptr || len == 0 || total == 0) return 0;
+  if (buf == nullptr || len == 0) return 0;
+  const StreamSpans* const stream = table->FindStream(total);
+  if (stream == nullptr) return 0;
   const std::uint64_t base = pos_base;
   const std::uint64_t end = base + len;
   std::size_t n = 0;
-  for (int i = 0; i < table->count; ++i) {
-    const PatchRule& r = table->rules[i];
-    if (r.stream_size == 0 || r.stream_size != total) continue;
-    const std::uint64_t rule_lo = r.stream_offset;
-    const std::uint64_t rule_hi = rule_lo + r.size;
+  for (std::uint32_t i = 0; i < stream->count; ++i) {
+    const OffsetSpan& span = table->spans[stream->first + i];
+    const std::uint64_t rule_lo = span.lo;
+    const std::uint64_t rule_hi = span.hi;
     const std::uint64_t lo = base > rule_lo ? base : rule_lo;
     const std::uint64_t hi = end < rule_hi ? end : rule_hi;
+    if (lo >= hi) continue;
+    const PatchRule& r = table->rules[span.rule];
     for (std::uint64_t L = lo; L < hi; ++L) {
       std::uint8_t* p = buf + static_cast<std::size_t>(L - base);
       const std::size_t k = static_cast<std::size_t>(L - rule_lo);
@@ -412,7 +449,9 @@ std::size_t CommittedRun(std::uintptr_t addr, std::size_t want);
 std::size_t PatchRingOffsets(const RuleTable* table, std::uint8_t* ring,
                              std::uint32_t count, std::uint32_t total,
                              std::uint32_t pos, std::uint32_t ahead) {
-  if (ring == nullptr || count == 0 || ahead == 0 || total == 0) return 0;
+  if (ring == nullptr || count == 0 || ahead == 0) return 0;
+  const StreamSpans* const stream = table->FindStream(total);
+  if (stream == nullptr) return 0;
   // Validate the whole ring window before writing: the header promises full
   // commit validation, and a malformed stream must not let an offset rule
   // write through a bad base. The handler path is rare, so the extra
@@ -421,13 +460,14 @@ std::size_t PatchRingOffsets(const RuleTable* table, std::uint8_t* ring,
   const std::uint64_t base = pos;
   const std::uint64_t end = base + ahead;
   std::size_t n = 0;
-  for (int i = 0; i < table->count; ++i) {
-    const PatchRule& r = table->rules[i];
-    if (r.stream_size == 0 || r.stream_size != total) continue;
-    const std::uint64_t rule_lo = r.stream_offset;
-    const std::uint64_t rule_hi = rule_lo + r.size;
+  for (std::uint32_t i = 0; i < stream->count; ++i) {
+    const OffsetSpan& span = table->spans[stream->first + i];
+    const std::uint64_t rule_lo = span.lo;
+    const std::uint64_t rule_hi = span.hi;
     const std::uint64_t lo = base > rule_lo ? base : rule_lo;
     const std::uint64_t hi = end < rule_hi ? end : rule_hi;
+    if (lo >= hi) continue;
+    const PatchRule& r = table->rules[span.rule];
     for (std::uint64_t L = lo; L < hi; ++L) {
       std::uint8_t* p = ring + static_cast<std::size_t>(L % count);
       const std::size_t k = static_cast<std::size_t>(L - rule_lo);
@@ -444,8 +484,7 @@ std::size_t PatchRingOffsets(const RuleTable* table, std::uint8_t* ring,
 // rewrites. Lock-free: reads the immutable snapshot published by PublishLocked.
 std::size_t PatchBuffer(const RuleTable* table, std::uint8_t* data, std::size_t size) {
   std::size_t n = 0;
-  for (int i = 0; i < table->count; ++i) {
-    const PatchRule& r = table->rules[i];
+  for (const PatchRule& r : table->rules) {
     const std::size_t m = r.size;
     if (r.stream_size != 0 || m == 0 || m > size) continue;
     std::uint8_t* p = data;
@@ -523,7 +562,7 @@ struct PatchBody {
 void RunHandlerPatch(void* ctx) {
   auto* b = static_cast<PatchBody*>(ctx);
   auto* s = static_cast<std::uint8_t*>(b->stream);
-  if (s == nullptr || b->table->count == 0) return;
+  if (s == nullptr || b->table->empty()) return;
   // Stream view at handler entry (decompiled layout, uint* stream): ring base
   // at +0x18, capacity +0x24, cursor +0x28, producer peer +0x30 (whose own
   // +0x28 is the fill/cursor). What the parser has available now is
@@ -580,7 +619,7 @@ void RunHandlerPatch(void* ctx) {
 
 void SeqPatchDetourBody(void* stream, void* target) {
   const RuleTablePtr table = LoadTable();
-  if (table && table->count != 0) {
+  if (table && !table->empty()) {
     PatchBody body{stream, table.get(), 0, 0};
     GuardRun(&RunHandlerPatch, &body);
     const std::uintptr_t stream_addr = reinterpret_cast<std::uintptr_t>(stream);
@@ -667,13 +706,17 @@ void SeqReadDetourBody(void* stream, void* dst, unsigned n) {
   const RuleTablePtr table = LoadTable();
   // Fast path: no rules, nothing to do — just call the original. This is also
   // the path a session with no SEQUENCE mods pays (~3 ns).
-  if (!table || table->count == 0) {
+  if (!table || table->empty()) {
     fn(stream, dst, n);
     return;
   }
-  // A single read smaller than every pattern rule cannot contain one, and with
-  // no offset rules there is nothing else to check.
-  if (table->offset_count == 0 && n < table->max_pattern_size) {
+  // Nothing can match when the read is too small for a pattern rule and no
+  // offset rule names this stream. The size is a direct load, like the cursor
+  // below.
+  std::uint32_t total = 0;
+  if (stream != nullptr && !table->streams.empty()) std::memcpy(&total, stream, sizeof(total));
+  const bool pattern_possible = table->max_pattern_size != 0 && n >= table->max_pattern_size;
+  if (!pattern_possible && table->FindStream(total) == nullptr) {
     fn(stream, dst, n);
     return;
   }

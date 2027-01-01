@@ -412,7 +412,7 @@ DBH.Sequence.Stats()                               -- { rules = n, applied = n }
   logical offset inside a stream whose total size equals `size`.
 - Both verify the `from` bytes before writing, so a size collision cannot
   corrupt another resource.
-- Limits: 16 rules per session, 256 bytes per pattern. Numbers are Lua 4-byte
+- Limits: 512 rules per session, 256 bytes per pattern. Numbers are Lua 4-byte
   floats; pass a string (`"0x54C5"`) for exact values above 2^24.
 - Rules are registered under the calling mod and released on unload/reload;
   `Clear()` releases the calling mod's rules immediately.
