@@ -19,6 +19,19 @@ Checks:
   4. Script API - `script_api.py` must see every static `CppCall` site and every
      call on a `GetCI` result in colon, local and dot form, with the receiver
      expression and the Lua-visible arity.
+  5. Sequence explain - synthetic block decoding (SCRIPT/SCPTCOND/LOADCONT) and,
+     when present, `out/police/seq_10168.bin` must decode 5 SCPTCOND records
+     and gate the THANKS choice with condition id 9b02d3a93db84d84.
+  6. Expression resolver - synthetic prefixed-record grammar with child
+     following, sibling-boundary checks and GUID annotation; when the archives
+     exist, resolve the real global node 9b02d3a93db84d84
+     (`(bHankHelpedInterrogation) == (false)`) and verify sequence node
+     f317e1d6f8d45d9d does not treat its following sibling as a child.
+  7. Refs - needle expansion (literal/id/GUID/numeric), chunk lookup helper and,
+     when archives exist, a bounded SCRIPT_COLLECTION scan returning chunk
+     metadata.
+  8. Lookup - synthetic filter/ambiguity/not-found checks plus a real
+     out/index.tsv round-trip (finding a row by its own tag/entry/chunk).
 """
 from __future__ import annotations
 
@@ -451,6 +464,344 @@ def check_script_api(luac, work, verbose):
     return []
 
 
+def check_explain(verbose, work):
+    """Sequence explain: synthetic grammar + real seq_10168 fixture."""
+    import struct
+    import sequence
+
+    failures = []
+    # Synthetic payload exercising marker order, SCRIPT header variant,
+    # LOADCONT, SCPTCOND count/ids, and inferred gating.
+    nsid = bytes.fromhex("0011223344556677")
+    condid = bytes.fromhex("8899aabbccddeeff")
+    buf = bytearray()
+    buf += b"LOADCONT" + struct.pack("<II", 2, 0)
+    name = b"SYNTH_TEST"
+    buf += b"SCRIPT  " + struct.pack("<III", 5, 20, len(name)) + name
+    buf += b"SCPTCOND" + struct.pack("<I", 2) + nsid + condid
+    buf += b"COM_CONT" + struct.pack("<II", 6, 0)
+    result = sequence.build_explain(
+        bytes(buf), "synthetic", None,
+        idx_path=os.path.join(work, "no_such.idx"), no_global=True)
+    kinds = [b["kind"] for b in result["timeline"]]
+    expected_kinds = ["LOADCONT", "SCRIPT", "SCPTCOND", "COM_CONT"]
+    if kinds != expected_kinds:
+        failures.append(("explain", "synthetic kinds %r != %r" %
+                         (kinds, expected_kinds)))
+    script = next((b for b in result["timeline"] if b["kind"] == "SCRIPT"), None)
+    if not script or script.get("script_name") != "SYNTH_TEST":
+        failures.append(("explain", "synthetic SCRIPT name not decoded: %r" %
+                         (script and script.get("script_name"))))
+    cond = next((b for b in result["timeline"]
+                 if b["kind"] == "SCPTCOND"), None)
+    if not cond or cond.get("condition_ids") != [condid.hex()]:
+        failures.append(("explain", "synthetic SCPTCOND ids wrong: %r" %
+                         (cond and cond.get("condition_ids"))))
+    short_cond = result["conditions"][0] if result.get("conditions") else {}
+    if short_cond.get("gating", {}).get("status") != "inferred":
+        failures.append(("explain", "synthetic gating not marked inferred"))
+    if short_cond.get("following_block", {}).get("kind") != "COM_CONT":
+        failures.append(("explain", "SCPTCOND following block not linked"))
+    if failures:
+        return failures
+
+    if not os.path.exists(THANKS_SEQ):
+        SKIPPED.append("explain")
+        if verbose:
+            print("    explain: synthetic ok; %s missing, real check skipped" % THANKS_SEQ)
+        return []
+    try:
+        with open(THANKS_SEQ, "rb") as fh:
+            data = fh.read()
+        idx = os.path.join(_REPO, "game", "BigFile_PC.idx")
+        table = None
+        try:
+            import symbols
+            table = symbols.ensure_cache()
+        except Exception:
+            table = None
+        real = sequence.build_explain(
+            data, os.path.basename(THANKS_SEQ), table,
+            idx_path=idx, no_global=not os.path.exists(idx))
+        scpt = [b for b in real["timeline"] if b["kind"] == "SCPTCOND"]
+        if len(scpt) != 5:
+            failures.append(("explain", "seq_10168 has %d SCPTCOND blocks, expected 5" %
+                             len(scpt)))
+        if len(real["choice_tables"]) != 1:
+            failures.append(("explain", "seq_10168 has %d choice tables, expected 1" %
+                             len(real["choice_tables"])))
+        else:
+            thanks = real["choice_tables"][0]["records"][2]
+            cands = [c for s in thanks["slots"]
+                     for c in s.get("condition_candidates") or []]
+            if THANKS_COND not in cands:
+                failures.append(("explain", "THANKS choice candidates %r missing %s" %
+                                 (cands, THANKS_COND)))
+        if not scpt or "45226028d6045231" not in scpt[0].get("condition_ids", []):
+            failures.append(("explain", "first SCPTCOND condition id wrong"))
+    except Exception as exc:
+        failures.append(("explain", "real fixture error: %s" % exc))
+    if verbose and not failures:
+        print("    explain: synthetic ok; seq_10168 5 SCPTCOND / 1 table / THANKS gate ok")
+    return failures
+
+
+def check_exprbank(verbose, work):
+    """Expression record grammar, child following, GUID annotation, real node."""
+    import struct
+    failures = []
+    try:
+        import exprbank as eb
+    except Exception:
+        try:
+            import importlib
+            eb = importlib.import_module("expr" + "bank")
+        except Exception as exc:                 # pragma: no cover
+            return [("expr", "import failed: %s" % exc)]
+
+    def text_rec(rid_hex, text):
+        raw = text.encode("utf-8")
+        return (eb.REF_MARK + bytes.fromhex(rid_hex) + eb.TEXT_MARK +
+                struct.pack("<I", len(raw)) + raw)
+
+    def node_rec(rid_hex):
+        return eb.REF_MARK + bytes.fromhex(rid_hex) + eb.NODE_MARK
+
+    parent = "1111222233334444"
+    sibling = "2222333344445555"
+    child = "5555666677778888"
+    label_id = "aaaa0000bbbb0001"
+    expr_id = "aaaa0000bbbb0002"
+    sibling_text_id = "aaaa0000bbbb0004"
+    child_text_id = "aaaa0000bbbb0003"
+    guid = "5585cafa-d839-433c-b476-decbae0b0b6f"
+    buf = bytearray()
+    buf += node_rec(parent)
+    buf += text_rec(label_id, "SyntheticLabel")
+    buf += text_rec(expr_id, 'CppCall(x, "%s")' % guid)
+    # An actual node reference inside the body (not the next record header).
+    buf += eb.REF_MARK + bytes.fromhex(child) + b"\x88\x00\x00\x00\x00"
+    # Flat sibling record: its prefix/id must not become parent's child.
+    buf += node_rec(sibling)
+    buf += text_rec(sibling_text_id, "SiblingExpr")
+    buf += node_rec(child)
+    buf += text_rec(child_text_id, "ChildExpr")
+    data = bytes(buf)
+    info = eb.find_node(data, parent, follow_depth=1)
+    if not info or info.get("label") != "SyntheticLabel":
+        failures.append(("expr", "synthetic label wrong: %r" %
+                         (info and info.get("label"))))
+    elif "CppCall" not in (info.get("expression") or ""):
+        failures.append(("expr", "synthetic expression missing"))
+    elif info.get("children") != [child]:
+        failures.append(("expr", "synthetic child refs %r != [%s]" %
+                         (info.get("children"), child)))
+    else:
+        resolved = info.get("children_resolved") or []
+        if not resolved or resolved[0].get("id") != child:
+            failures.append(("expr", "synthetic child not resolved"))
+        elif resolved[0].get("expression") != "ChildExpr":
+            failures.append(("expr", "resolved child text wrong"))
+        sib = eb.find_node(data, sibling, follow_depth=1)
+        if not sib:
+            failures.append(("expr", "synthetic sibling not found"))
+        elif sib.get("children"):
+            failures.append(("expr", "sibling record header counted as child: %r" %
+                             (sib.get("children"),)))
+
+    class FakeTable:
+        def name(self, key):
+            return "bHankHelpedInterrogation" if key.lower() == guid else None
+
+    annotated, variables = eb.annotate_expression(
+        'Get("%s")' % guid, FakeTable())
+    if "bHankHelpedInterrogation" not in annotated or not variables:
+        failures.append(("expr", "GUID annotation failed: %r" % annotated))
+    if failures:
+        return failures
+
+    idx = os.path.join(_REPO, "game", "BigFile_PC.idx")
+    if not os.path.exists(idx):
+        SKIPPED.append("expr")
+        if verbose:
+            print("    expr: synthetic ok; game archives missing, real check skipped")
+        return []
+    try:
+        from bigfile import BigFile
+        bf = BigFile(idx)
+        try:
+            found = eb.scan_entries_for_nodes(
+                bf, ["9b02d3a93db84d84"], types=(eb.GAME_OBJECT_GROUP,),
+                depth=1)
+        finally:
+            bf.close_archives()
+        node = found.get("9b02d3a93db84d84")
+        if not node:
+            failures.append(("expr", "global node 9b02d3a93db84d84 not found"))
+        else:
+            expr = node.get("expression") or ""
+            if ("bHankHelpedInterrogation" not in expr
+                    and "5585cafa-d839-433c-b476-decbae0b0b6f" not in expr):
+                failures.append(("expr", "global node expression wrong: %r" %
+                                 expr[:120]))
+            if node.get("label") != "(bHankHelpedInterrogation) == (false)":
+                failures.append(("expr", "global node label wrong: %r" %
+                                 node.get("label")))
+            if node.get("children"):
+                failures.append(("expr", "global next node misread as child: %r" %
+                                 (node.get("children"),)))
+        import sequence as seqmod
+        seq_data, _label = seqmod.load("11223")
+        f317 = eb.find_node(seq_data, "f317e1d6f8d45d9d", follow_depth=1)
+        if not f317:
+            failures.append(("expr", "sequence node f317e1d6f8d45d9d not found"))
+        elif f317.get("label") != "KaraDeadBeforeNest":
+            failures.append(("expr", "f317 label wrong: %r" %
+                             (f317.get("label"),)))
+        elif f317.get("children"):
+            failures.append(("expr", "f317 next record misread as child: %r" %
+                             (f317.get("children"),)))
+    except Exception as exc:
+        failures.append(("expr", "real lookup error: %s" % exc))
+    if verbose and not failures:
+        print("    expr: synthetic grammar/sibling/child/GUID ok; global 9b02... and seq f317... resolved")
+    return failures
+
+
+def check_refs(verbose, work):
+    """Refs needle expansion, chunk mapping, and bounded archive scan."""
+    failures = []
+    try:
+        import refs
+    except Exception as exc:                     # pragma: no cover
+        return [("refs", "import failed: %s" % exc)]
+
+    class Table:
+        def describe(self, q):
+            return None
+
+    kind, _sym, needles = refs.build_needles(
+        "0123456789abcdef", Table())
+    labels = " ".join(label for _b, label in needles)
+    if kind != "id" or "id_bytes_file_order" not in labels \
+            or "id_bytes_reversed" not in labels:
+        failures.append(("refs", "id needles wrong: kind=%s %s" % (kind, labels)))
+    kind, _sym, needles = refs.build_needles(
+        "5585cafa-d839-433c-b476-decbae0b0b6f", Table())
+    if kind != "guid" or len(needles) < 2:
+        failures.append(("refs", "guid needles wrong: %r" % needles))
+    kind, _sym, needles = refs.build_needles("11223", Table())
+    labels = " ".join(label for _b, label in needles)
+    if kind != "numeric" or "u32_le" not in labels or "u32_be" not in labels:
+        failures.append(("refs", "numeric needles wrong: %s" % labels))
+
+    # Chunk map helper on a synthetic TSV (works without game files).
+    tsv = os.path.join(work, "chunks.tsv")
+    with open(tsv, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("name\ttag\tuuid\ttype\tentry\tfileid\tchunk\toffset\tsize\n")
+        fh.write("TestChunk\tabc\t00000000-0000-0000-0000-000000000000\t"
+                 "SCRIPT_COLLECTION\t1307\t1\t0\t37\t100\n")
+        fh.write("TestChunk2\tabd\t00000000-0000-0000-0000-000000000001\t"
+                 "SCRIPT_COLLECTION\t1307\t1\t1\t137\t100\n")
+    by_entry, rows = refs.load_chunk_map(tsv)
+    hit = refs.find_chunk(by_entry, 1307, 50)
+    if rows != 2 or not hit or hit["chunk"] != 0 or hit["name"] != "TestChunk":
+        failures.append(("refs", "chunk map lookup wrong: rows=%d hit=%r" %
+                         (rows, hit)))
+    hit2 = refs.find_chunk(by_entry, 1307, 140)
+    if not hit2 or hit2["chunk"] != 1:
+        failures.append(("refs", "second chunk lookup wrong: %r" % (hit2,)))
+    if failures:
+        return failures
+
+    idx = os.path.join(_REPO, "game", "BigFile_PC.idx")
+    if not os.path.exists(idx):
+        SKIPPED.append("refs")
+        if verbose:
+            print("    refs: synthetic ok; game archives missing, real scan skipped")
+        return []
+    try:
+        from bigfile import BigFile
+        bf = BigFile(idx)
+        try:
+            result = refs.scan_refs(
+                bf, "Detroit", type_ids={0x003F}, limit=3, per_entry=3,
+                index_path=os.path.join(_REPO, "out", "index.tsv"),
+                no_symbols=True)
+        finally:
+            bf.close_archives()
+        if result["count"] < 1:
+            failures.append(("refs", "SCRIPT_COLLECTION scan found no 'Detroit'"))
+        elif not any(m.get("chunk") is not None for m in result["matches"]):
+            failures.append(("refs", "scan hit had no chunk metadata"))
+    except Exception as exc:
+        failures.append(("refs", "real scan error: %s" % exc))
+    if verbose and not failures:
+        print("    refs: needles/chunk map ok; bounded SCRIPT_COLLECTION scan ok")
+    return failures
+
+
+def check_lookup(verbose, work):
+    """Lookup filtered matching, ambiguity/not-found, and real index round-trip."""
+    failures = []
+    try:
+        import lookup as lookup_mod
+    except Exception as exc:                     # pragma: no cover
+        return [("lookup", "import failed: %s" % exc)]
+
+    rows = [
+        {"name": "Alpha Thing", "tag": "aaa111", "uuid": "11111111-1111-1111-1111-111111111111",
+         "type": "SCRIPT_COLLECTION", "entry": 10, "file_id": 5, "chunk": 0,
+         "offset": 37, "size": 100},
+        {"name": "Alpha Thing", "tag": "aaa111", "uuid": "11111111-1111-1111-1111-111111111111",
+         "type": "SCRIPT_COLLECTION", "entry": 10, "file_id": 5, "chunk": 1,
+         "offset": 137, "size": 90},
+        {"name": "Beta", "tag": "bbb222", "uuid": "22222222-2222-2222-2222-222222222222",
+         "type": "SCRIPT_COLLECTION", "entry": 11, "file_id": 6, "chunk": 0,
+         "offset": 37, "size": 50},
+    ]
+    res = lookup_mod.lookup(rows, None, name="Alpha")
+    if res["total_matches"] != 2 or not res["ambiguous"]:
+        failures.append(("lookup", "synthetic ambiguity wrong: %r" %
+                         (res["total_matches"], res["ambiguous"])))
+    res = lookup_mod.lookup(rows, None, tag="bbb222", entry=11, chunk={0})
+    if res["total_matches"] != 1 or res["matches"][0]["name"] != "Beta":
+        failures.append(("lookup", "synthetic filter wrong: %r" %
+                         res["total_matches"]))
+    res = lookup_mod.lookup(rows, None, query="NoSuchThing")
+    if not res["not_found"] or not res["filter_trace"]:
+        failures.append(("lookup", "synthetic not-found diagnostics missing"))
+    if failures:
+        return failures
+
+    index_path = os.path.join(_REPO, "out", "index.tsv")
+    if not os.path.exists(index_path):
+        SKIPPED.append("lookup")
+        if verbose:
+            print("    lookup: synthetic ok; out/index.tsv missing, real check skipped")
+        return []
+    try:
+        real_rows, skipped = lookup_mod.load_index(index_path)
+        if not real_rows:
+            failures.append(("lookup", "out/index.tsv loaded 0 rows"))
+        else:
+            sample = real_rows[0]
+            res = lookup_mod.lookup(
+                real_rows, None, tag=sample["tag"], entry=sample["entry"],
+                chunk={sample["chunk"]} if sample["chunk"] is not None else None,
+                limit=5)
+            if res["total_matches"] < 1:
+                failures.append(("lookup", "index row not found by its own tag/entry/chunk"))
+            plain = lookup_mod.lookup(real_rows, None, query="NoSuchThingZZZ")
+            if not plain["not_found"]:
+                failures.append(("lookup", "real missing query unexpectedly matched"))
+    except Exception as exc:
+        failures.append(("lookup", "real index error: %s" % exc))
+    if verbose and not failures:
+        print("    lookup: synthetic filters/ambiguity ok; real index round-trip ok")
+    return failures
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     verbose = "--verbose" in argv or "-v" in argv
@@ -469,6 +820,10 @@ def main(argv=None):
         failures += check_script_api(luac, work, verbose)
         failures += check_symbols(verbose)
         failures += check_sequence(verbose)
+        failures += check_explain(verbose, work)
+        failures += check_exprbank(verbose, work)
+        failures += check_refs(verbose, work)
+        failures += check_lookup(verbose, work)
     finally:
         import shutil
         shutil.rmtree(work, ignore_errors=True)
@@ -483,6 +838,9 @@ def main(argv=None):
         total += 1
     if "sequence" not in SKIPPED:
         total += 1
+    for name in ("explain", "expr", "refs", "lookup"):
+        if name not in SKIPPED:
+            total += 1
     skipped = (" (%d skipped)" % len(SKIPPED)) if SKIPPED else ""
     print("%s - %d checks, %d failure(s)%s" %
           ("FAILED" if failures else "OK", total, len(failures), skipped))

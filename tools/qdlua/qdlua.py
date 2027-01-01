@@ -11,7 +11,10 @@ Usage:
     python tools/qdlua/qdlua.py verify   orig.luac rebuilt.luac [--strict] [--json out.json]
     python tools/qdlua/qdlua.py roundtrip chunk.luac
     python tools/qdlua/qdlua.py symbols  build|lookup|stats ...
-    python tools/qdlua/qdlua.py sequence info|choices|strings|find|hex <source> ...
+    python tools/qdlua/qdlua.py sequence info|choices|strings|find|hex|explain <source> ...
+    python tools/qdlua/qdlua.py expr     <node-id|text-id|GUID|null> [--json]
+    python tools/qdlua/qdlua.py refs     <literal|GUID|flag|number> [--type ...] [--json]
+    python tools/qdlua/qdlua.py lookup   [filters] [--json]
     python tools/qdlua/qdlua.py selftest [--verbose]
     python tools/qdlua/qdlua.py inject   --name <name> --chunk <file>     (planned; needs DBHook runtime)
 
@@ -24,7 +27,10 @@ co-located under `tools/qdlua/`:
   - extract_lua.py    (read bundle, emit chunks / list / dump / sweep)
   - script_api.py     (name index + static CppCall decode + correlate)
   - symbols.py        (game ID/GUID -> variable-name bank, decompiler notes)
-  - sequence.py       (SEQUENCE reader: choice tables, conditions, hex)
+  - sequence.py       (SEQUENCE reader: choice tables, conditions, explain, hex)
+  - exprbank.py       (expression node/GUID resolver: expr)
+  - refs.py           (broad BigFile reference scanner: refs)
+  - lookup.py         (index.tsv + symbols filtered lookup)
   - verify.py         (bytecode comparison of original vs rebuilt chunk)
   - selftest.py       (regression checks for the whole toolchain)
 
@@ -151,6 +157,21 @@ def cmd_sequence(args) -> int:
     return sequence.main(args.rest)
 
 
+def cmd_expr(args) -> int:
+    import exprbank as exprbank_mod
+    return exprbank_mod.main(args.rest)
+
+
+def cmd_refs(args) -> int:
+    import refs
+    return refs.main(args.rest)
+
+
+def cmd_lookup(args) -> int:
+    import lookup
+    return lookup.main(args.rest)
+
+
 def cmd_selftest(args) -> int:
     import selftest
     return selftest.main(args.rest)
@@ -162,6 +183,23 @@ def cmd_inject(args) -> int:
 
 
 def main(argv=None) -> int:
+    # Passthrough commands take arbitrary options.  Dispatch them directly so
+    # option-first forms such as `qdlua lookup --name Amanda` are not mangled
+    # by argparse's REMAINDER handling.
+    if argv is None:
+        argv = sys.argv[1:]
+    passthrough = {
+        "symbols": "symbols",
+        "sequence": "sequence",
+        "selftest": "selftest",
+        "expr": "exprbank",
+        "refs": "refs",
+        "lookup": "lookup",
+    }
+    if argv and argv[0] in passthrough:
+        import importlib
+        return importlib.import_module(passthrough[argv[0]]).main(list(argv[1:]))
+
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -219,6 +257,18 @@ def main(argv=None) -> int:
     p = sub.add_parser("sequence", help="SEQUENCE / choice-table parser (see tools/qdlua/sequence.py)")
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p.set_defaults(func=cmd_sequence)
+
+    p = sub.add_parser("expr", help="resolve expression node/GUID ids (see tools/qdlua/exprbank.py)")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_expr)
+
+    p = sub.add_parser("refs", help="scan BigFile resources for references (see tools/qdlua/refs.py)")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_refs)
+
+    p = sub.add_parser("lookup", help="filtered index.tsv + symbols lookup (see tools/qdlua/lookup.py)")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_lookup)
 
     p = sub.add_parser("selftest", help="regression checks for the toolchain (see tools/qdlua/selftest.py)")
     p.add_argument("rest", nargs=argparse.REMAINDER)
